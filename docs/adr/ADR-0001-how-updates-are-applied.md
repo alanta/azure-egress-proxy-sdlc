@@ -27,7 +27,7 @@ Renovate can be steered a long way through configuration, but it has no plugin A
 - **`draftPR`, `prConcurrentLimit`, `schedule`, `minimumReleaseAge` and `dependencyDashboardApproval`:** control when PRs open and how many are open at once.
 - **Presets:** share configuration between this repository and the subject's policy file.
 
-The statements below about Renovate's behaviour were checked against the source of the pinned image, `renovate/renovate:44.145.1`, unless they're marked as unverified.
+The statements below about Renovate's behaviour were checked against the source of `renovate/renovate:44.145.1`, the image pinned when this was decided, unless they're marked as unverified.
 
 ## Decision drivers
 * **Determinism.** A deterministic tool makes the change. An agent is only brought in where determinism can't do the job.
