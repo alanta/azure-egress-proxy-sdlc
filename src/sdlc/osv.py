@@ -25,10 +25,10 @@ from typing import Any
 from sdlc.coverage import tracked_files
 from sdlc.native import go_require_line, line_naming
 
-VERSION = "2.6.0"
+VERSION = "2.7.1"
 IMAGE = (
     f"ghcr.io/google/osv-scanner:v{VERSION}"
-    "@sha256:afd838850ac1a0fcc15ff4a041dc9ba11123c3f0d2666217a5f0fcf9222b55fa"
+    "@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
 )
 
 SOURCE = "osv"
