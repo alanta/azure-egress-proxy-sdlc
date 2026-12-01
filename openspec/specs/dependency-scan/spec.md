@@ -167,40 +167,6 @@ The scan SHALL flag a logical dependency whose declarations in different files r
 - **WHEN** `go.mod` declares `go 1.25.14` and the workflows set up Go `1.25`
 - **THEN** the Go toolchain is not flagged
 
-### Requirement: Compare with open Dependabot PRs
-
-The scan SHALL compare its candidates with the updates proposed by open Dependabot PRs at scan time. Every in-scope update Dependabot proposes from the revision's current version SHALL appear as a candidate at the same or a newer version, or the record SHALL report it as `missed` with a reason.
-
-#### Scenario: Dependabot's update is matched
-
-- **WHEN** an open Dependabot PR proposes `1.23.1 → 1.23.2` and the scan's candidate is `1.23.2` or newer
-- **THEN** the PR's update is reported as `matched`, with both versions
-
-#### Scenario: Dependabot proposes what the policy holds
-
-- **WHEN** an open Dependabot PR proposes an update the subject's policy holds
-- **THEN** the update is reported as `held by policy`, not as `missed`
-
-#### Scenario: The scan misses an update
-
-- **WHEN** an open Dependabot PR proposes an in-scope update that has no matching candidate
-- **THEN** the update is reported as `missed`, with the reason when known
-
-#### Scenario: A Dependabot PR is stale for the revision
-
-- **WHEN** an update a PR proposes has a from-version that matches neither the version declared nor a version resolved in a lock file of the scanned revision
-- **THEN** that update is reported as `stale` and not counted as matched or missed, the PR's other updates are compared on their own, and the PR is reported as `stale` only when all its updates are
-
-#### Scenario: The scan finds more than Dependabot
-
-- **WHEN** an in-scope candidate has no corresponding open Dependabot PR
-- **THEN** the record lists it as found by the scan only
-
-#### Scenario: A Dependabot PR can't be parsed
-
-- **WHEN** a PR's proposed updates can't be read from its metadata
-- **THEN** the PR is listed as `unparseable` and the parity result states that it is incomplete
-
 ### Requirement: Leave the subject repository unchanged
 
 The scan SHALL NOT write to the subject repository or its hosting: no pushes, branches, PRs, comments, labels or workflow runs. It SHALL use only read-only credentials, and SHALL store its outputs outside the subject repository.
@@ -217,7 +183,7 @@ Each scan SHALL produce a machine-readable record conforming to a versioned sche
 #### Scenario: Both outputs describe the same scan
 
 - **WHEN** a scan completes
-- **THEN** every inventory entry, candidate, vulnerability, inconsistency, parity result and gap in the Markdown report comes from the record, and the record states its schema version
+- **THEN** every inventory entry, candidate, vulnerability, inconsistency and gap in the Markdown report comes from the record, and the record states its schema version
 
 #### Scenario: A record fails its schema
 
