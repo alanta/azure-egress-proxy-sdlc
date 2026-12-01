@@ -621,7 +621,7 @@ def test_an_offline_scan_of_064aa09_writes_a_record_and_a_report_from_it(scan_06
     # The alerts describe main at e93d706, not the scanned commit.
     assert "main at e93d706, **not** the scanned commit 064aa09" in rendered
     assert "| govulncheck | v1.8.0 |" in rendered
-    assert "| osv-scanner | 2.6.0 |" in rendered
+    assert "| osv-scanner | 2.7.1 |" in rendered
 
 
 def test_a_scan_records_the_selection_it_made_on_its_own_date(scan_064aa09):

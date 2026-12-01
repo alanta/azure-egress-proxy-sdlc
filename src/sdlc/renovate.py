@@ -20,10 +20,10 @@ from typing import Any
 
 from sdlc.native import go_require_line
 
-VERSION = "44.145.1"
+VERSION = "44.264.1"
 IMAGE = (
     f"docker.io/renovate/renovate:{VERSION}"
-    "@sha256:6f1f3e2d9d0c3f99aa1f61f7509d302185de7deb173ac8c5ff88a5ce283ec435"
+    "@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1"
 )
 
 # Skip reasons that mean "we couldn't find out", as opposed to "there is nothing to look up".

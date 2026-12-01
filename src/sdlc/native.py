@@ -16,11 +16,11 @@ from packaging.version import InvalidVersion, Version
 
 DOTNET_IMAGE = (
     "mcr.microsoft.com/dotnet/sdk:10.0"
-    "@sha256:e70cdb7f80b0348f5cb85f19a8f670fca061f033d57eed12fa003d58b0e06317"
+    "@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d"
 )
 GO_IMAGE = (
     "docker.io/library/golang:1.27-alpine"
-    "@sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414"
+    "@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
 )
 
 
