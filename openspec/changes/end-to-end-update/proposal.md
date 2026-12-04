@@ -17,7 +17,7 @@ It builds on `update-selection`, which decides the units.
   - **Where:** in a container that holds no credential for GitHub or the subject. Its network access is limited to the model's API and the package registries the build needs.
   - **What it gets:** the unit, the diff so far, and build, test or CI output. No upstream release notes yet.
   - **What it can't do:** push. Its result goes through the same check as any other.
-- **Check.** The branch is scanned again, and must satisfy two things: every target of the unit is reached, and no other dependency changed. One diff-policy rule applies: a change under `.github/workflows/` or `infra/` gets a "needs review" label. A unit that fails the check isn't pushed, and the report says why.
+- **Check.** The branch is scanned again, and must satisfy two things: every target of the unit is reached, and no other declared dependency changed. A diff policy marks a change "needs review" when it touches a file that steers the build, CI or resolution (the paths in design decision 4). A unit that fails the check isn't pushed, and the report says why.
 - **Deliver.**
   - **Branch:** each unit's branch is rebuilt from `main` and pushed to the fork with the machine account's token, but only when its content changed.
   - **Draft PR:** each unit has one draft PR on the subject. Its body comes from the record: the reason, the evidence, the check result, and whether an agent made changes.

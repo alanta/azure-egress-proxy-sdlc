@@ -50,7 +50,11 @@ These targets are reported as "no applier yet":
 
 The check runs the scan's inventory stage on the branch: Renovate in `extract` mode, plus the native lock-file reads. It compares the result with the base scan's inventory. It passes only when every dependency in the unit is at its target in every declaration, and every other declared dependency is unchanged. Transitive entries that the lock refresh moves (lock-file packages, `go.sum`, indirect `go.mod` requirements) may change; the record and the PR body list each one. A change to the `go` or `toolchain` directive fails the check: needing a newer language version makes it a lifecycle move, not a routine update. It also checks that the lock files show no drift the base didn't have. Lookups are skipped, so the check makes no registry queries and is fast enough to run per unit.
 
-The diff policy is one rule: any changed path under `.github/workflows/` or `infra/` marks the change "needs review". The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
+The diff policy marks the change "needs review" when a changed path (both sides of a rename) is:
+- anything under `.github/` or `infra/`, or `CODEOWNERS` anywhere;
+- a file that steers resolution or the build: `nuget.config` (any case, any directory), `Directory.Build.props`, `Directory.Build.targets`, `global.json`, `.gitmodules`;
+- anything under `scripts/`;
+- a Dockerfile (`Dockerfile`, `Dockerfile.*`, `*.Dockerfile`) changed on any line other than the recorded declaration lines of the unit's targets, so a routine tag update isn't marked but an edited build step is. The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
 
 ### 5. The agent is Claude Code headless, in a container behind an allowlisting proxy
 
@@ -89,7 +93,7 @@ The Markdown report is rendered from it, like the scan's.
 
 ## Risks / Trade-offs
 
-- [The agent writes outside the unit's scope, or quietly weakens a test] → The check catches version changes. The `[needs review]` mark catches workflow and infra changes. Everything stays a draft PR for a human, and agent work never merges on its own. Weakened tests are the gap. The record shows which files the agent changed, and a richer diff policy is the first improvement if runs show it.
+- [The agent writes outside the unit's scope, or quietly weakens a test] → The check catches version changes. The `[needs review]` mark catches changes to CI, infra, scripts and the files that steer resolution. Everything stays a draft PR for a human, and agent work never merges on its own. Weakened tests are the gap. The record shows which files the agent changed, and a richer diff policy is the first improvement if runs show it.
 - [CI output given to a repair contains text an upstream package wrote] → The repair only gets output from the subject's own builds and tests, never release notes. The sandbox holds no GitHub credential and has no route except the allowlist, and the check gates the result.
 - [The classic token can write to every public repository the machine account can reach] → The account owns nothing but the fork, and is no collaborator anywhere. The token lives in the keyring and only reaches git through the credential helper.
 - [The subscription's usage limits are shared with the maintainer's own use] → One attempt per breaking unit and one repair per change keep the use small. The record holds each run's cost, so the next improvement can be based on it.

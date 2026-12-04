@@ -99,12 +99,22 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 ### Requirement: Flag changes that need review
 
-A change that touches `.github/workflows/` or `infra/` SHALL be marked "needs review", whatever its checks say.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `Directory.Build.props`, `Directory.Build.targets`, `global.json` and `.gitmodules`; and a Dockerfile changed outside the declaration lines of the unit's targets.
 
 #### Scenario: A repair edits a workflow
 
 - **WHEN** the agent's repair changes a file under `.github/workflows/`
 - **THEN** the change is marked "needs review"
+
+#### Scenario: A change edits a Dockerfile build step
+
+- **WHEN** a change edits a `RUN` line in a Dockerfile, beyond the image tag the unit updates
+- **THEN** the change is marked "needs review"
+
+#### Scenario: A routine image tag update
+
+- **WHEN** a routine unit changes only the recorded tag line of a Dockerfile
+- **THEN** the change isn't marked "needs review" for that file
 
 ### Requirement: Record who made each change
 
