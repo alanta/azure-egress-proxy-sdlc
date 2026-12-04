@@ -25,6 +25,7 @@ from sdlc.check import (
     Inventory,
     Pin,
     Unavailable,
+    changed_paths,
     check,
     check_go_requirements,
     compare,
@@ -33,6 +34,7 @@ from sdlc.check import (
     inventory_at,
     lock_entries,
     parse_go_mod,
+    review_paths,
     sum_entries,
 )
 from sdlc.prepare_record import schema
@@ -1203,3 +1205,99 @@ def test_the_appliers_real_refresh_is_checked(fixture_repo, update, failures, mo
             "the go directive in proxy/go.mod changed from 1.25.14 to"
             in (result["failures"][0]["detail"])
         )
+
+
+def review_repo(tmp_path, **files):
+    path = tmp_path / "review"
+    path.mkdir()
+    git(path, "init", "--quiet", "--initial-branch=main")
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text)
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "base")
+    return path, git(path, "rev-parse", "HEAD").strip()
+
+
+def review(path, base, lines=None):
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "change")
+    head = git(path, "rev-parse", "HEAD").strip()
+    paths = changed_paths(path, base, head)
+    return review_paths(path, base, head, paths, lines or {})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".github/workflows/ci.yml",
+        ".github/dependabot.yml",
+        "infra/main.bicep",
+        "scripts/build.sh",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
+        ".github/CODEOWNERS",
+        "nuget.config",
+        "src/NuGet.Config",
+        "src/NUGET.CONFIG",
+        "Directory.Build.props",
+        "src/directory.build.TARGETS",
+        "src/global.json",
+        "Global.json",
+        ".gitmodules",
+    ],
+)
+def test_each_path_class_marks_a_change_for_review(tmp_path, name):
+    path, base = review_repo(tmp_path, README="x\n")
+    (path / name).parent.mkdir(parents=True, exist_ok=True)
+    (path / name).write_text("changed\n")
+    assert review(path, base) == [name]
+
+
+@pytest.mark.parametrize("name", ["notscripts/x", "myinfra/x", "src/scripts.sh", "a/.github.txt"])
+def test_a_path_only_named_like_a_review_path_does_not_mark(tmp_path, name):
+    path, base = review_repo(tmp_path, README="x\n")
+    (path / name).parent.mkdir(parents=True, exist_ok=True)
+    (path / name).write_text("changed\n")
+    assert review(path, base) == []
+
+
+DOCKERFILE = "FROM golang:1.25-alpine AS build\nRUN apk add git\nCOPY . .\n"
+
+
+def test_a_tag_change_on_the_recorded_line_does_not_mark(tmp_path):
+    path, base = review_repo(tmp_path, **{"proxy/Dockerfile": DOCKERFILE})
+    (path / "proxy/Dockerfile").write_text(DOCKERFILE.replace("1.25", "1.26"))
+    assert review(path, base, {"proxy/Dockerfile": {1}}) == []
+
+
+def test_a_run_line_edit_marks(tmp_path):
+    path, base = review_repo(tmp_path, **{"proxy/Dockerfile": DOCKERFILE})
+    (path / "proxy/Dockerfile").write_text(
+        DOCKERFILE.replace("1.25", "1.26").replace("apk add git", "apk add git curl")
+    )
+    assert review(path, base, {"proxy/Dockerfile": {1}}) == ["proxy/Dockerfile"]
+
+
+def test_a_dockerfile_edit_with_no_recorded_line_or_an_inserted_line_marks(tmp_path):
+    path, base = review_repo(tmp_path, **{"Dockerfile": DOCKERFILE})
+    (path / "Dockerfile").write_text(DOCKERFILE.replace("1.25", "1.26"))
+    assert review(path, base) == ["Dockerfile"]
+    git(path, "reset", "--quiet", "--hard", base)
+    (path / "Dockerfile").write_text("ARG X=1\n" + DOCKERFILE)
+    assert review(path, base, {"Dockerfile": {1}}) == ["Dockerfile"]
+
+
+@pytest.mark.parametrize("name", ["Dockerfile", "app.Dockerfile", "dockerfile.dev", "x/DOCKERFILE"])
+def test_an_added_dockerfile_marks(tmp_path, name):
+    path, base = review_repo(tmp_path, README="x\n")
+    (path / name).parent.mkdir(parents=True, exist_ok=True)
+    (path / name).write_text(DOCKERFILE)
+    assert review(path, base, {name: {1}}) == [name]
+
+
+def test_a_moved_dockerfile_marks_both_paths(tmp_path):
+    path, base = review_repo(tmp_path, Dockerfile=DOCKERFILE)
+    (path / "docker").mkdir()
+    git(path, "mv", "Dockerfile", "docker/Dockerfile")
+    assert review(path, base, {"Dockerfile": {1}}) == ["Dockerfile", "docker/Dockerfile"]

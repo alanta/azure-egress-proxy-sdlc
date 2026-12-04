@@ -350,7 +350,7 @@ def unit_named(record, name):
             lambda r: unit(r, "checks_pending")["check"].update(
                 needs_review=False, review_paths=[]
             ),
-            "review_paths: not the changed paths under",
+            "review_paths: not the changed paths that need review",
         ),
         (
             "review mark that disagrees with its paths",

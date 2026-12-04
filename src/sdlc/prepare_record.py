@@ -10,8 +10,33 @@ from jsonschema import Draft202012Validator
 
 SCHEMA_VERSION = "1"
 
-# The diff policy: a change under one of these needs review.
-REVIEW_PREFIXES = (".github/workflows/", "infra/")
+# The diff policy: a change to a file that steers CI, deployment, the build or dependency
+# resolution needs review. A Dockerfile does too, unless only the unit's target lines changed.
+REVIEW_PREFIXES = (".github/", "infra/", "scripts/")
+# Names of NuGet and MSBuild files, which those tools match without regard to case.
+REVIEW_NAMES_ANY_CASE = (
+    "nuget.config",
+    "directory.build.props",
+    "directory.build.targets",
+    "global.json",
+)
+
+
+def is_dockerfile(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile")
+
+
+def is_review_path(path: str) -> bool:
+    """Whether a changed path needs review whatever lines of it changed."""
+    name = path.rsplit("/", 1)[-1]
+    return (
+        path.startswith(REVIEW_PREFIXES)
+        or name == "CODEOWNERS"
+        or name == ".gitmodules"
+        or name.lower() in REVIEW_NAMES_ANY_CASE
+    )
+
 
 DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown")
 
@@ -237,11 +262,15 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
     for changed in sorted(set(check["changed_paths"]) - built):
         problems.append(f"{path}.changed_paths: no step changed {changed!r}")
 
-    flagged = [p for p in check["changed_paths"] if p.startswith(REVIEW_PREFIXES)]
-    if sorted(check["review_paths"]) != sorted(flagged):
-        problems.append(
-            f"{path}.review_paths: not the changed paths under " + " or ".join(REVIEW_PREFIXES)
-        )
+    # A Dockerfile is listed when more than its target lines changed, which only the check's
+    # diff shows; any other path is listed by its name.
+    changed = set(check["changed_paths"])
+    listed = set(check["review_paths"])
+    flagged = {p for p in changed if is_review_path(p)}
+    if not flagged <= listed or not all(
+        p in changed and (p in flagged or is_dockerfile(p)) for p in listed
+    ):
+        problems.append(f"{path}.review_paths: not the changed paths that need review")
     if check["needs_review"] != bool(check["review_paths"]):
         problems.append(f"{path}.needs_review: disagrees with review_paths")
     return problems

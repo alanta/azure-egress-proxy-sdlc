@@ -36,8 +36,9 @@ is written, a changed go.mod Renovate doesn't read, a change to a go.work or a v
 which the check doesn't read, a problem Renovate reports only on the change, a target that isn't
 a dependency and a version, or one the base inventory doesn't show at its current version.
 
-Apart from the check, the changed paths come from git, and any under `.github/workflows/` or
-`infra/` mark the change "needs review", whatever the check says.
+Apart from the check, the changed paths come from git, and those that steer CI, deployment, the
+build or dependency resolution mark the change "needs review", whatever the check says: see
+`review_paths`.
 """
 
 import json
@@ -55,7 +56,7 @@ from packaging.version import InvalidVersion, Version
 
 from sdlc import renovate
 from sdlc.coverage import tracked_files
-from sdlc.prepare_record import REVIEW_PREFIXES
+from sdlc.prepare_record import is_dockerfile, is_review_path
 from sdlc.subject import SubjectError, _git
 
 PASSED = "passed"
@@ -138,6 +139,8 @@ class Entry:
     facts: dict[str, Any]
     transitive: bool = False  # the tools move it when they refresh the lock files
     directive: str | None = None  # `go` or `toolchain` for go.mod's version directives
+    # The line a Dockerfile declares it on, when known. Not compared: it moves with the lines above.
+    line: int | None = field(default=None, compare=False)
 
     @property
     def locked(self) -> bool:
@@ -217,7 +220,6 @@ def check(
     """
     base_commit, head_commit = (_commit(checkout, ref) for ref in (base, head))
     paths = changed_paths(checkout, base_commit, head_commit)
-    review = review_paths(paths)
     compared: list[str] = []
     try:
         if not targets:
@@ -231,8 +233,11 @@ def check(
         )
         after = inventory_at(checkout, head_commit, policy)
         compared, failures, moved = compare(before, after, targets)
+        target_lines = _target_lines(before, targets)
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
+        target_lines = {}
+    review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
     return {
         "result": FAILED if failures else PASSED,
@@ -254,9 +259,66 @@ def changed_paths(checkout: Path, base: str, head: str) -> list[str]:
     return sorted(path for path in out.split("\0") if path)
 
 
-def review_paths(paths: list[str]) -> list[str]:
-    """The paths that make a change need review: those under .github/workflows/ or infra/."""
-    return [path for path in paths if path.startswith(REVIEW_PREFIXES)]
+def review_paths(
+    checkout: Path,
+    base: str,
+    head: str,
+    paths: list[str],
+    target_lines: dict[str, set[int]],
+) -> list[str]:
+    """The paths that make a change need review: those that steer CI, deployment, the build or
+    dependency resolution, and a Dockerfile changed on any line but a declaration line of the
+    unit's targets (`target_lines`, the base's lines by file). An added, removed or moved
+    Dockerfile has no such lines, so it always counts."""
+    return [
+        path
+        for path in paths
+        if is_review_path(path)
+        or (is_dockerfile(path) and _beyond(checkout, base, head, path, target_lines.get(path)))
+    ]
+
+
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(?:\d+)(?:,(\d+))? @@")
+
+
+def _beyond(checkout: Path, base: str, head: str, path: str, allowed: set[int] | None) -> bool:
+    """Whether the file changed on a line outside `allowed` (base line numbers). A hunk is
+    allowed when it replaces lines that are all allowed with as many lines. Anything git shows
+    no hunk for, such as a change of mode, counts as beyond."""
+    out = _git(
+        "--literal-pathspecs",
+        "diff",
+        "-U0",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        base,
+        head,
+        "--",
+        path,
+        cwd=checkout,
+    )
+    hunks = [m for line in out.splitlines() if (m := HUNK.match(line))]
+    if not hunks or not allowed:
+        return True
+    for hunk in hunks:
+        start = int(hunk[1])
+        old = 1 if hunk[2] is None else int(hunk[2])
+        new = 1 if hunk[3] is None else int(hunk[3])
+        if old == 0 or old != new or not set(range(start, start + old)) <= allowed:
+            return True
+    return False
+
+
+def _target_lines(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, set[int]]:
+    """The lines of the base the unit's targets are declared on, by file."""
+    found: dict[str, set[int]] = {}
+    for target in targets:
+        entry = base.entries.get(target.get("dependency"))
+        if entry is not None and entry.line is not None:
+            found.setdefault(entry.file, set()).add(entry.line)
+    return found
 
 
 def unread(paths: list[str]) -> list[str]:
@@ -280,7 +342,7 @@ def inventory(checkout: Path, policy: str | None) -> Inventory:
     """The scan's inventory stage without lookups: Renovate's extract, and the lock files."""
     try:
         report = renovate.run(checkout, policy=policy, mode="extract")
-        entries = declarations(report)
+        entries = declarations(report, checkout)
     except (renovate.RenovateError, OSError, ValueError, subprocess.SubprocessError) as error:
         raise Unavailable(f"Renovate's extract couldn't run: {error}") from error
     files = _tracked(checkout)
@@ -291,7 +353,7 @@ def inventory(checkout: Path, policy: str | None) -> Inventory:
     return Inventory(entries, drift(entries), renovate_problems(report), go_mods, reported)
 
 
-def declarations(report: dict[str, Any]) -> dict[str, Entry]:
+def declarations(report: dict[str, Any], checkout: Path | None = None) -> dict[str, Entry]:
     """Every declaration in Renovate's report, by the id the scan gives it. Renovate's gomod
     manager reports a requirement go.mod marks `// indirect` with the type `indirect`; it is
     transitive unless the same go.mod also requires the module directly."""
@@ -302,7 +364,9 @@ def declarations(report: dict[str, Any]) -> dict[str, Entry]:
         if manager == "gomod" and dep.get("depType") == "require"
     }
     entries = {}
+    lines = renovate._LineFinder(checkout)
     for manager, file, dep, dep_id in found:
+        line = lines.find(file, dep.get("replaceString")) if is_dockerfile(file) else None
         facts = {k: v for k, v in dep.items() if k not in WHERE}
         name = renovate._name(dep)
         gomod = manager == "gomod"
@@ -314,6 +378,7 @@ def declarations(report: dict[str, Any]) -> dict[str, Entry]:
             facts,
             transitive=gomod and dep.get("depType") == "indirect" and (file, name) not in direct,
             directive=DIRECTIVES.get(dep.get("depType", "")) if gomod else None,
+            line=line,
         )
     return entries
 
