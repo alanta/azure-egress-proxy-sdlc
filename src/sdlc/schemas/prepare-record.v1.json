@@ -406,8 +406,10 @@
                 "enum": [
                   "target_not_reached",
                   "other_dependency_changed",
-                  "lock_drift"
-                ]
+                  "lock_drift",
+                  "unknown"
+                ],
+                "description": "unknown: the check couldn't establish what the change did, such as when the inventory stage couldn't run; the detail says why."
               },
               "dependency": {
                 "type": "string",
@@ -422,32 +424,48 @@
                 "minLength": 1
               }
             },
-            "if": {
-              "properties": {
-                "kind": {
-                  "const": "lock_drift"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "lock_drift"
+                    }
+                  }
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "dependency"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "file"
+                      ]
+                    }
+                  ]
                 }
-              }
-            },
-            "then": {
-              "anyOf": [
-                {
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "target_not_reached",
+                        "other_dependency_changed"
+                      ]
+                    }
+                  }
+                },
+                "then": {
                   "required": [
                     "dependency"
                   ]
-                },
-                {
-                  "required": [
-                    "file"
-                  ]
                 }
-              ]
-            },
-            "else": {
-              "required": [
-                "dependency"
-              ]
-            }
+              }
+            ]
           }
         },
         "changed_paths": {

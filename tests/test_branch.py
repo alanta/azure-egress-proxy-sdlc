@@ -197,6 +197,16 @@ def test_steps_commit_with_the_system_identity(origin):
             commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
 
 
+def test_a_moved_file_lists_its_old_and_new_paths(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        (path / "infra").mkdir()
+        git(path, "mv", "go.mod", "infra/go.mod")
+        step = commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        assert step["changed_files"] == ["go.mod", "infra/go.mod"]
+
+
 def test_trailers_round_trip():
     step = {"kind": "applier", "changed_files": ["go.mod"], "this_run": True}
     text = message("Apply", step, "a" * 40, TARGETS, True)

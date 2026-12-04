@@ -204,10 +204,12 @@ def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
 
 def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
     """The check compared every target, blames failures on the right dependencies, and marks
-    exactly the changed paths that the diff policy names."""
+    exactly the changed paths that the diff policy names. A check that couldn't establish what
+    the change did (an `unknown` failure) may have compared nothing."""
     problems = []
     targets = {t["dependency"] for t in unit["targets"]}
-    for dep_id in sorted(targets - set(check["compared"])):
+    unknown = any(f["kind"] == "unknown" for f in check["failures"])
+    for dep_id in sorted(targets - set(check["compared"])) if not unknown else []:
         problems.append(f"{path}.compared: the target {dep_id!r} wasn't compared")
     for j, failure in enumerate(check["failures"]):
         dep_id = failure.get("dependency")

@@ -1,8 +1,9 @@
 """Run Renovate in lookup mode and turn its report into inventory entries and candidates.
 
 Renovate only reads: it runs on the scan's throwaway checkout with `--dry-run=lookup`, and
-the token it gets can only read. Its report file, not its log, is the contract (see
-docs/tooling-spike.md).
+the token it gets can only read. The check of a change runs it with `--dry-run=extract`
+instead, which reads the declarations without asking any registry. Its report file, not its
+log, is the contract (see docs/tooling-spike.md).
 """
 
 import json
@@ -76,11 +77,24 @@ def scan_config() -> Path:
     return Path(str(files("sdlc").joinpath("config/scan.renovate.json5")))
 
 
-def run(checkout: Path, *, policy: str | None = None, token: str | None = None) -> dict:
+MODES = ("lookup", "extract")
+
+
+def run(
+    checkout: Path,
+    *,
+    policy: str | None = None,
+    token: str | None = None,
+    mode: str = "lookup",
+) -> dict:
     """Run Renovate on a copy of the checkout, with exactly this policy, and return its report.
 
-    Each run gets its own copy, so runs with different policies can't see each other's.
+    Each run gets its own copy, so runs with different policies can't see each other's. In
+    `extract` mode Renovate only reads the declarations: the report has the same entries, in
+    the same order, without lookups.
     """
+    if mode not in MODES:
+        raise ValueError(f"not a Renovate dry-run mode: {mode!r}")
     with tempfile.TemporaryDirectory(prefix="sdlc-renovate-") as work:
         subject = Path(work) / "subject"
         shutil.copytree(checkout, subject, symlinks=True)
@@ -124,7 +138,7 @@ def run(checkout: Path, *, policy: str | None = None, token: str | None = None) 
             IMAGE,
             "renovate",
             "--platform=local",
-            "--dry-run=lookup",
+            f"--dry-run={mode}",
             "--report-type=file",
             "--report-path=/out/report.json",
         ]

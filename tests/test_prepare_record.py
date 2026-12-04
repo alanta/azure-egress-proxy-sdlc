@@ -491,3 +491,16 @@ def test_a_step_may_undo_an_earlier_steps_change(record):
     pending["steps"][1]["changed_files"].append("go.sum")
     pending["check"]["changed_paths"].remove("go.sum")
     assert validate_prepare_record(record) == []
+
+
+def test_a_check_that_failed_as_unknown_may_have_compared_nothing(record):
+    unit(record, "check_failed")["check"].update(
+        compared=[],
+        failures=[{"kind": "unknown", "detail": "Renovate's extract couldn't run: exit 1"}],
+    )
+    assert validate_prepare_record(record) == []
+
+
+def test_a_check_that_failed_otherwise_still_compares_every_target(record):
+    unit(record, "check_failed")["check"].update(compared=[])
+    assert any("wasn't compared" in p for p in validate_prepare_record(record))

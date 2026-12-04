@@ -271,7 +271,9 @@ def commit_step(
         raise BranchError("the step needs a commit as its base and the unit's targets")
     try:
         _git("add", "--all", cwd=checkout)
-        out = _git("diff", "--cached", "--name-only", "-z", cwd=checkout)
+        # Without rename detection, a moved file lists both its old and its new path, as
+        # _changed and the check list it.
+        out = _git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=checkout)
         changed = sorted(path for path in out.split("\0") if path)
         if not changed:
             raise BranchError("the step changed nothing")
