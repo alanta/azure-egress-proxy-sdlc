@@ -9,7 +9,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 
 ## 2. Prepare run and record
 
-- [ ] 2.1 Define `prepare-record.v1.json` (decision 7). Verify that schema tests accept a record with each outcome and reject an unknown outcome or a delivered unit without a PR link.
+- [x] 2.1 Define `prepare-record.v1.json` (decision 7). Verify that schema tests accept a record with each outcome and reject an unknown outcome or a delivered unit without a PR link.
 - [ ] 2.2 Add `sdlc prepare`. It runs the scan with selection, writes an empty prepare record and report next to the scan's, and reads its tokens from the keyring the way the scan does. Verify with `tests/test_cli.py` that a run on fixtures writes both files, and that a missing token fails before anything is written.
 
 ## 3. Applying routine units
