@@ -14,7 +14,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 
 ## 3. Applying routine units
 
-- [ ] 3.1 Build a unit's change on a fresh branch from the scanned commit in a disposable checkout. Write the `Sdlc-Base`, `Sdlc-Targets` and `Sdlc-Repair` trailers, and skip rebuilding when an existing branch has the same base and targets (decision 2). Verify with tests on a local git repository: rebuild when `main` moves, skip when it hasn't.
+- [x] 3.1 Build a unit's change on a fresh branch from the scanned commit in a disposable checkout. Write the `Sdlc-Base`, `Sdlc-Targets` and `Sdlc-Repair` trailers, and skip rebuilding when an existing branch has the same base and targets (decision 2). Verify with tests on a local git repository: rebuild when `main` moves, skip when it hasn't.
 - [ ] 3.2 Implement the generic applier (decision 3): exact replacement at the recorded line, failing when the value isn't there, then the lock-file refresh for NuGet and Go in the pinned images, and "no applier yet" for digest pins and dependencies without a declaration line. Verify with tests on a fixture copy of the subject: a central NuGet version with lock files, a Go module, a Dockerfile tag, an action pinned by SHA, and a value that isn't on its recorded line.
 
 ## 4. Check
