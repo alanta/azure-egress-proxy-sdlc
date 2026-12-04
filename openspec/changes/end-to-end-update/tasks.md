@@ -19,7 +19,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 
 ## 4. Check
 
-- [ ] 4.1 Implement the check (decision 4): the inventory stage on the branch, compared with the base inventory, plus the lock-drift comparison, plus the `.github/workflows/` and `infra/` rule. Verify with tests: a change that reaches its targets passes, one that raises another dependency fails naming it, one that leaves new lock drift fails, and one that touches a workflow is marked "needs review".
+- [x] 4.1 Implement the check (decision 4): the inventory stage on the branch, compared with the base inventory, plus the lock-drift comparison, plus the `.github/workflows/` and `infra/` rule. Verify with tests: a change that reaches its targets passes, one that raises another dependency fails naming it, one that leaves new lock drift fails, and one that touches a workflow is marked "needs review".
 
 ## 5. Delivery and CI
 
