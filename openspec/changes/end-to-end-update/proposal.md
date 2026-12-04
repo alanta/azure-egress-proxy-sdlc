@@ -23,7 +23,7 @@ It builds on `update-selection`, which decides the units.
   - **Draft PR:** each unit has one draft PR on the subject. Its body comes from the record: the reason, the evidence, the check result, and whether an agent made changes.
   - **Closing:** a PR is closed when its unit is no longer selected. The exception is a batch PR outside the batch window, which stays open unchanged.
 - **CI results.** The next run reads each open PR's check results into the record, and starts the repair for a red one.
-- **Prepare record and report.** For each unit, the outcome is one of: checks passed, checks failed, checks pending, apply failed, check failed, or no applier yet. The record links each PR, and says which steps were deterministic and which were the agent's.
+- **Prepare record and report.** For each unit, the outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, or no applier yet. The record links each PR, and says which steps were deterministic and which were the agent's.
 - **Out of scope**, for the improvement rounds that follow:
   - reading release notes, and the structured facts the agent would get from them;
   - more than one repair attempt;

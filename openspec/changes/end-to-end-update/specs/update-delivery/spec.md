@@ -43,7 +43,7 @@ A PR SHALL be closed when its unit is no longer selected, with a comment giving 
 
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of every open PR it manages, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as unknown, never as passed.
+Each run SHALL read the check results of every open PR it manages, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 
@@ -53,11 +53,11 @@ Each run SHALL read the check results of every open PR it manages, and record ea
 #### Scenario: The check results can't be read
 
 - **WHEN** reading a PR's checks fails
-- **THEN** its unit's CI state is recorded as unknown, with the reason
+- **THEN** its unit is recorded as checks unknown, with the reason
 
 ### Requirement: Report every unit's outcome
 
-Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, apply failed, check failed or no applier yet.
+Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed or no applier yet.
 
 #### Scenario: A run with mixed outcomes
 
