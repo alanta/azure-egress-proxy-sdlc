@@ -12,7 +12,7 @@ from sdlc.record import validate_record  # noqa: F401 - the shape is checked by 
 FIXTURES = Path(__file__).parent / "fixtures" / "ci"
 REPO = "alanta/azure-egress-proxy"
 HEAD = "a" * 40
-URL = f"https://api.github.com/repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"
+URL = f"https://api.github.com/repos/{REPO}/commits/{HEAD}/check-runs?filter=latest&per_page=100"
 TOKEN = "a-token"  # noqa: S105 - a fake
 
 
@@ -116,11 +116,19 @@ def _raises(error):
         ),
         (Response(404, {}, b"{}"), "404"),
         (Response(200, {}, b"<html>not json"), "isn't JSON"),
-        (Response(200, {}, b'{"check_runs": "x"}'), "isn't a list"),
-        (Response(200, {}, b'{"check_runs": [{"name": "a"}]}'), "isn't understood"),
+        (Response(200, {}, b'{"total_count": 1, "check_runs": "x"}'), "isn't a list"),
+        (
+            Response(200, {}, b'{"total_count": 1, "check_runs": [{"name": "a"}]}'),
+            "isn't understood",
+        ),
         (
             Response(
-                200, {}, b'{"check_runs": [{"name":"a","status":"completed","conclusion":null}]}'
+                200,
+                {},
+                (
+                    b'{"total_count": 1, "check_runs":'
+                    b' [{"name":"a","status":"completed","conclusion":null}]}'
+                ),
             ),
             "isn't understood",
         ),
@@ -161,7 +169,7 @@ PULLS = f"https://api.github.com/repos/{REPO}/pulls?state=open&per_page=100"
 
 
 def test_managed_prs_are_the_forks_sdlc_branches():
-    prs = ci.managed_prs(REPO, "Fork-Acct", TOKEN, get=serving({PULLS: ok_file("pulls")}))
+    prs = ci.managed_prs(REPO, "Fork-Acct", TOKEN, get=serving({PULLS: ok("pulls")}))
     assert [(p["number"], p["branch"], p["head"]) for p in prs] == [
         (1, "sdlc/go-crypto", "a" * 40),
         (4, "sdlc/nuget-otel", "d" * 40),
@@ -169,12 +177,76 @@ def test_managed_prs_are_the_forks_sdlc_branches():
     assert prs[0]["url"].endswith("/pull/1")
 
 
-def ok_file(name):
-    return ok(name)
-
-
 def test_managed_prs_unreadable_raises():
     with pytest.raises(Unavailable):
         ci.managed_prs(REPO, "fork-acct", TOKEN, get=serving({PULLS: Response(500, {}, b"")}))
     with pytest.raises(Unavailable):
         ci.managed_prs(REPO, "fork-acct", None)
+
+
+def test_same_name_from_different_suites_both_count():
+    runs = [
+        {"name": "build", "status": "completed", "conclusion": "success"},
+        {"name": "build", "status": "completed", "conclusion": "failure"},
+    ]
+    page = json.dumps({"total_count": 2, "check_runs": runs}).encode()
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: Response(200, {}, page)}))
+    assert result["state"] == "failed"
+    assert len(result["check_runs"]) == 2
+
+
+def test_fewer_runs_than_total_is_unknown():
+    page = (
+        b'{"total_count": 3, "check_runs":'
+        b' [{"name":"a","status":"completed","conclusion":"success"}]}'
+    )
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: Response(200, {}, page)}))
+    assert result["state"] == "unknown"
+    assert "1 of 3" in result["reason"]
+
+
+@pytest.mark.parametrize("raw", [b"[]", b'"x"', b"null", b'{"total_count": 0}'])
+def test_unexpected_body_is_unknown(raw):
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: Response(200, {}, raw)}))
+    assert result["state"] == "unknown"
+
+
+def _pr(**head):
+    return {
+        "number": 9,
+        "html_url": "https://github.com/x/y/pull/9",
+        "head": {"ref": "sdlc/a", "sha": "e" * 40, "repo": {"owner": {"login": "f"}}} | head,
+    }
+
+
+def _pulls(*entries, **headers):
+    return Response(200, headers, json.dumps(list(entries)).encode())
+
+
+def test_pr_with_deleted_fork_is_skipped():
+    got = ci.managed_prs(REPO, "f", TOKEN, get=serving({PULLS: _pulls(_pr(repo=None))}))
+    assert got == []
+
+
+@pytest.mark.parametrize("entry", ["x", None, {"head": None}, _pr(sha="nope")])
+def test_malformed_pr_entries(entry):
+    get = serving({PULLS: _pulls(entry)})
+    if isinstance(entry, dict) and entry.get("head", 1) is not None:
+        with pytest.raises(Unavailable):
+            ci.managed_prs(REPO, "f", TOKEN, get=get)
+    else:
+        assert ci.managed_prs(REPO, "f", TOKEN, get=get) == []
+
+
+def test_pulls_pagination():
+    second = PULLS + "&page=2"
+    first = _pulls(_pr(), link=f'<{second}>; rel="next"')
+    other = _pr()
+    other["number"] = 10
+    get = serving({PULLS: first, second: _pulls(other)})
+    assert [p["number"] for p in ci.managed_prs(REPO, "f", TOKEN, get=get)] == [9, 10]
+
+
+def test_pulls_non_list_body():
+    with pytest.raises(Unavailable):
+        ci.managed_prs(REPO, "f", TOKEN, get=serving({PULLS: Response(200, {}, b"{}")}))

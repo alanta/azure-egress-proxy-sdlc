@@ -24,8 +24,17 @@ _PREFIX = "sdlc/"
 Get = Callable[[str, str], Response]
 
 
-def _pages(get: Get, url: str, token: str, what: str, permission: str, items: str | None):
-    """Every item of every page, in order. Raises Unavailable."""
+def _pages(
+    get: Get,
+    url: str,
+    token: str,
+    what: str,
+    permission: str,
+    items: str | None,
+    totals: list[int] | None = None,
+):
+    """Every item of every page, in order; `totals` collects each page's total_count.
+    Raises Unavailable."""
     seen: set[str] = set()
     next_url: str | None = url
     while next_url:
@@ -35,7 +44,14 @@ def _pages(get: Get, url: str, token: str, what: str, permission: str, items: st
         response = fetch(get, next_url, token, what=what, permission=permission)
         page = decode(response)
         if items is not None:
-            page = page.get(items) if isinstance(page, dict) else None
+            if not isinstance(page, dict):
+                raise Unavailable(f"GitHub's answer isn't an object with {what}.")
+            if totals is not None:
+                total = page.get("total_count")
+                if not isinstance(total, int) or isinstance(total, bool):
+                    raise Unavailable(f"GitHub's answer doesn't count the {what}.")
+                totals.append(total)
+            page = page.get(items)
         if not isinstance(page, list):
             raise Unavailable(f"GitHub's answer isn't a list of {what}.")
         yield from page
@@ -109,9 +125,13 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
         raise Unavailable("No token in SDLC_GITHUB_TOKEN; reading check runs needs one.")
     if not _COMMIT.match(head):
         raise Unavailable(f"{head!r} isn't a commit SHA.")
-    url = f"{API}/repos/{repository}/commits/{urllib.parse.quote(head)}/check-runs?per_page=100"
+    sha = urllib.parse.quote(head)
+    url = f"{API}/repos/{repository}/commits/{sha}/check-runs?filter=latest&per_page=100"
     runs = []
-    for run in _pages(get, url, token, "check runs", PERMISSION, "check_runs"):
+    totals: list[int] = []
+    # Runs with the same name from different suites (two workflows that each have a `build`
+    # job) are different checks: all are kept, and a failure in either is a failure.
+    for run in _pages(get, url, token, "check runs", PERMISSION, "check_runs", totals):
         name = run.get("name") if isinstance(run, dict) else None
         status, conclusion = run.get("status"), run.get("conclusion")
         if not (
@@ -124,4 +144,6 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
         ):
             raise Unavailable("GitHub's answer has a check run that isn't understood.")
         runs.append({"name": name, "status": status, "conclusion": conclusion})
+    if len(runs) < max(totals, default=0):
+        raise Unavailable(f"Only {len(runs)} of {max(totals)} check runs were read.")
     return runs
