@@ -270,6 +270,23 @@ def unit_named(record, name):
             "nothing before it to repair",
         ),
         (
+            "two applies",
+            lambda r: unit(r, "checks_failed")["steps"][1].update(role="apply"),
+            "more than one apply",
+        ),
+        (
+            "two applier steps",
+            lambda r: unit(r, "checks_failed")["steps"].insert(
+                1, {"kind": "applier", "this_run": False, "changed_files": []}
+            ),
+            "more than one apply",
+        ),
+        (
+            "a rebuild that lists earlier steps",
+            lambda r: unit(r, "checks_pending")["steps"][1].update(role="apply"),
+            "yet it lists earlier steps",
+        ),
+        (
             "two repairs",
             lambda r: unit(r, "checks_pending")["steps"][0].update(role="repair"),
             "more than one repair",
@@ -421,6 +438,12 @@ def run(status, conclusion=None):
         ("pending", [run("completed", "success"), run("queued")]),
         ("unknown", []),
         ("unknown", [run("completed", "neutral"), run("completed", "skipped")]),
+        ("pending", [run("completed", "action_required")]),
+        ("pending", [run("completed", "success"), run("completed", "action_required")]),
+        ("unknown", [run("completed", "stale"), run("completed", "success")]),
+        ("unknown", [run("completed", "stale"), run("queued")]),
+        ("failed", [run("completed", "startup_failure"), run("completed", "stale")]),
+        ("failed", [run("completed", "failure"), run("completed", "action_required")]),
     ],
 )
 def test_the_ci_state_follows_the_check_runs(record, state, runs):
@@ -445,6 +468,10 @@ def test_the_ci_state_follows_the_check_runs(record, state, runs):
         ("unknown", [run("completed", "success")], "the check runs show 'passed'"),
         ("passed", [run("completed", "skipped")], "the check runs show 'unknown'"),
         ("passed", [run("completed", "neutral")], "the check runs show 'unknown'"),
+        ("passed", [run("completed", "action_required")], "the check runs show 'pending'"),
+        ("failed", [run("completed", "action_required")], "the check runs show 'pending'"),
+        ("passed", [run("completed", "stale")], "the check runs show 'unknown'"),
+        ("pending", [run("completed", "stale"), run("queued")], "show 'unknown'"),
         ("passed", [run("completed")], "exactly when it is completed"),
         ("pending", [run("queued", "success")], "exactly when it is completed"),
     ],

@@ -15,8 +15,11 @@ REVIEW_PREFIXES = (".github/workflows/", "infra/")
 
 DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown")
 
-# Check run conclusions that let CI pass; any other conclusion of a completed run fails it.
+# Check run conclusions of a completed run. A run that awaits approval is still to come; one
+# that is stale, or concluded in a way not listed here, says nothing about the change.
 SUCCESSFUL = ("success", "neutral", "skipped")
+FAILED = ("failure", "timed_out", "cancelled", "startup_failure")
+AWAITING = ("action_required",)
 
 
 @cache
@@ -133,13 +136,19 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
 
 
 def _step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
-    """Earlier steps come before this run's, a repair follows an apply, and there is one at
-    most."""
+    """Earlier steps come before this run's; there is one apply at most, and a rebuild has no
+    earlier steps; a repair follows an apply, and there is one at most."""
     problems = []
     flags = [s["this_run"] for s in steps]
     if flags != sorted(flags):
         problems.append(f"{path}: an earlier step follows a step of this run")
     roles = [s.get("role", "apply") for s in steps]
+    if roles.count("apply") > 1:
+        problems.append(f"{path}: more than one apply")
+    if any(s["this_run"] and r == "apply" for s, r in zip(steps, roles, strict=True)) and not all(
+        flags
+    ):
+        problems.append(f"{path}: this run rebuilt the change, yet it lists earlier steps")
     if roles.count("repair") > 1:
         problems.append(f"{path}: more than one repair")
     if roles and roles[0] == "repair":
@@ -148,15 +157,18 @@ def _step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
 
 
 def _ci_state(runs: list[dict[str, Any]]) -> str:
-    """The CI state the check runs show: failed when any failed, else pending while any runs,
-    else passed when one succeeded; unknown when none ran, such as before a first-run approval,
-    or when every run was neutral or skipped."""
+    """The CI state the check runs show: failed when any failed; else unknown when any is stale
+    or concluded otherwise; else pending while any runs or awaits approval; else passed when
+    one succeeded. Unknown when there are none, or every run was neutral or skipped."""
     if not runs:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
-    if any(r["conclusion"] not in SUCCESSFUL for r in done):
+    conclusions = {r["conclusion"] for r in done}
+    if conclusions & set(FAILED):
         return "failed"
-    if len(done) < len(runs):
+    if conclusions - set(SUCCESSFUL + AWAITING):
+        return "unknown"
+    if len(done) < len(runs) or conclusions & set(AWAITING):
         return "pending"
     if not any(r["conclusion"] == "success" for r in done):
         return "unknown"
