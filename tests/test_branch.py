@@ -1,4 +1,7 @@
+import copy
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +19,7 @@ from sdlc.branch import (
     read,
     start,
 )
+from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
 TARGETS = [
@@ -29,6 +33,16 @@ TARGETS = [
     },
 ]
 APPLY = {"kind": "applier"}
+REPAIR = {
+    "kind": "agent",
+    "role": "repair",
+    "model": "claude-test",
+    "image": "sdlc-agent@sha256:" + "0" * 64,
+    "claude_code_version": "2.0.0",
+    "prompt_sha256": "1" * 64,
+    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
+}
+PREPARE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
 
 
 def git(cwd, *args):
@@ -152,12 +166,13 @@ def test_a_repair_is_read_back_after_the_apply(origin):
         existing = read(path, str(origin), "batch-go")
         start(path, "batch-go", existing.commit)
         (path / "fix.txt").write_text("fixed\n")
-        commit_step(path, "Repair", APPLY, scanned, TARGETS, True)
+        commit_step(path, "Repair", REPAIR, scanned, TARGETS, True)
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
     existing, decision = read_and_decide(origin, "batch-go")
     assert not decision.rebuild
     assert existing.repair is True
     assert [s["changed_files"] for s in existing.steps] == [["go.mod"], ["fix.txt"]]
+    assert existing.steps[1] == REPAIR | {"changed_files": ["fix.txt"], "this_run": False}
 
 
 def test_an_unreachable_fork_is_an_error_not_a_missing_branch(origin, tmp_path):
@@ -189,7 +204,7 @@ def test_trailers_round_trip():
     assert parsed["base"] == "a" * 40
     assert parsed["repair"] is True
     assert canonical_targets(parsed["targets"]) == canonical_targets(TARGETS)
-    assert parsed["step"] == step | {"this_run": False}
+    assert parsed["step"] == {"kind": "applier"}
 
 
 def test_upstream_text_cannot_add_a_trailer():
@@ -216,3 +231,177 @@ def test_upstream_text_cannot_add_a_trailer():
 def test_garbled_trailers_are_refused(text):
     with pytest.raises(ValueError):
         parse(text)
+
+
+def forge(origin, commits, base=None, unit="batch-go", start_at=None):
+    """Put a branch on the "fork" whose commits carry the given messages; each changes a file.
+    A message may be a callable taking the scanned commit."""
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        git(path, "fetch", "--quiet", "--unshallow", str(origin))
+        start(path, unit, start_at or scanned)
+        for i, text in enumerate(commits):
+            (path / f"f{i}.txt").write_text(f"{i}\n")
+            git(path, "add", ".")
+            git(path, "commit", "--quiet", "--cleanup=verbatim", "-m", text(scanned))
+        git(path, "push", "--quiet", "--force", str(origin), f"HEAD:refs/heads/sdlc/{unit}")
+    return scanned
+
+
+def step_message(step, targets=TARGETS, repair=False, base=None):
+    return lambda scanned: message("s", step, base or scanned, targets, repair)
+
+
+def test_targets_differing_between_commits_are_unreadable(origin):
+    other = TARGETS[:1]
+    forge(origin, [step_message(APPLY, other), step_message(REPAIR, TARGETS, True)])
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "other targets" in existing.why
+    assert decision.rebuild
+
+
+def test_a_repair_flag_without_a_repair_step_is_unreadable(origin):
+    forge(origin, [step_message(APPLY, repair=True)])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "Sdlc-Repair" in existing.why
+
+
+def test_a_repair_step_without_the_repair_flag_is_unreadable(origin):
+    forge(origin, [step_message(APPLY), step_message(REPAIR, repair=False)])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+
+
+@pytest.mark.parametrize(
+    ("steps", "why"),
+    [
+        ([(REPAIR, True)], "first step isn't an apply"),
+        ([(APPLY, False), (APPLY, False)], "more than one apply"),
+        ([(APPLY, False), (REPAIR, True), (REPAIR, True)], "more than one repair"),
+    ],
+)
+def test_steps_that_break_the_records_rules_are_unreadable(origin, steps, why):
+    forge(origin, [step_message(step, repair=repair) for step, repair in steps])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert why in existing.why
+
+
+def test_a_base_that_isnt_an_ancestor_is_unreadable(origin):
+    first = head(origin)
+    (origin / "README.md").write_text("moved\n")
+    git(origin, "add", ".")
+    git(origin, "commit", "--quiet", "-m", "moved")
+    # Built on the first commit, but claiming the scanned one: decide alone would keep it.
+    forge(origin, [step_message(APPLY)], start_at=first)
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "ancestor" in existing.why
+    assert decision.rebuild
+
+
+def test_a_merge_commit_is_unreadable(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        (path / "a.txt").write_text("a\n")
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        git(path, "checkout", "--quiet", "-b", "side", scanned)
+        (path / "b.txt").write_text("b\n")
+        git(path, "add", ".")
+        git(path, "commit", "--quiet", "-m", "side")
+        git(path, "checkout", "--quiet", "sdlc/batch-go")
+        text = message("merge", APPLY, scanned, TARGETS, False)
+        git(path, "merge", "--quiet", "--no-ff", "--cleanup=verbatim", "-m", text, "side")
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "merge" in existing.why
+
+
+def test_a_forged_step_trailer_is_unreadable(origin):
+    forge(origin, [step_message({"kind": "agent", "role": "apply"})])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "doesn't hold a step" in existing.why
+
+
+def test_changed_files_come_from_the_commit_not_the_trailer(origin):
+    def claims(scanned):
+        text = message("s", APPLY, scanned, TARGETS, False)
+        return text.replace('{"kind":"applier"}', '{"changed_files":["go.mod"],"kind":"applier"}')
+
+    forge(origin, [claims])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    forge(origin, [step_message(APPLY)])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert existing.steps[0]["changed_files"] == ["f0.txt"]
+
+
+def test_a_branch_that_only_ends_in_the_name_is_not_the_units(origin):
+    build_and_push(origin, "batch-go")
+    git(origin, "branch", "-m", "sdlc/batch-go", "other/sdlc/batch-go")
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert existing is None
+    assert decision.rebuild
+
+
+def test_a_record_built_from_the_branch_validates(origin):
+    scanned, _ = build_and_push(origin, "batch-go")
+    unit_targets = [{k: t[k] for k in ("dependency", "current", "version")} for t in TARGETS]
+    existing, decision = read_and_decide(origin, "batch-go", unit_targets)
+    assert not decision.rebuild
+    assert existing.targets != unit_targets  # canonical order, not the unit's
+    record = json.loads(PREPARE.read_text())
+    record["scan"]["commit"] = scanned
+    unit = copy.deepcopy(next(u for u in record["units"] if u["outcome"] == "checks_passed"))
+    unit.update(
+        name="batch-go",
+        targets=unit_targets,
+        steps=existing.steps,
+        branch={
+            "name": branch_name("batch-go"),
+            "base": existing.base,
+            "targets": existing.targets,
+            "repair": existing.repair,
+            "state": "unchanged",
+        },
+    )
+    unit["check"].update(
+        compared=sorted(t["dependency"] for t in unit_targets),
+        changed_paths=existing.steps[0]["changed_files"],
+    )
+    record.update(units=[unit], closed_prs=[], batch_prs_left_open=[])
+    assert validate_prepare_record(record) == []
+
+
+def test_commit_step_refuses_a_step_the_record_wouldnt_accept(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        (path / "go.mod").write_text("changed\n")
+        with pytest.raises(BranchError, match="not a step"):
+            commit_step(path, "Apply", {"kind": "agent"}, scanned, TARGETS, False)
+        assert git(path, "rev-parse", "HEAD") == scanned
+
+
+@pytest.mark.parametrize("name", ["", "../x", "Upper", "x.lock", "a..b", "-x"])
+def test_branch_name_refuses_what_isnt_a_unit_name(name):
+    with pytest.raises(ValueError):
+        branch_name(name)
+
+
+def test_git_ignores_the_callers_git_environment(origin, monkeypatch, tmp_path):
+    scanned = head(origin)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "A Person")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "garbage")
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        (path / "go.mod").write_text("changed\n")
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        monkeypatch.delenv("GIT_DIR")
+        assert git(path, "log", "-1", "--format=%an") == IDENTITY[0]

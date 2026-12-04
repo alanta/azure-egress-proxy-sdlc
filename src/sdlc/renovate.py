@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc.native import go_require_line
+from sdlc.subject import git_env
 
 VERSION = "44.264.1"
 IMAGE = (
@@ -237,7 +238,7 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(  # noqa: S603 - fixed git command
         ["git", *args],  # noqa: S607 - git from PATH
         cwd=cwd,
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        env=git_env(),
         check=True,
         capture_output=True,
     )

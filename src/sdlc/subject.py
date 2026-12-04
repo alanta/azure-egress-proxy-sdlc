@@ -33,18 +33,24 @@ def github_url(repository: str) -> str:
     return f"https://github.com/{repository}.git"
 
 
-def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
-    env = {
-        **os.environ,
-        **(env or {}),
+def git_env(**deliberate: str) -> dict[str, str]:
+    """The environment git runs in: the caller's, without any GIT_ variable it set, such as
+    GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_* or an author's name or date, and without the
+    user's or the system's configuration. Only the GIT_ variables given here are set."""
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
+        **deliberate,
     }
+
+
+def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(  # noqa: S603 - fixed git command, arguments are data
         ["git", *args],  # noqa: S607 - git from PATH, like any developer tool
         cwd=cwd,
-        env=env,
+        env=git_env(**(env or {})),
         capture_output=True,
         text=True,
         check=False,

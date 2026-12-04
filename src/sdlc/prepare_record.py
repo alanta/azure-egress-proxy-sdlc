@@ -22,6 +22,18 @@ FAILED = ("failure", "timed_out", "cancelled", "startup_failure")
 AWAITING = ("action_required",)
 
 
+TARGET_FIELDS = ("dependency", "current", "version")
+
+
+def canonical_targets(targets: list[dict[str, Any]]) -> str:
+    """Targets as one line of ASCII JSON, the same for the same targets whatever their order
+    or extra fields, so that comparing two of them is exact. The branch's Sdlc-Targets
+    trailer holds this line."""
+    kept = [{field: t[field] for field in TARGET_FIELDS} for t in targets]
+    kept.sort(key=lambda t: (t["dependency"], t["current"] or "", t["version"]))
+    return json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
 @cache
 def schema(version: str = SCHEMA_VERSION) -> dict[str, Any]:
     text = files("sdlc").joinpath(f"schemas/prepare-record.v{version}.json").read_text()
@@ -99,7 +111,7 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
     }:
         problems.append(f"{path}.stopped.dependency: not a target of the unit")
 
-    problems += _step_problems(steps, f"{path}.steps")
+    problems += step_problems(steps, f"{path}.steps")
     if unit["outcome"] == "check_failed" and not this_run:
         problems.append(f"{path}: its check failed, yet this run made no change")
     if unit["outcome"] == "no_applier_yet" and this_run:
@@ -113,7 +125,7 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         if pushed or delivered:
             if branch["base"] != scanned:
                 problems.append(f"{path}.branch.base: not the scanned commit")
-            if branch["targets"] != unit["targets"]:
+            if canonical_targets(branch["targets"]) != canonical_targets(unit["targets"]):
                 problems.append(f"{path}.branch.targets: not the unit's targets")
         if pushed and not delivered:
             problems.append(f"{path}: its branch was pushed, yet it wasn't delivered")
@@ -135,7 +147,7 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
     return problems
 
 
-def _step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
+def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
     """Earlier steps come before this run's; there is one apply at most, and a rebuild has no
     earlier steps; a repair follows an apply, and there is one at most."""
     problems = []
