@@ -1,0 +1,149 @@
+"""The Markdown report of a prepare run, rendered from its record and nothing else.
+
+Like the scan report, it takes a record that passed validation and returns text. Names, paths,
+versions, reasons and details can come from upstream or the subject, so every one goes through
+`report.text`. A state that couldn't be established is shown as unknown, never as success.
+"""
+
+from collections import Counter
+from typing import Any
+
+from sdlc.report import count, text
+
+OUTCOMES = {
+    "checks_passed": "checks passed",
+    "checks_failed": "checks failed",
+    "checks_pending": "checks pending",
+    "checks_unknown": "checks unknown",
+    "apply_failed": "apply failed",
+    "check_failed": "check failed",
+    "no_applier_yet": "no applier yet",
+}
+FAILURES = {
+    "target_not_reached": "target not reached",
+    "other_dependency_changed": "other dependency changed",
+    "lock_drift": "lock drift",
+    "unknown": "unknown",
+}
+
+
+def render(record: dict[str, Any]) -> str:
+    units = record["units"]
+    lines = [
+        f"# Prepare {text(record['subject']['repository'])} at {record['scan']['commit']}",
+        "",
+        f"Scan record: {text(record['scan']['path'])}. "
+        f"Fork: {text(record['fork']['repository'])}. Prepared at {text(record['prepared_at'])}.",
+        "",
+        "## Summary",
+        "",
+        f"{count(len(units), 'unit')} selected.",
+        "",
+    ]
+    tally = Counter(u["outcome"] for u in units)
+    lines += [f"- {OUTCOMES[o]}: {tally[o]}" for o in OUTCOMES if tally[o]]
+    lines += [f"- PRs closed: {len(record['closed_prs'])}"]
+    lines += [f"- batch PRs left open: {len(record['batch_prs_left_open'])}", ""]
+    lines += ["## Units", ""]
+    if not units:
+        lines += ["No units were prepared.", ""]
+    for unit in units:
+        lines += _unit(unit)
+    lines += ["## Closed PRs", ""]
+    lines += [
+        f"- {text(c['unit'])}: {_pr(c['pr'])}, closed: {text(c['reason'])}"
+        for c in record["closed_prs"]
+    ] or ["None."]
+    lines += ["", "## Batch PRs left open", ""]
+    lines += [f"- {text(b['unit'])}: {_pr(b['pr'])}" for b in record["batch_prs_left_open"]] or [
+        "None."
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _pr(pr: dict[str, Any]) -> str:
+    return f"[#{pr['number']}]({pr['url']})"
+
+
+def _version(value: str | None) -> str:
+    return "unknown" if value is None else text(value)
+
+
+def _paths(paths: list[str]) -> str:
+    return ", ".join(text(p) for p in paths) or "none"
+
+
+def _unit(unit: dict[str, Any]) -> list[str]:
+    breaking = " (breaking)" if unit["breaking"] else ""
+    lines = [f"### {text(unit['name'])}{breaking}", "", f"- Outcome: {OUTCOMES[unit['outcome']]}"]
+    if "pr" in unit:
+        lines.append(f"- PR: {_pr(unit['pr'])}")
+    for t in unit["targets"]:
+        lines.append(
+            f"- Target: {text(t['dependency'])} {_version(t['current'])} to {text(t['version'])}"
+        )
+    if "stopped" in unit:
+        s = unit["stopped"]
+        where = ""
+        if "file" in s:
+            where = f" ({text(s['file'])}" + (f":{s['line']}" if "line" in s else "") + ")"
+        dep = f" [{text(s['dependency'])}]" if "dependency" in s else ""
+        lines.append(f"- Stopped: {text(s['detail'])}{dep}{where}")
+    if "branch" in unit:
+        b = unit["branch"]
+        state = "rebuilt (pushed)" if b["state"] == "pushed" else "unchanged"
+        lines.append(
+            f"- Branch: {text(b['name'])}, {state}, base {text(b['base'])}, "
+            f"repair {'done' if b['repair'] else 'not done'}"
+        )
+    lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
+    lines += [_step(s) for s in unit["steps"]]
+    if "check" in unit:
+        lines += _check(unit["check"])
+    if "ci" in unit:
+        lines += _ci(unit["ci"])
+    return [*lines, ""]
+
+
+def _step(step: dict[str, Any]) -> str:
+    when = "this run" if step["this_run"] else "earlier run"
+    files = f"changed {_paths(step['changed_files'])}"
+    if step["kind"] == "applier":
+        return f"  - applier, {when}, {files}"
+    r = step["result"]
+    outcome = (
+        f"error: {text(r['error'])}"
+        if "error" in r
+        else f"{r['turns']} turns, ${r['cost_usd']:.2f}, session {text(r['session_id'])}"
+    )
+    return (
+        f"  - agent ({text(step['role'])}), {when}, model {text(step['model'])}, "
+        f"image {text(step['image'])}, Claude Code {text(step['claude_code_version'])}, "
+        f"prompt {step['prompt_sha256']}, {outcome}, {files}"
+    )
+
+
+def _check(check: dict[str, Any]) -> list[str]:
+    lines = [f"- Check: {check['result']}; compared {_paths(check['compared'])}"]
+    for f in check["failures"]:
+        part = text(f["dependency"]) + ": " if "dependency" in f else ""
+        part += f"in {text(f['file'])}: " if "file" in f else ""
+        lines.append(f"  - failure, {FAILURES[f['kind']]}: {part}{text(f['detail'])}")
+    lines.append(f"  - changed paths: {_paths(check['changed_paths'])}")
+    for c in check["transitive_changes"]:
+        lines.append(
+            f"  - transitive change: {text(c['name'])} {_version(c['from'])} to "
+            f"{_version(c['to'])} ({text(c['file'])}, {text(c['dependency'])})"
+        )
+    if check["needs_review"]:
+        lines.append(f"  - needs review: {_paths(check['review_paths'])}")
+    return lines
+
+
+def _ci(ci: dict[str, Any]) -> list[str]:
+    reason = f": {text(ci['reason'])}" if "reason" in ci else ""
+    lines = [f"- CI: {ci['state']}{reason}; head {text(ci['head'])}"]
+    for run in ci["check_runs"]:
+        conclusion = "none yet" if run["conclusion"] is None else text(run["conclusion"])
+        lines.append(f"  - {text(run['name'])}: {text(run['status'])}, {conclusion}")
+    return lines

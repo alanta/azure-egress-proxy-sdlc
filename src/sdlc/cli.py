@@ -26,6 +26,7 @@ from sdlc import (
 )
 from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_report import render as render_prepare
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
@@ -156,11 +157,7 @@ def prepare(
     report_path = record_path.with_name("prepare.md")
     try:
         json_path.write_text(json.dumps(prepared, indent=2) + "\n")
-        report_path.write_text(
-            f"# Prepare {repository} at {prepared['scan']['commit']}\n\n"
-            f"Scan record: {record_path.name}. Fork: {prepared['fork']['repository']}.\n\n"
-            "No units were prepared.\n"
-        )
+        report_path.write_text(render_prepare(prepared))
     except OSError as error:
         print(f"error: {error}; no prepare record written", file=sys.stderr)
         return 1

@@ -859,7 +859,8 @@ def test_prepare_writes_an_empty_prepare_record_next_to_the_scan(prepare_tokens,
     assert prepared["units"] == []
     assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
     assert (directory / "record.json").exists()
-    assert "alanta/demo" in (directory / "prepare.md").read_text()
+    report = (directory / "prepare.md").read_text()
+    assert "alanta/demo" in report and "No units were prepared." in report
 
 
 def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):
