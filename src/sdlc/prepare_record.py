@@ -16,7 +16,18 @@ SCHEMA_VERSION = "1"
 REVIEW_PREFIXES = (".github/", "infra/", "scripts/")
 # Names of NuGet and dotnet files, which those tools match without regard to case.
 REVIEW_NAMES_ANY_CASE = ("nuget.config", "global.json")
-MSBUILD_SUFFIXES = (".csproj", ".props", ".targets")
+MSBUILD_SUFFIXES = (
+    ".csproj",
+    ".fsproj",
+    ".vbproj",
+    ".proj",
+    ".props",
+    ".targets",
+    ".rsp",
+    ".user",
+    ".sln",
+    ".slnx",
+)
 
 
 def is_guarded(path: str) -> bool:
@@ -36,7 +47,7 @@ def is_review_path(path: str) -> bool:
     return (
         path.startswith(REVIEW_PREFIXES)
         or name == "CODEOWNERS"
-        or name == ".gitmodules"
+        or name in (".gitmodules", ".gitignore", ".gitattributes")
         or name.lower() in REVIEW_NAMES_ANY_CASE
     )
 
