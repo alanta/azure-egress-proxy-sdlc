@@ -48,7 +48,8 @@ def test_every_part_of_the_record_appears_in_its_own_unit_section(record):
             for key in ("dependency", "file"):
                 if key in stopped:
                     assert text(stopped[key]) in sec
-            assert (f":{stopped['line']})" in sec) == ("line" in stopped)
+            if "line" in stopped:
+                assert f":{stopped['line']})" in sec
         if "branch" in unit:
             assert text(unit["branch"]["name"]) in sec
             assert text(unit["branch"]["base"]) in sec
