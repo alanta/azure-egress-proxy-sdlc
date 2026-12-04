@@ -242,7 +242,7 @@
             "pushed",
             "unchanged"
           ],
-          "description": "Pushed when this run rebuilt or repaired the change; unchanged when the fork already had it."
+          "description": "Pushed when this run's change passed its check; unchanged when the fork keeps what it had, because nothing changed or because this run's change failed."
         }
       }
     },
@@ -253,11 +253,16 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "this_run",
             "changed_files"
           ],
           "properties": {
             "kind": {
               "const": "applier"
+            },
+            "this_run": {
+              "type": "boolean",
+              "description": "Whether this run took the step; earlier steps are read from the Sdlc-Step trailers of the branch's commits."
             },
             "changed_files": {
               "$ref": "#/$defs/paths"
@@ -269,8 +274,11 @@
           "additionalProperties": false,
           "required": [
             "kind",
+            "this_run",
             "role",
             "model",
+            "image",
+            "claude_code_version",
             "prompt_sha256",
             "result",
             "changed_files"
@@ -278,6 +286,10 @@
           "properties": {
             "kind": {
               "const": "agent"
+            },
+            "this_run": {
+              "type": "boolean",
+              "description": "Whether this run took the step; earlier steps are read from the Sdlc-Step trailers of the branch's commits."
             },
             "role": {
               "enum": [
@@ -289,34 +301,61 @@
               "type": "string",
               "minLength": 1
             },
+            "image": {
+              "type": "string",
+              "pattern": "@sha256:[0-9a-f]{64}$",
+              "description": "The agent image, pinned by digest."
+            },
+            "claude_code_version": {
+              "type": "string",
+              "minLength": 1
+            },
             "prompt_sha256": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$",
               "description": "The hash of the prompt exactly as the agent got it."
             },
             "result": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "turns",
-                "cost_usd",
-                "session_id"
-              ],
-              "description": "From the agent's JSON result.",
-              "properties": {
-                "turns": {
-                  "type": "integer",
-                  "minimum": 0
+              "description": "From the agent's JSON result, or the error when there was none.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "turns",
+                    "cost_usd",
+                    "session_id"
+                  ],
+                  "properties": {
+                    "turns": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "cost_usd": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "session_id": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 },
-                "cost_usd": {
-                  "type": "number",
-                  "minimum": 0
-                },
-                "session_id": {
-                  "type": "string",
-                  "minLength": 1
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Why there is no JSON result, such as a crash or unparsable output."
+                    }
+                  }
                 }
-              }
+              ]
             },
             "changed_files": {
               "$ref": "#/$defs/paths"
@@ -589,21 +628,23 @@
           "$ref": "#/$defs/branch"
         },
         "pr": {
-          "$ref": "#/$defs/pr"
+          "$ref": "#/$defs/pr",
+          "description": "The unit's PR, whenever it has one."
         },
         "steps": {
           "type": "array",
-          "description": "The steps this run took, in order; empty when the fork already had the change.",
+          "description": "Every step that built the change the check judged, in order: the earlier steps the branch's commits record (this_run false, from their Sdlc-Step trailers) followed by the steps this run took (this_run true).",
           "items": {
             "$ref": "#/$defs/step"
           }
         },
         "check": {
           "$ref": "#/$defs/check",
-          "description": "The check of the change this run made; absent when it made none."
+          "description": "The check of the change this run made, or else of the branch already on the fork."
         },
         "ci": {
-          "$ref": "#/$defs/ci"
+          "$ref": "#/$defs/ci",
+          "description": "The CI state of the unit's PR; only with a PR."
         }
       },
       "allOf": [
@@ -621,11 +662,12 @@
             }
           },
           "then": {
-            "description": "A delivered unit has its branch, its PR and the PR's CI state.",
+            "description": "A delivered unit has its branch, its check, its PR and the PR's CI state.",
             "required": [
               "branch",
               "pr",
-              "ci"
+              "ci",
+              "check"
             ],
             "not": {
               "required": [
@@ -785,14 +827,16 @@
                 "required": [
                   "dependency"
                 ]
-              },
-              "steps": {
-                "maxItems": 0
               }
             }
           }
         }
-      ]
+      ],
+      "dependentRequired": {
+        "ci": [
+          "pr"
+        ]
+      }
     }
   }
 }

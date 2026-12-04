@@ -44,6 +44,7 @@
       "steps": [
         {
           "kind": "applier",
+          "this_run": true,
           "changed_files": [
             "Directory.Packages.props",
             "src/Proxy/packages.lock.json"
@@ -97,18 +98,63 @@
             "version": "v0.36.0"
           }
         ],
-        "repair": false,
+        "repair": true,
         "state": "unchanged"
       },
       "pr": {
         "number": 102,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/102"
       },
-      "steps": [],
+      "steps": [
+        {
+          "kind": "applier",
+          "this_run": false,
+          "changed_files": [
+            "go.mod",
+            "go.sum"
+          ]
+        },
+        {
+          "kind": "agent",
+          "this_run": false,
+          "role": "repair",
+          "model": "claude-opus-5-5",
+          "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "claude_code_version": "2.3.4",
+          "prompt_sha256": "abababababababababababababababababababababababababababababababab",
+          "result": {
+            "turns": 12,
+            "cost_usd": 0.84,
+            "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
+          },
+          "changed_files": [
+            "go.sum"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "gomod:golang.org/x/crypto",
+          "go:golang.org/x/net"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "go.mod",
+          "go.sum"
+        ],
+        "needs_review": false,
+        "review_paths": []
+      },
       "ci": {
         "state": "failed",
         "head": "1111111111111111111111111111111111111111",
         "check_runs": [
+          {
+            "name": "build",
+            "status": "completed",
+            "conclusion": "success"
+          },
           {
             "name": "test",
             "status": "completed",
@@ -148,8 +194,11 @@
       "steps": [
         {
           "kind": "agent",
-          "role": "repair",
+          "this_run": false,
+          "role": "apply",
           "model": "claude-opus-5-5",
+          "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "claude_code_version": "2.3.4",
           "prompt_sha256": "abababababababababababababababababababababababababababababababab",
           "result": {
             "turns": 12,
@@ -158,7 +207,23 @@
           },
           "changed_files": [
             "go.mod",
-            "go.sum",
+            "go.sum"
+          ]
+        },
+        {
+          "kind": "agent",
+          "this_run": true,
+          "role": "repair",
+          "model": "claude-opus-5-5",
+          "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "claude_code_version": "2.3.4",
+          "prompt_sha256": "abababababababababababababababababababababababababababababababab",
+          "result": {
+            "turns": 12,
+            "cost_usd": 0.84,
+            "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
+          },
+          "changed_files": [
             ".github/workflows/build.yml"
           ]
         }
@@ -186,6 +251,11 @@
         "check_runs": [
           {
             "name": "build",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "test",
             "status": "in_progress",
             "conclusion": null
           }
@@ -223,6 +293,7 @@
       "steps": [
         {
           "kind": "applier",
+          "this_run": true,
           "changed_files": [
             "src/Proxy/Dockerfile"
           ]
@@ -243,7 +314,7 @@
       },
       "ci": {
         "state": "unknown",
-        "reason": "GET check-runs returned 502",
+        "reason": "no check runs yet: the first run awaits a maintainer's approval",
         "head": "1111111111111111111111111111111111111111",
         "check_runs": []
       }
@@ -284,8 +355,11 @@
       "steps": [
         {
           "kind": "agent",
+          "this_run": true,
           "role": "apply",
           "model": "claude-opus-5-5",
+          "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "claude_code_version": "2.3.4",
           "prompt_sha256": "abababababababababababababababababababababababababababababababab",
           "result": {
             "turns": 12,
@@ -293,9 +367,8 @@
             "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
           },
           "changed_files": [
-            "go.mod",
-            "go.sum",
-            ".github/workflows/build.yml"
+            "Directory.Packages.props",
+            "src/Proxy/packages.lock.json"
           ]
         }
       ],
@@ -313,7 +386,8 @@
           }
         ],
         "changed_paths": [
-          "Directory.Packages.props"
+          "Directory.Packages.props",
+          "src/Proxy/packages.lock.json"
         ],
         "needs_review": false,
         "review_paths": []

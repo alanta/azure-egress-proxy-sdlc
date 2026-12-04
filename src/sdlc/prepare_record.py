@@ -13,6 +13,11 @@ SCHEMA_VERSION = "1"
 # The diff policy: a change under one of these needs review.
 REVIEW_PREFIXES = (".github/workflows/", "infra/")
 
+DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown")
+
+# Check run conclusions that let CI pass; any other conclusion of a completed run fails it.
+SUCCESSFUL = ("success", "neutral", "skipped")
+
 
 @cache
 def schema(version: str = SCHEMA_VERSION) -> dict[str, Any]:
@@ -48,7 +53,8 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"$.prepared_at: {value!r} has no time zone")
 
     fork = record["fork"]
-    if fork["repository"].split("/")[0] != fork["account"]:
+    # GitHub logins are case-insensitive.
+    if fork["repository"].split("/")[0].casefold() != fork["account"].casefold():
         problems.append("$.fork.repository: not owned by the machine account")
 
     subject = record["subject"]["repository"]
@@ -78,22 +84,94 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
 
 def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
     problems = []
+    delivered = unit["outcome"] in DELIVERED
     branch = unit.get("branch")
     check = unit.get("check")
+    steps = unit["steps"]
+    this_run = [s for s in steps if s["this_run"]]
+
+    stopped = unit.get("stopped", {})
+    if "dependency" in stopped and stopped["dependency"] not in {
+        t["dependency"] for t in unit["targets"]
+    }:
+        problems.append(f"{path}.stopped.dependency: not a target of the unit")
+
+    problems += _step_problems(steps, f"{path}.steps")
+    if unit["outcome"] == "check_failed" and not this_run:
+        problems.append(f"{path}: its check failed, yet this run made no change")
+    if unit["outcome"] == "no_applier_yet" and this_run:
+        problems.append(f"{path}: it has no applier, yet this run took a step")
+
     if branch is not None:
         if branch["name"] != f"sdlc/{unit['name']}":
             problems.append(f"{path}.branch.name: not sdlc/{unit['name']}")
-        if branch["base"] != scanned:
-            problems.append(f"{path}.branch.base: not the scanned commit")
-        if branch["targets"] != unit["targets"]:
-            problems.append(f"{path}.branch.targets: not the unit's targets")
-        if branch["state"] == "pushed" and check is None:
-            problems.append(f"{path}: its branch was pushed without a check")
-        if branch["state"] == "unchanged" and (unit["steps"] or check is not None):
-            problems.append(f"{path}: its branch is unchanged, yet the run made a change")
+        pushed = branch["state"] == "pushed"
+        # A branch the run left alone after a failed change may still be an older one.
+        if pushed or delivered:
+            if branch["base"] != scanned:
+                problems.append(f"{path}.branch.base: not the scanned commit")
+            if branch["targets"] != unit["targets"]:
+                problems.append(f"{path}.branch.targets: not the unit's targets")
+        if pushed and not delivered:
+            problems.append(f"{path}: its branch was pushed, yet it wasn't delivered")
+        if pushed and not this_run:
+            problems.append(f"{path}: its branch was pushed, yet this run made no change")
+        if not pushed and delivered and this_run:
+            problems.append(f"{path}: its branch is unchanged, yet this run's change passed")
+        if delivered and branch["repair"] != any(s.get("role") == "repair" for s in steps):
+            problems.append(f"{path}.branch.repair: disagrees with the steps")
+        if unit["outcome"] == "checks_failed" and not pushed and not branch["repair"]:
+            problems.append(
+                f"{path}: its CI failed without a repair, yet this run didn't repair it"
+            )
 
     if check is not None:
         problems += _check_problems(unit, check, f"{path}.check")
+    if "ci" in unit:
+        problems += _ci_problems(unit["ci"], f"{path}.ci")
+    return problems
+
+
+def _step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
+    """Earlier steps come before this run's, a repair follows an apply, and there is one at
+    most."""
+    problems = []
+    flags = [s["this_run"] for s in steps]
+    if flags != sorted(flags):
+        problems.append(f"{path}: an earlier step follows a step of this run")
+    roles = [s.get("role", "apply") for s in steps]
+    if roles.count("repair") > 1:
+        problems.append(f"{path}: more than one repair")
+    if roles and roles[0] == "repair":
+        problems.append(f"{path}[0]: a repair with nothing before it to repair")
+    return problems
+
+
+def _ci_state(runs: list[dict[str, Any]]) -> str:
+    """The CI state the check runs show: failed when any failed, else pending while any runs,
+    else passed; unknown when there are none, such as before a first-run approval."""
+    if not runs:
+        return "unknown"
+    done = [r for r in runs if r["status"] == "completed"]
+    if any(r["conclusion"] not in SUCCESSFUL for r in done):
+        return "failed"
+    if len(done) < len(runs):
+        return "pending"
+    return "passed"
+
+
+def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
+    problems = []
+    for j, run in enumerate(ci["check_runs"]):
+        if (run["status"] == "completed") != (run["conclusion"] is not None):
+            problems.append(
+                f"{path}.check_runs[{j}]: a run has a conclusion exactly when it is completed"
+            )
+    if problems:
+        return problems
+    shown = _ci_state(ci["check_runs"])
+    if ci["state"] != shown:
+        problems.append(f"{path}.state: {ci['state']!r}, but the check runs show {shown!r}")
     return problems
 
 
@@ -110,6 +188,10 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
             problems.append(f"{path}.failures[{j}]: {dep_id!r} isn't a target of the unit")
         if failure["kind"] == "other_dependency_changed" and dep_id in targets:
             problems.append(f"{path}.failures[{j}]: {dep_id!r} is a target of the unit")
+
+    built = {f for s in unit["steps"] for f in s["changed_files"]}
+    if set(check["changed_paths"]) != built:
+        problems.append(f"{path}.changed_paths: not the files the steps changed")
 
     flagged = [p for p in check["changed_paths"] if p.startswith(REVIEW_PREFIXES)]
     if sorted(check["review_paths"]) != sorted(flagged):

@@ -138,6 +138,46 @@ def test_a_unit_that_wasnt_delivered_needs_no_pr(record, outcome):
             "is not valid under any of the given schemas",
         ),
         (
+            "delivered unit without its check",
+            lambda r: unit(r, "checks_passed").pop("check"),
+            "'check' is a required property",
+        ),
+        (
+            "CI state without a PR",
+            lambda r: unit(r, "check_failed").update(ci=unit(r, "checks_passed")["ci"]),
+            "'pr' is a dependency of 'ci'",
+        ),
+        (
+            "abbreviated CI head",
+            lambda r: unit(r, "checks_passed")["ci"].update(head="1111111"),
+            "does not match",
+        ),
+        (
+            "agent step without its image",
+            lambda r: unit(r, "check_failed")["steps"][0].pop("image"),
+            "is not valid under any of the given schemas",
+        ),
+        (
+            "agent image not pinned by digest",
+            lambda r: unit(r, "check_failed")["steps"][0].update(image="sdlc-agent:latest"),
+            "is not valid under any of the given schemas",
+        ),
+        (
+            "agent step without its Claude Code version",
+            lambda r: unit(r, "check_failed")["steps"][0].pop("claude_code_version"),
+            "is not valid under any of the given schemas",
+        ),
+        (
+            "agent result that is neither a summary nor an error",
+            lambda r: unit(r, "check_failed")["steps"][0].update(result={"turns": 3}),
+            "is not valid under any of the given schemas",
+        ),
+        (
+            "step without this_run",
+            lambda r: unit(r, "checks_passed")["steps"][0].pop("this_run"),
+            "is not valid under any of the given schemas",
+        ),
+        (
             "abbreviated scanned commit",
             lambda r: r["scan"].update(commit="064aa09"),
             "does not match",
@@ -147,6 +187,21 @@ def test_a_unit_that_wasnt_delivered_needs_no_pr(record, outcome):
 def test_schema_rejects(record, description, change, expected):
     problems = broken(record, change)
     assert any(expected in p for p in problems), (description, problems)
+
+
+def pushed_branch(record, name):
+    targets = unit_named(record, name)["targets"]
+    return {
+        "name": f"sdlc/{name}",
+        "base": record["scan"]["commit"],
+        "targets": targets,
+        "repair": False,
+        "state": "pushed",
+    }
+
+
+def unit_named(record, name):
+    return next(u for u in record["units"] if u["name"] == name)
 
 
 @pytest.mark.parametrize(
@@ -190,16 +245,76 @@ def test_schema_rejects(record, description, change, expected):
             "not the unit's targets",
         ),
         (
-            "pushed branch without a check",
-            lambda r: unit(r, "checks_passed").pop("check"),
-            "pushed without a check",
+            "unchanged delivered branch with a step of this run",
+            lambda r: unit(r, "checks_failed")["steps"][1].update(this_run=True),
+            "yet this run's change passed",
         ),
         (
-            "unchanged branch with steps",
-            lambda r: unit(r, "checks_failed")["steps"].append(
-                {"kind": "applier", "changed_files": ["go.mod"]}
+            "pushed branch with no step of this run",
+            lambda r: unit(r, "checks_passed")["steps"][0].update(this_run=False),
+            "yet this run made no change",
+        ),
+        (
+            "pushed branch of a unit that wasn't delivered",
+            lambda r: unit(r, "check_failed").update(branch=pushed_branch(r, "serilog")),
+            "yet it wasn't delivered",
+        ),
+        (
+            "earlier step after a step of this run",
+            lambda r: unit(r, "checks_pending")["steps"].reverse(),
+            "an earlier step follows",
+        ),
+        (
+            "a repair with nothing before it",
+            lambda r: unit(r, "checks_pending")["steps"].pop(0),
+            "nothing before it to repair",
+        ),
+        (
+            "two repairs",
+            lambda r: unit(r, "checks_pending")["steps"][0].update(role="repair"),
+            "more than one repair",
+        ),
+        (
+            "repair flag without a repair step",
+            lambda r: unit(r, "checks_pending")["branch"].update(repair=False),
+            "branch.repair: disagrees with the steps",
+        ),
+        (
+            "repair step without the repair flag",
+            lambda r: unit(r, "checks_passed")["steps"].append(
+                {**unit(r, "checks_pending")["steps"][1], "changed_files": []}
             ),
-            "the run made a change",
+            "branch.repair: disagrees with the steps",
+        ),
+        (
+            "failed CI left unrepaired",
+            lambda r: (
+                unit(r, "checks_failed")["branch"].update(repair=False),
+                unit(r, "checks_failed")["steps"].pop(),
+            ),
+            "yet this run didn't repair it",
+        ),
+        (
+            "check failed with no change made this run",
+            lambda r: unit(r, "check_failed")["steps"][0].update(this_run=False),
+            "yet this run made no change",
+        ),
+        (
+            "no applier yet, yet a step this run",
+            lambda r: unit(r, "no_applier_yet")["steps"].append(
+                {"kind": "applier", "this_run": True, "changed_files": []}
+            ),
+            "yet this run took a step",
+        ),
+        (
+            "stopped by a dependency that isn't a target",
+            lambda r: unit(r, "no_applier_yet")["stopped"].update(dependency="nuget:Other"),
+            "stopped.dependency: not a target",
+        ),
+        (
+            "changed paths that aren't the steps' files",
+            lambda r: unit(r, "check_failed")["check"]["changed_paths"].append("go.mod"),
+            "not the files the steps changed",
         ),
         (
             "target the check didn't compare",
@@ -235,3 +350,107 @@ def test_schema_rejects(record, description, change, expected):
 def test_consistency_rejects(record, description, change, expected):
     problems = broken(record, change)
     assert any(expected in p for p in problems), (description, problems)
+
+
+def test_the_fork_owner_is_compared_without_case(record):
+    record["fork"]["repository"] = "Alanta-SDLC-Bot/azure-egress-proxy"
+    assert validate_prepare_record(record) == []
+
+
+def test_an_errored_agent_step_records_the_error(record):
+    unit(record, "check_failed")["steps"][0]["result"] = {"error": "no JSON result: exit 137"}
+    assert validate_prepare_record(record) == []
+
+
+def test_a_repaired_unit_lists_the_earlier_apply_and_this_runs_repair(record):
+    steps = unit(record, "checks_pending")["steps"]
+    assert [(s["role"], s["this_run"]) for s in steps] == [("apply", False), ("repair", True)]
+    assert unit(record, "checks_pending")["branch"]["repair"] is True
+
+
+def test_a_failed_repair_leaves_the_branch_and_keeps_the_pr(record):
+    failed = unit(record, "checks_failed")
+    repair = {**unit(record, "checks_pending")["steps"][1], "changed_files": ["go.sum"]}
+    failed.update(
+        outcome="check_failed",
+        steps=[failed["steps"][0], repair],
+        stopped={"detail": "the repair raised a dependency outside the unit"},
+        check={
+            **failed["check"],
+            "result": "failed",
+            "failures": [
+                {
+                    "kind": "other_dependency_changed",
+                    "dependency": "go:golang.org/x/net",
+                    "detail": "v0.30.0 became v0.31.0",
+                }
+            ],
+        },
+    )
+    failed["branch"]["repair"] = False
+    failed.pop("ci")
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize("outcome", ["apply_failed", "check_failed"])
+def test_a_failed_rebuild_leaves_an_older_branch_and_its_pr(record, outcome):
+    stale = unit(record, outcome)
+    stale["branch"] = {
+        "name": f"sdlc/{stale['name']}",
+        "base": "2" * 40,
+        "targets": [{**stale["targets"][0], "version": "0.0.1"}],
+        "repair": False,
+        "state": "unchanged",
+    }
+    stale["pr"] = {"number": 7, "url": "https://github.com/alanta/azure-egress-proxy/pull/7"}
+    assert validate_prepare_record(record) == []
+
+
+def run(status, conclusion=None):
+    return {"name": "build", "status": status, "conclusion": conclusion}
+
+
+@pytest.mark.parametrize(
+    ("state", "runs"),
+    [
+        ("passed", [run("completed", "success"), run("completed", "skipped")]),
+        ("passed", [run("completed", "neutral")]),
+        ("failed", [run("completed", "failure"), run("in_progress")]),
+        ("failed", [run("completed", "timed_out")]),
+        ("failed", [run("completed", "cancelled")]),
+        ("pending", [run("completed", "success"), run("queued")]),
+        ("unknown", []),
+    ],
+)
+def test_the_ci_state_follows_the_check_runs(record, state, runs):
+    ci = unit(record, "checks_passed")["ci"]
+    unit(record, "checks_passed")["outcome"] = f"checks_{state}"
+    ci.update(state=state, check_runs=runs)
+    if state == "unknown":
+        ci["reason"] = "no check runs yet"
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("state", "runs", "expected"),
+    [
+        ("passed", [], "the check runs show 'unknown'"),
+        ("pending", [], "the check runs show 'unknown'"),
+        ("passed", [run("in_progress")], "the check runs show 'pending'"),
+        ("passed", [run("completed", "failure")], "the check runs show 'failed'"),
+        ("pending", [run("completed", "failure"), run("queued")], "show 'failed'"),
+        ("pending", [run("completed", "success")], "the check runs show 'passed'"),
+        ("failed", [run("completed", "success")], "the check runs show 'passed'"),
+        ("unknown", [run("completed", "success")], "the check runs show 'passed'"),
+        ("passed", [run("completed")], "exactly when it is completed"),
+        ("pending", [run("queued", "success")], "exactly when it is completed"),
+    ],
+)
+def test_a_ci_state_that_disagrees_with_its_check_runs_is_rejected(record, state, runs, expected):
+    ci = unit(record, "checks_passed")["ci"]
+    unit(record, "checks_passed")["outcome"] = f"checks_{state}"
+    ci.update(state=state, check_runs=runs)
+    if state == "unknown":
+        ci["reason"] = "unreadable"
+    problems = validate_prepare_record(record)
+    assert any(expected in p for p in problems), problems
