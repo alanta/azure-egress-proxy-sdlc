@@ -11,20 +11,23 @@ from jsonschema import Draft202012Validator
 SCHEMA_VERSION = "1"
 
 # The diff policy: a change to a file that steers CI, deployment, the build or dependency
-# resolution needs review. A Dockerfile does too, unless only the unit's target lines changed.
+# resolution needs review. A guarded file (a Dockerfile, .dockerignore, an MSBuild file) does
+# too, unless the only change is the unit's target versions on their recorded lines.
 REVIEW_PREFIXES = (".github/", "infra/", "scripts/")
-# Names of NuGet and MSBuild files, which those tools match without regard to case.
-REVIEW_NAMES_ANY_CASE = (
-    "nuget.config",
-    "directory.build.props",
-    "directory.build.targets",
-    "global.json",
-)
+# Names of NuGet and dotnet files, which those tools match without regard to case.
+REVIEW_NAMES_ANY_CASE = ("nuget.config", "global.json")
+MSBUILD_SUFFIXES = (".csproj", ".props", ".targets")
 
 
-def is_dockerfile(path: str) -> bool:
+def is_guarded(path: str) -> bool:
+    """A Dockerfile or Containerfile, .dockerignore, or an MSBuild file, any case."""
     name = path.rsplit("/", 1)[-1].lower()
-    return name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile")
+    return (
+        name in ("dockerfile", "containerfile", ".dockerignore")
+        or name.startswith(("dockerfile.", "dockerfile-"))
+        or name.endswith(".dockerfile")
+        or name.endswith(MSBUILD_SUFFIXES)
+    )
 
 
 def is_review_path(path: str) -> bool:
@@ -262,13 +265,13 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
     for changed in sorted(set(check["changed_paths"]) - built):
         problems.append(f"{path}.changed_paths: no step changed {changed!r}")
 
-    # A Dockerfile is listed when more than its target lines changed, which only the check's
+    # A guarded file is listed when more than its targets' versions changed, which only the check's
     # diff shows; any other path is listed by its name.
     changed = set(check["changed_paths"])
     listed = set(check["review_paths"])
     flagged = {p for p in changed if is_review_path(p)}
     if not flagged <= listed or not all(
-        p in changed and (p in flagged or is_dockerfile(p)) for p in listed
+        p in changed and (p in flagged or is_guarded(p)) for p in listed
     ):
         problems.append(f"{path}.review_paths: not the changed paths that need review")
     if check["needs_review"] != bool(check["review_paths"]):

@@ -49,6 +49,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -56,7 +57,7 @@ from packaging.version import InvalidVersion, Version
 
 from sdlc import renovate
 from sdlc.coverage import tracked_files
-from sdlc.prepare_record import is_dockerfile, is_review_path
+from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
 
 PASSED = "passed"
@@ -139,7 +140,7 @@ class Entry:
     facts: dict[str, Any]
     transitive: bool = False  # the tools move it when they refresh the lock files
     directive: str | None = None  # `go` or `toolchain` for go.mod's version directives
-    # The line a Dockerfile declares it on, when known. Not compared: it moves with the lines above.
+    # The line a guarded file declares it on, when known. Not compared: lines above move it.
     line: int | None = field(default=None, compare=False)
 
     @property
@@ -259,65 +260,113 @@ def changed_paths(checkout: Path, base: str, head: str) -> list[str]:
     return sorted(path for path in out.split("\0") if path)
 
 
+Replacements = dict[int, list[tuple[str, str]]]
+
+
 def review_paths(
     checkout: Path,
     base: str,
     head: str,
     paths: list[str],
-    target_lines: dict[str, set[int]],
+    target_lines: dict[str, Replacements],
 ) -> list[str]:
     """The paths that make a change need review: those that steer CI, deployment, the build or
-    dependency resolution, and a Dockerfile changed on any line but a declaration line of the
-    unit's targets (`target_lines`, the base's lines by file). An added, removed or moved
-    Dockerfile has no such lines, so it always counts."""
+    dependency resolution, and a guarded file (a Dockerfile, .dockerignore, an MSBuild file)
+    changed in any way but the unit's target versions replaced on their recorded lines
+    (`target_lines`: the base's line numbers by file, each with its targets' old and new
+    version). An added, removed or moved file has no such lines, so it always counts."""
     return [
         path
         for path in paths
         if is_review_path(path)
-        or (is_dockerfile(path) and _beyond(checkout, base, head, path, target_lines.get(path)))
+        or (is_guarded(path) and _beyond(checkout, base, head, path, target_lines.get(path)))
     ]
 
 
-HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(?:\d+)(?:,(\d+))? @@")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
-def _beyond(checkout: Path, base: str, head: str, path: str, allowed: set[int] | None) -> bool:
-    """Whether the file changed on a line outside `allowed` (base line numbers). A hunk is
-    allowed when it replaces lines that are all allowed with as many lines. Anything git shows
-    no hunk for, such as a change of mode, counts as beyond."""
-    out = _git(
-        "--literal-pathspecs",
-        "diff",
-        "-U0",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        base,
-        head,
-        "--",
-        path,
-        cwd=checkout,
-    )
-    hunks = [m for line in out.splitlines() if (m := HUNK.match(line))]
-    if not hunks or not allowed:
+def _beyond(checkout: Path, base: str, head: str, path: str, allowed: Replacements | None) -> bool:
+    """Whether the file changed in any way but the targets' versions replaced on `allowed`
+    lines (base line numbers). Every changed line must equal its base line with, for each
+    target on that line, its old version, found exactly once, replaced by the new. Anything
+    git shows no hunk for, such as a change of mode, counts as beyond."""
+    try:
+        out = _git(
+            "--literal-pathspecs",
+            "diff",
+            "-U0",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            base,
+            head,
+            "--",
+            path,
+            cwd=checkout,
+        )
+    except UnicodeDecodeError:
         return True
-    for hunk in hunks:
+    if not allowed:
+        return True
+    lines = out.split("\n")
+    seen = False
+    at = 0
+    while at < len(lines):
+        hunk = HUNK.match(lines[at])
+        at += 1
+        if not hunk:
+            continue
+        seen = True
         start = int(hunk[1])
-        old = 1 if hunk[2] is None else int(hunk[2])
-        new = 1 if hunk[3] is None else int(hunk[3])
-        if old == 0 or old != new or not set(range(start, start + old)) <= allowed:
+        old_count = 1 if hunk[2] is None else int(hunk[2])
+        new_count = 1 if hunk[3] is None else int(hunk[3])
+        removed, added = [], []
+        while at < len(lines) and lines[at][:1] in ("-", "+", "\\"):
+            if lines[at][:1] == "-":
+                removed.append(lines[at][1:])
+            elif lines[at][:1] == "+":
+                added.append(lines[at][1:])
+            at += 1
+        if old_count == 0 or old_count != new_count:
             return True
-    return False
+        for offset, (was, now) in enumerate(zip(removed, added, strict=True)):
+            if _replaced(was, allowed.get(start + offset)) != now:
+                return True
+    return not seen
 
 
-def _target_lines(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, set[int]]:
-    """The lines of the base the unit's targets are declared on, by file."""
-    found: dict[str, set[int]] = {}
+def _replaced(line: str, replacements: list[tuple[str, str]] | None) -> str | None:
+    """The line with each old version replaced by its new one, or None when a version isn't on
+    the line exactly once or two of them overlap."""
+    if not replacements:
+        return None
+    spans = []
+    for old, new in replacements:
+        if not old or line.count(old) != 1:
+            return None
+        spans.append((line.index(old), line.index(old) + len(old), new))
+    spans.sort()
+    if any(a[1] > b[0] for a, b in pairwise(spans)):
+        return None
+    out, at = [], 0
+    for begin, end, new in spans:
+        out += [line[at:begin], new]
+        at = end
+    return "".join(out) + line[at:]
+
+
+def _target_lines(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, Replacements]:
+    """The lines of the base the unit's targets are declared on, by file, with each target's
+    old and new version."""
+    found: dict[str, Replacements] = {}
     for target in targets:
         entry = base.entries.get(target.get("dependency"))
-        if entry is not None and entry.line is not None:
-            found.setdefault(entry.file, set()).add(entry.line)
+        old, new = target.get("current"), target.get("version")
+        if entry is None or entry.line is None or not old or not new:
+            continue
+        found.setdefault(entry.file, {}).setdefault(entry.line, []).append((old, new))
     return found
 
 
@@ -366,7 +415,7 @@ def declarations(report: dict[str, Any], checkout: Path | None = None) -> dict[s
     entries = {}
     lines = renovate._LineFinder(checkout)
     for manager, file, dep, dep_id in found:
-        line = lines.find(file, dep.get("replaceString")) if is_dockerfile(file) else None
+        line = _declaration_line(lines, manager, file, dep) if is_guarded(file) else None
         facts = {k: v for k, v in dep.items() if k not in WHERE}
         name = renovate._name(dep)
         gomod = manager == "gomod"
@@ -381,6 +430,18 @@ def declarations(report: dict[str, Any], checkout: Path | None = None) -> dict[s
             line=line,
         )
     return entries
+
+
+def _declaration_line(
+    lines: "renovate._LineFinder", manager: str, file: str, dep: dict[str, Any]
+) -> int | None:
+    """The line a declaration in a guarded file is on, as the scan records it."""
+    pattern = renovate.declaration_line(manager, dep)
+    return lines.find(file, dep.get("replaceString")) or (
+        lines.find_pattern(file, pattern)
+        if pattern
+        else lines.find_unique(file, renovate._name(dep))
+    )
 
 
 def check_go_requirements(entries: dict[str, Entry], go_mods: dict[str, GoMod]) -> frozenset[str]:
@@ -410,6 +471,25 @@ def check_go_requirements(entries: dict[str, Entry], go_mods: dict[str, GoMod]) 
     return frozenset(reported)
 
 
+def _split_comment(line: str) -> tuple[str, str]:
+    """A go.mod line's code and its `//` comment: a `//` in a quoted string isn't one."""
+    quote = None
+    at = 0
+    while at < len(line):
+        char = line[at]
+        if quote:
+            if char == "\\" and quote == '"':
+                at += 1
+            elif char == quote:
+                quote = None
+        elif char in '"`':
+            quote = char
+        elif line.startswith("//", at):
+            return line[:at], line[at + 2 :]
+        at += 1
+    return line, ""
+
+
 def parse_go_mod(checkout: Path, file: str) -> GoMod:
     """A go.mod's requirements and its other directives, read from the file.
 
@@ -420,7 +500,7 @@ def parse_go_mod(checkout: Path, file: str) -> GoMod:
     directives = []
     block = None
     for line in _read(checkout, file).splitlines():
-        code, _, comment = line.partition("//")
+        code, comment = _split_comment(line)
         words = [w.strip('"`') for w in code.split()]
         if not words:
             continue

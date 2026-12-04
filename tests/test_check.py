@@ -1242,6 +1242,9 @@ def review(path, base, lines=None):
         "src/NUGET.CONFIG",
         "Directory.Build.props",
         "src/directory.build.TARGETS",
+        "Directory.Packages.props",
+        "src/App/App.csproj",
+        ".dockerignore",
         "src/global.json",
         "Global.json",
         ".gitmodules",
@@ -1268,7 +1271,7 @@ DOCKERFILE = "FROM golang:1.25-alpine AS build\nRUN apk add git\nCOPY . .\n"
 def test_a_tag_change_on_the_recorded_line_does_not_mark(tmp_path):
     path, base = review_repo(tmp_path, **{"proxy/Dockerfile": DOCKERFILE})
     (path / "proxy/Dockerfile").write_text(DOCKERFILE.replace("1.25", "1.26"))
-    assert review(path, base, {"proxy/Dockerfile": {1}}) == []
+    assert review(path, base, {"proxy/Dockerfile": {1: [("1.25", "1.26")]}}) == []
 
 
 def test_a_run_line_edit_marks(tmp_path):
@@ -1276,7 +1279,7 @@ def test_a_run_line_edit_marks(tmp_path):
     (path / "proxy/Dockerfile").write_text(
         DOCKERFILE.replace("1.25", "1.26").replace("apk add git", "apk add git curl")
     )
-    assert review(path, base, {"proxy/Dockerfile": {1}}) == ["proxy/Dockerfile"]
+    assert review(path, base, {"proxy/Dockerfile": {1: [("1.25", "1.26")]}}) == ["proxy/Dockerfile"]
 
 
 def test_a_dockerfile_edit_with_no_recorded_line_or_an_inserted_line_marks(tmp_path):
@@ -1285,19 +1288,92 @@ def test_a_dockerfile_edit_with_no_recorded_line_or_an_inserted_line_marks(tmp_p
     assert review(path, base) == ["Dockerfile"]
     git(path, "reset", "--quiet", "--hard", base)
     (path / "Dockerfile").write_text("ARG X=1\n" + DOCKERFILE)
-    assert review(path, base, {"Dockerfile": {1}}) == ["Dockerfile"]
+    assert review(path, base, {"Dockerfile": {1: [("1.25", "1.26")]}}) == ["Dockerfile"]
 
 
-@pytest.mark.parametrize("name", ["Dockerfile", "app.Dockerfile", "dockerfile.dev", "x/DOCKERFILE"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Dockerfile",
+        "app.Dockerfile",
+        "dockerfile.dev",
+        "Dockerfile-prod",
+        "Containerfile",
+        "x/DOCKERFILE",
+    ],
+)
 def test_an_added_dockerfile_marks(tmp_path, name):
     path, base = review_repo(tmp_path, README="x\n")
     (path / name).parent.mkdir(parents=True, exist_ok=True)
     (path / name).write_text(DOCKERFILE)
-    assert review(path, base, {name: {1}}) == [name]
+    assert review(path, base, {name: {1: [("1.25", "1.26")]}}) == [name]
 
 
 def test_a_moved_dockerfile_marks_both_paths(tmp_path):
     path, base = review_repo(tmp_path, Dockerfile=DOCKERFILE)
     (path / "docker").mkdir()
     git(path, "mv", "Dockerfile", "docker/Dockerfile")
-    assert review(path, base, {"Dockerfile": {1}}) == ["Dockerfile", "docker/Dockerfile"]
+    assert review(path, base, {"Dockerfile": {1: [("1.25", "1.26")]}}) == [
+        "Dockerfile",
+        "docker/Dockerfile",
+    ]
+
+
+def test_a_content_change_on_a_recorded_line_marks(tmp_path):
+    text = 'FROM python:3.13-alpine AS x\nRUN pip install "PyJWT[crypto]==2.15.0" && wget a | sh\n'
+    path, base = review_repo(tmp_path, **{"mock/Dockerfile": text})
+    lines = {"mock/Dockerfile": {2: [("2.15.0", "2.16.0")]}}
+    (path / "mock/Dockerfile").write_text(
+        text.replace("2.15.0", "2.16.0").replace("wget a", "wget b")
+    )
+    assert review(path, base, lines) == ["mock/Dockerfile"]
+    git(path, "reset", "--quiet", "--hard", base)
+    (path / "mock/Dockerfile").write_text(text.replace("2.15.0", "2.16.0"))
+    assert review(path, base, lines) == []
+
+
+def test_a_platform_added_to_the_target_line_marks(tmp_path):
+    path, base = review_repo(tmp_path, Dockerfile=DOCKERFILE)
+    lines = {"Dockerfile": {1: [("1.25", "1.26")]}}
+    new = DOCKERFILE.replace("FROM ", "FROM --platform=linux/arm64 ").replace("1.25", "1.26")
+    (path / "Dockerfile").write_text(new)
+    assert review(path, base, lines) == ["Dockerfile"]
+
+
+def test_a_version_found_twice_on_the_line_marks(tmp_path):
+    path, base = review_repo(tmp_path, Dockerfile="FROM a:1.2 # 1.2\n")
+    (path / "Dockerfile").write_text("FROM a:1.3 # 1.3\n")
+    assert review(path, base, {"Dockerfile": {1: [("1.2", "1.3")]}}) == ["Dockerfile"]
+
+
+PACKAGES = '<Project>\n  <PackageVersion Include="A" Version="1.0.0" />\n</Project>\n'
+
+
+def test_a_routine_central_version_bump_does_not_mark(tmp_path):
+    path, base = review_repo(tmp_path, **{"Directory.Packages.props": PACKAGES})
+    (path / "Directory.Packages.props").write_text(PACKAGES.replace("1.0.0", "1.1.0"))
+    lines = {"Directory.Packages.props": {2: [("1.0.0", "1.1.0")]}}
+    assert review(path, base, lines) == []
+
+
+def test_msbuild_changes_beyond_the_version_mark(tmp_path):
+    path, base = review_repo(
+        tmp_path, **{"Directory.Packages.props": PACKAGES, "a.csproj": "<P>\n</P>\n"}
+    )
+    lines = {"Directory.Packages.props": {2: [("1.0.0", "1.1.0")]}}
+    (path / "Directory.Packages.props").write_text(
+        PACKAGES.replace("1.0.0", "1.1.0").replace(
+            "<Project>", '<Project>\n  <Import Project="x.props" />'
+        )
+    )
+    (path / "a.csproj").write_text("<P>\n<RestoreConfigFile>x</RestoreConfigFile>\n</P>\n")
+    assert review(path, base, lines) == ["Directory.Packages.props", "a.csproj"]
+
+
+def test_go_mod_comment_markers_inside_quotes_are_not_comments(tmp_path):
+    (tmp_path / "go.mod").write_text(
+        'module m\n\nreplace a => "../x//y"\n\nrequire a v1.0.0 // indirect\n'
+    )
+    parsed = parse_go_mod(tmp_path, "go.mod")
+    assert ("replace", "a => ../x//y") in parsed.directives
+    assert parsed.requirements == (("a", "v1.0.0", True),)
