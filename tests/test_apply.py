@@ -441,3 +441,28 @@ def test_a_go_module_at_the_root_is_tidied_there(small):
     assert isinstance(result, Applied), result
     assert result.step["changed_files"] == ["go.mod"]
     assert (path / "go.mod").read_text() == "module example.com/m\n\ngo 1.26\n"
+
+
+def test_a_build_arg_names_its_package_with_other_separators(small):
+    dockerfile = b"FROM golang:1.25-alpine\nARG ASPIRE_CLI_VERSION=13.5.4\n"
+    path, base = small({"Dockerfile": dockerfile})
+    aspire, image = "regex:Dockerfile:Aspire.Cli", "dockerfile:Dockerfile:golang"
+    inventory = [entry(aspire, "Dockerfile", 2, ecosystem="nuget"), entry(image, "Dockerfile", 1)]
+    batch = unit(target(aspire, "13.5.4", "13.6.0"), target(image, "1.25-alpine", "1.27-alpine"))
+    result = apply_unit(path, batch, inventory, base)
+    assert isinstance(result, Applied), result
+    assert (path / "Dockerfile").read_bytes() == (
+        b"FROM golang:1.27-alpine\nARG ASPIRE_CLI_VERSION=13.6.0\n"
+    )
+
+
+def test_a_line_naming_a_similar_key_is_still_not_the_dependency(subject):
+    path, base = subject
+    sdk = "github-actions:.github/workflows/ci.yml:dotnet-sdk"
+    inventory = [entry(sdk, ".github/workflows/ci.yml", 108, ecosystem="dotnet-version")]
+    result = apply_unit(path, unit(target(sdk, "10.0.x", "11.0.x")), inventory, base)
+    assert result.outcome == APPLY_FAILED
+    assert (
+        result.stopped["detail"] == "line 108 of .github/workflows/ci.yml doesn't name dotnet-sdk"
+    )
+    assert untouched(path, base)

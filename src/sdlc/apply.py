@@ -38,6 +38,8 @@ VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$")
 VERSION_CHAR = "A-Za-z0-9._+~-"
 # A reference pinned by digest: an image digest, or a commit SHA such as an action's.
 DIGEST = re.compile(r"@sha256:|(?<![0-9A-Fa-f])[0-9a-f]{40}(?![0-9A-Fa-f])")
+# Characters a name is written with in one place and replaced by in another.
+SEPARATORS = re.compile(r"[._/-]")
 # MSBuild files whose change can change what NuGet restores.
 MSBUILD_SUFFIXES = (".props", ".targets", ".csproj", ".fsproj", ".vbproj")
 
@@ -53,9 +55,14 @@ def lines(text: str) -> list[str]:
 
 def _names(line: str, name: str) -> bool:
     """Whether the line names the dependency: its full name, or the last part of a path such
-    as an image's, in any case (NuGet ids are case-insensitive)."""
-    line = line.casefold()
-    return any(n and n.casefold() in line for n in {name, name.rsplit("/", 1)[-1]})
+    as an image's. Case is ignored (NuGet ids are case-insensitive), and `.`, `-`, `_` and `/`
+    count as one separator, so `ARG ASPIRE_CLI_VERSION=` names Aspire.Cli."""
+    line = _normal(line)
+    return any(n and _normal(n) in line for n in {name, name.rsplit("/", 1)[-1]})
+
+
+def _normal(text: str) -> str:
+    return SEPARATORS.sub("_", text.casefold())
 
 
 @dataclass(frozen=True)
