@@ -33,9 +33,10 @@ def github_url(repository: str) -> str:
     return f"https://github.com/{repository}.git"
 
 
-def _git(*args: str, cwd: Path | None = None) -> str:
+def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     env = {
         **os.environ,
+        **(env or {}),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
