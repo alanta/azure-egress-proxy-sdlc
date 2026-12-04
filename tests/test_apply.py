@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.apply import APPLY_FAILED, NO_APPLIER_YET, Applied, Stopped, apply_unit
-from sdlc.branch import _valid, parse
+from sdlc.apply import APPLY_FAILED, NO_APPLIER_YET, Applied, Stopped, apply_unit, lines
+from sdlc.branch import BranchError, _valid, parse
+from sdlc.subject import SubjectError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
 AT = "2026-10-12T12:13:45+00:00"
@@ -46,7 +47,7 @@ def subject(tmp_path):
 
 
 def entry(dep_id, file, line=None, *, ecosystem="docker", origin="declared", current="x"):
-    location = {"file": file} | ({"line": line} if line else {})
+    location = {"file": file} | ({"line": line} if line is not None else {})
     found = {
         "id": dep_id,
         "ecosystem": ecosystem,
@@ -175,7 +176,7 @@ def test_a_value_not_on_its_recorded_line_fails_without_any_change(subject):
     assert isinstance(result, Stopped)
     assert result.outcome == APPLY_FAILED
     assert result.stopped == {
-        "detail": "1.25-alpine isn't on line 6 of proxy/Dockerfile",
+        "detail": "line 6 of proxy/Dockerfile doesn't name docker.io/library/golang",
         "dependency": GOLANG_IMAGE,
         "file": "proxy/Dockerfile",
         "line": 6,
@@ -282,3 +283,161 @@ def test_a_failing_refresh_fails_the_unit_with_the_tools_reason_and_changes_noth
     assert "v0.999.0" in result.stopped["detail"]
     assert (result.stopped["file"], result.stopped["line"]) == ("proxy/go.mod", 47)
     assert untouched(path, base)
+
+
+@pytest.fixture
+def small(tmp_path):
+    """A disposable checkout of a repository with the given files, and its commit."""
+
+    def make(files):
+        path = tmp_path / "small"
+        path.mkdir()
+        for name, data in files.items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_bytes(data)
+        git(path, "init", "--quiet", "--initial-branch=main")
+        git(path, "add", "--all")
+        git(path, "commit", "--quiet", "-m", "first")
+        return path, git(path, "rev-parse", "HEAD").strip()
+
+    return make
+
+
+def test_lines_are_numbered_as_the_scan_numbers_them():
+    text = "a\rb\fc\r\nd\ne"
+    assert [line.rstrip("\r\n\f") for line in lines(text)] == text.splitlines()
+    assert "".join(lines(text)) == text
+
+
+@pytest.mark.parametrize("separator", [b"\r", b"\x0c"])
+def test_a_lone_line_break_counts_like_the_scan_counts_it(small, separator):
+    path, base = small({"Dockerfile": b"# a" + separator + b"b\nFROM golang:1.25-alpine\n"})
+    inventory = [entry("dockerfile:Dockerfile:golang", "Dockerfile", 3)]
+    result = apply_unit(
+        path,
+        unit(target("dockerfile:Dockerfile:golang", "1.25-alpine", "1.27-alpine")),
+        inventory,
+        base,
+    )
+    assert isinstance(result, Applied), result
+    assert (
+        path / "Dockerfile"
+    ).read_bytes() == b"# a" + separator + b"b\nFROM golang:1.27-alpine\n"
+
+
+def test_a_line_that_doesnt_name_the_dependency_is_not_edited(subject):
+    path, base = subject
+    # Line 22 holds Microsoft.AspNetCore.OpenApi, at the same 10.0.12.
+    moved = [entry(HTTP, "Directory.Packages.props", 22, ecosystem="nuget")]
+    result = apply_unit(path, unit(target(HTTP, "10.0.12", "10.0.13", "patch")), moved, base)
+    assert result.outcome == APPLY_FAILED
+    assert result.stopped["detail"] == (
+        "line 22 of Directory.Packages.props doesn't name Microsoft.Extensions.Http"
+    )
+    assert untouched(path, base)
+
+
+def test_crlf_line_endings_are_kept(small):
+    path, base = small({"Dockerfile": b"FROM golang:1.25-alpine\r\nRUN true\r\n"})
+    dep = "dockerfile:Dockerfile:golang"
+    result = apply_unit(
+        path, unit(target(dep, "1.25-alpine", "1.27-alpine")), [entry(dep, "Dockerfile", 1)], base
+    )
+    assert isinstance(result, Applied), result
+    assert (path / "Dockerfile").read_bytes() == b"FROM golang:1.27-alpine\r\nRUN true\r\n"
+
+
+def test_two_targets_in_one_file_and_on_one_line(small):
+    path, base = small({"images.txt": b"alpha:1.0 beta:2.0\ngamma:1.0\n"})
+    inventory = [
+        entry("i:alpha", "images.txt", 1),
+        entry("i:beta", "images.txt", 1),
+        entry("i:gamma", "images.txt", 2),
+    ]
+    targets = [
+        target("i:alpha", "1.0", "1.1"),
+        target("i:beta", "2.0", "2.1"),
+        target("i:gamma", "1.0", "1.2"),
+    ]
+    result = apply_unit(path, unit(*targets), inventory, base)
+    assert isinstance(result, Applied), result
+    assert (path / "images.txt").read_bytes() == b"alpha:1.1 beta:2.1\ngamma:1.2\n"
+
+
+def test_a_line_before_the_first_is_refused(subject):
+    path, base = subject
+    result = apply_unit(
+        path, unit(DOCKERFILE_TAG), [entry(GOLANG_IMAGE, "proxy/Dockerfile", 0)], base
+    )
+    assert result.outcome == APPLY_FAILED
+    assert untouched(path, base)
+
+
+def test_a_central_version_without_a_solution_above_it_fails(small):
+    props = b'<Project>\n  <PackageVersion Include="Azure.Core" Version="1.0.0" />\n</Project>\n'
+    path, base = small({"Directory.Packages.props": props})
+    dep = "nuget:Directory.Packages.props:Azure.Core"
+    inventory = [entry(dep, "Directory.Packages.props", 2, ecosystem="nuget")]
+    result = apply_unit(path, unit(target(dep, "1.0.0", "1.1.0")), inventory, base)
+    assert result.outcome == APPLY_FAILED
+    assert result.stopped["detail"] == "no solution at or above Directory.Packages.props to restore"
+    assert untouched(path, base)
+
+
+def test_a_runtime_that_cant_start_fails_the_unit(subject, monkeypatch):
+    monkeypatch.setenv("SDLC_CONTAINER_RUNTIME", "/nonexistent/runtime")
+    path, base = subject
+    result = apply_unit(path, unit(target(X_NET, "v0.58.0", "v0.60.0")), INVENTORY, base)
+    assert result.outcome == APPLY_FAILED
+    assert result.stopped["detail"].startswith("go mod tidy in proxy couldn't start: ")
+    assert untouched(path, base)
+
+
+def test_a_failed_commit_resets_the_checkout(subject, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise BranchError("can't commit the step: refused")
+
+    monkeypatch.setattr("sdlc.apply.commit_step", refuse)
+    path, base = subject
+    result = apply_unit(path, unit(DOCKERFILE_TAG), INVENTORY, base)
+    assert result.stopped == {
+        "detail": "can't commit the step: refused",
+        "dependency": GOLANG_IMAGE,
+        "file": "proxy/Dockerfile",
+    }
+    assert untouched(path, base)
+
+
+def test_an_interrupt_resets_the_checkout_and_is_raised_again(subject, monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("sdlc.apply.commit_step", interrupt)
+    path, base = subject
+    with pytest.raises(KeyboardInterrupt):
+        apply_unit(path, unit(DOCKERFILE_TAG), INVENTORY, base)
+    assert untouched(path, base)
+
+
+def test_a_reset_that_fails_is_a_branch_error(subject, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise BranchError("refused")
+
+    def broken_git(*args, **kwargs):
+        raise SubjectError("git reset failed: broken")
+
+    monkeypatch.setattr("sdlc.apply.commit_step", refuse)
+    monkeypatch.setattr("sdlc.apply._git", broken_git)
+    path, base = subject
+    with pytest.raises(BranchError, match="can't reset the checkout"):
+        apply_unit(path, unit(DOCKERFILE_TAG), INVENTORY, base)
+
+
+@containers
+def test_a_go_module_at_the_root_is_tidied_there(small):
+    path, base = small({"go.mod": b"module example.com/m\n\ngo 1.25\n"})
+    inventory = [entry("gomod:go.mod:go", "go.mod", 3, ecosystem="golang-version")]
+    result = apply_unit(path, unit(target("gomod:go.mod:go", "1.25", "1.26")), inventory, base)
+    assert isinstance(result, Applied), result
+    assert result.step["changed_files"] == ["go.mod"]
+    assert (path / "go.mod").read_text() == "module example.com/m\n\ngo 1.26\n"

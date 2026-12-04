@@ -5,12 +5,17 @@ and nowhere else, then refreshes the lock files with each ecosystem's own tools 
 images `native.py` uses: `dotnet restore --force-evaluate` for the solution above a changed
 MSBuild file, and `go mod tidy` in the module of a changed go.mod.
 
-It never guesses. A current value that isn't on its line exactly once fails the unit. A target
+It never guesses. Lines are numbered as the scan numbers them (`lines()`). A line that doesn't
+name the dependency, or a current value that isn't on it exactly once, fails the unit. A target
 it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
 the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
 
 Everything read from the record and the checkout is data: values must look like versions,
 paths must stay inside the checkout without passing a symlink, and no value reaches a shell.
+
+Once a file is edited, any way out but a commit puts the checkout back at its commit, also on an
+exception or an interrupt, which is raised again afterwards. If that reset itself fails, the
+checkout can't be trusted and a BranchError says so.
 """
 
 import re
@@ -35,6 +40,22 @@ VERSION_CHAR = "A-Za-z0-9._+~-"
 DIGEST = re.compile(r"@sha256:|(?<![0-9A-Fa-f])[0-9a-f]{40}(?![0-9A-Fa-f])")
 # MSBuild files whose change can change what NuGet restores.
 MSBUILD_SUFFIXES = (".props", ".targets", ".csproj", ".fsproj", ".vbproj")
+
+
+def lines(text: str) -> list[str]:
+    """The lines of a file's text, with their endings, numbered as the scan numbers them.
+
+    The scan finds a declaration's line with `str.splitlines()` on the file's text
+    (renovate._LineFinder, native.go_require_line), so a lone carriage return or a form feed
+    starts a new line here too, and joining the lines gives back the text unchanged."""
+    return text.splitlines(keepends=True)
+
+
+def _names(line: str, name: str) -> bool:
+    """Whether the line names the dependency: its full name, or the last part of a path such
+    as an image's, in any case (NuGet ids are case-insensitive)."""
+    line = line.casefold()
+    return any(n and n.casefold() in line for n in {name, name.rsplit("/", 1)[-1]})
 
 
 @dataclass(frozen=True)
@@ -73,15 +94,18 @@ def apply_unit(
     checkout: Path, unit: dict[str, Any], inventory: list[dict[str, Any]], base: str
 ) -> Applied | Stopped:
     """Apply a routine unit of the scan's selection to the checkout, already on the unit's
-    branch at the scanned commit `base`, and commit it as an applier step."""
+    branch at the scanned commit `base`, and commit it as an applier step.
+
+    Any other exception, an interrupt included, resets the checkout and is raised again; a
+    reset that fails raises BranchError."""
     targets = unit["targets"]
     try:
         edits = _plan(checkout, targets, inventory)
-        _edit(checkout, edits)
     except _Stop as stop:
         return stop.result
 
     try:
+        _edit(checkout, edits)
         _refresh(checkout, edits)
         step = commit_step(
             checkout, f"Apply {unit['name']}", {"kind": "applier"}, base, targets, False
@@ -96,6 +120,9 @@ def apply_unit(
             APPLY_FAILED,
             {"detail": str(error), "dependency": first.target["dependency"], "file": first.file},
         )
+    except BaseException:
+        _reset(checkout)
+        raise
     return Applied(step)
 
 
@@ -126,29 +153,35 @@ def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None
     current, version = target.get("current"), target["version"]
     location = entry.get("location") or {}
     file, line = location.get("file"), location.get("line")
-    where = {k: v for k, v in (("file", file), ("line", line)) if v is not None}
+    where = {"file": file} if file else {}
+    if isinstance(line, int) and line >= 1:
+        where["line"] = line
 
     if target.get("update_type") == "digest" or any(
         DIGEST.search(v) for v in (current, version) if v
     ):
         raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest", target, **where)
-    if entry.get("origin") == "locked" or not file or not line:
+    if line is not None and (not isinstance(line, int) or line < 1):
+        raise _Stop(APPLY_FAILED, f"{dep} has no valid line: {line!r}", target, file=file)
+    if entry.get("origin") == "locked" or not file or line is None:
         raise _Stop(NO_APPLIER_YET, f"{dep} has no declaration line", target, **where)
     if not current:
         raise _Stop(NO_APPLIER_YET, f"{dep} has no current version to replace", target, **where)
 
     path = _inside(checkout, file, target)
-    text = _read(path, file, target)
-    lines = text.split("\n")
-    if line > len(lines):
+    numbered = lines(_read(path, file, target))
+    if line > len(numbered):
         raise _Stop(APPLY_FAILED, f"{file} has no line {line}", target, **where)
-    if DIGEST.search(lines[line - 1]):
+    if DIGEST.search(numbered[line - 1]):
         raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest on its line", target, **where)
     for value in (current, version):
         if not VERSION.match(value):
             raise _Stop(
                 APPLY_FAILED, f"{value!r} isn't a version the applier writes", target, **where
             )
+    name = entry.get("name") or ""
+    if not _names(numbered[line - 1], name):
+        raise _Stop(APPLY_FAILED, f"line {line} of {file} doesn't name {name}", target, **where)
     return _Edit(target, file, line)
 
 
@@ -181,11 +214,11 @@ def _edit(checkout: Path, edits: list[_Edit]) -> None:
     contents: dict[str, list[str]] = {}
     for edit in edits:
         if edit.file not in contents:
-            contents[edit.file] = (checkout / edit.file).read_bytes().decode("utf-8").split("\n")
-        lines = contents[edit.file]
+            contents[edit.file] = lines((checkout / edit.file).read_bytes().decode("utf-8"))
+        numbered = contents[edit.file]
         current, version = edit.target["current"], edit.target["version"]
         pattern = re.compile(rf"(?<![{VERSION_CHAR}]){re.escape(current)}(?![{VERSION_CHAR}])")
-        text = lines[edit.line - 1]
+        text = numbered[edit.line - 1]
         found = list(pattern.finditer(text))
         if len(found) != 1:
             how = "isn't" if not found else f"appears {len(found)} times"
@@ -197,9 +230,9 @@ def _edit(checkout: Path, edits: list[_Edit]) -> None:
                 line=edit.line,
             )
         start, end = found[0].span()
-        lines[edit.line - 1] = text[:start] + version + text[end:]
-    for file, lines in contents.items():
-        (checkout / file).write_bytes("\n".join(lines).encode("utf-8"))
+        numbered[edit.line - 1] = text[:start] + version + text[end:]
+    for file, numbered in contents.items():
+        (checkout / file).write_bytes("".join(numbered).encode("utf-8"))
 
 
 def _refresh(checkout: Path, edits: list[_Edit]) -> None:
@@ -292,10 +325,20 @@ def _run(
         raise _Stop(
             APPLY_FAILED, f"{what} failed: {error}", edit.target, file=edit.file, line=edit.line
         ) from None
+    except OSError as error:
+        # The container runtime itself couldn't start, such as one that isn't installed.
+        raise _Stop(
+            APPLY_FAILED,
+            f"{what} couldn't start: {error.strerror or error}",
+            edit.target,
+            file=edit.file,
+            line=edit.line,
+        ) from None
 
 
 def _reset(checkout: Path) -> None:
-    """Put the checkout back to its commit, so a unit that failed leaves nothing behind."""
+    """Put the checkout back to its commit, so a unit that failed leaves nothing behind.
+    Raises BranchError when git can't, since the checkout's state is then unknown."""
     try:
         _git("reset", "--quiet", "--hard", cwd=checkout)
         _git("clean", "--quiet", "-ffdx", cwd=checkout)
