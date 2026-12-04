@@ -1,0 +1,303 @@
+"""The generic applier for routine units (design decision 3).
+
+For each target it replaces the exact current value at the file and line the scan recorded,
+and nowhere else, then refreshes the lock files with each ecosystem's own tools in the pinned
+images `native.py` uses: `dotnet restore --force-evaluate` for the solution above a changed
+MSBuild file, and `go mod tidy` in the module of a changed go.mod.
+
+It never guesses. A current value that isn't on its line exactly once fails the unit. A target
+it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
+the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
+
+Everything read from the record and the checkout is data: values must look like versions,
+paths must stay inside the checkout without passing a symlink, and no value reaches a shell.
+"""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from sdlc.branch import BranchError, commit_step
+from sdlc.native import CONTAINER_TMP, DOTNET_IMAGE, GO_IMAGE, NativeError, container
+from sdlc.subject import SubjectError, _git
+
+APPLY_FAILED = "apply_failed"
+NO_APPLIER_YET = "no_applier_yet"
+
+# What a version may look like, to be written into a file: no spaces, quotes, newlines or
+# anything else that could end the value it replaces. Go pseudo-versions and +incompatible,
+# Docker tags such as 1.25-alpine and API versions such as 2024-03-01 all fit.
+VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$")
+# A value only counts as found where it isn't part of a longer version: 1.2.3 is not in 11.2.3.
+VERSION_CHAR = "A-Za-z0-9._+~-"
+# A reference pinned by digest: an image digest, or a commit SHA such as an action's.
+DIGEST = re.compile(r"@sha256:|(?<![0-9A-Fa-f])[0-9a-f]{40}(?![0-9A-Fa-f])")
+# MSBuild files whose change can change what NuGet restores.
+MSBUILD_SUFFIXES = (".props", ".targets", ".csproj", ".fsproj", ".vbproj")
+
+
+@dataclass(frozen=True)
+class Applied:
+    """The change is committed; `step` is the applier step as the prepare record lists it."""
+
+    step: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Stopped:
+    """Nothing is committed and the checkout is as it was; `stopped` is the record's object."""
+
+    outcome: str  # APPLY_FAILED or NO_APPLIER_YET
+    stopped: dict[str, Any]
+
+
+class _Stop(Exception):
+    """Stops applying a unit, carrying what stopped it."""
+
+    def __init__(self, outcome: str, detail: str, target: dict[str, Any], **where: Any) -> None:
+        super().__init__(detail)
+        self.result = Stopped(
+            outcome, {"detail": detail, "dependency": target["dependency"], **where}
+        )
+
+
+@dataclass
+class _Edit:
+    target: dict[str, Any]
+    file: str
+    line: int
+
+
+def apply_unit(
+    checkout: Path, unit: dict[str, Any], inventory: list[dict[str, Any]], base: str
+) -> Applied | Stopped:
+    """Apply a routine unit of the scan's selection to the checkout, already on the unit's
+    branch at the scanned commit `base`, and commit it as an applier step."""
+    targets = unit["targets"]
+    try:
+        edits = _plan(checkout, targets, inventory)
+        _edit(checkout, edits)
+    except _Stop as stop:
+        return stop.result
+
+    try:
+        _refresh(checkout, edits)
+        step = commit_step(
+            checkout, f"Apply {unit['name']}", {"kind": "applier"}, base, targets, False
+        )
+    except _Stop as stop:
+        _reset(checkout)
+        return stop.result
+    except BranchError as error:
+        _reset(checkout)
+        first = edits[0]
+        return Stopped(
+            APPLY_FAILED,
+            {"detail": str(error), "dependency": first.target["dependency"], "file": first.file},
+        )
+    return Applied(step)
+
+
+def _plan(
+    checkout: Path, targets: list[dict[str, Any]], inventory: list[dict[str, Any]]
+) -> list[_Edit]:
+    """Where each target is edited. Every target is looked at before anything changes, and a
+    target without an applier wins over one that fails, so the outcome says what the unit is."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    edits: list[_Edit] = []
+    failures: list[_Stop] = []
+    for target in targets:
+        try:
+            edits.append(_locate(checkout, target, by_id.get(target["dependency"])))
+        except _Stop as stop:
+            if stop.result.outcome == NO_APPLIER_YET:
+                raise
+            failures.append(stop)
+    if failures:
+        raise failures[0]
+    return edits
+
+
+def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None) -> _Edit:
+    dep = target["dependency"]
+    if entry is None:
+        raise _Stop(APPLY_FAILED, f"{dep} isn't in the scan's inventory", target)
+    current, version = target.get("current"), target["version"]
+    location = entry.get("location") or {}
+    file, line = location.get("file"), location.get("line")
+    where = {k: v for k, v in (("file", file), ("line", line)) if v is not None}
+
+    if target.get("update_type") == "digest" or any(
+        DIGEST.search(v) for v in (current, version) if v
+    ):
+        raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest", target, **where)
+    if entry.get("origin") == "locked" or not file or not line:
+        raise _Stop(NO_APPLIER_YET, f"{dep} has no declaration line", target, **where)
+    if not current:
+        raise _Stop(NO_APPLIER_YET, f"{dep} has no current version to replace", target, **where)
+
+    path = _inside(checkout, file, target)
+    text = _read(path, file, target)
+    lines = text.split("\n")
+    if line > len(lines):
+        raise _Stop(APPLY_FAILED, f"{file} has no line {line}", target, **where)
+    if DIGEST.search(lines[line - 1]):
+        raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest on its line", target, **where)
+    for value in (current, version):
+        if not VERSION.match(value):
+            raise _Stop(
+                APPLY_FAILED, f"{value!r} isn't a version the applier writes", target, **where
+            )
+    return _Edit(target, file, line)
+
+
+def _inside(checkout: Path, file: str, target: dict[str, Any]) -> Path:
+    """The file's path in the checkout. Refuses an absolute path, `..`, a path through a
+    symlink and anything but a regular file, so an edit can't land outside the checkout."""
+    relative = PurePosixPath(file)
+    if relative.is_absolute() or ".." in relative.parts or "\\" in file or not relative.parts:
+        raise _Stop(APPLY_FAILED, f"{file!r} isn't a path inside the checkout", target, file=file)
+    path = checkout
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink():
+            raise _Stop(APPLY_FAILED, f"{file!r} passes through a symlink", target, file=file)
+    if not path.is_file():
+        raise _Stop(APPLY_FAILED, f"{file} isn't a file in the checkout", target, file=file)
+    return path
+
+
+def _read(path: Path, file: str, target: dict[str, Any]) -> str:
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Stop(APPLY_FAILED, f"{file} isn't UTF-8 text", target, file=file) from None
+
+
+def _edit(checkout: Path, edits: list[_Edit]) -> None:
+    """Replace each target's current value on its line, in memory first: only when every
+    target was found exactly once is any file written."""
+    contents: dict[str, list[str]] = {}
+    for edit in edits:
+        if edit.file not in contents:
+            contents[edit.file] = (checkout / edit.file).read_bytes().decode("utf-8").split("\n")
+        lines = contents[edit.file]
+        current, version = edit.target["current"], edit.target["version"]
+        pattern = re.compile(rf"(?<![{VERSION_CHAR}]){re.escape(current)}(?![{VERSION_CHAR}])")
+        text = lines[edit.line - 1]
+        found = list(pattern.finditer(text))
+        if len(found) != 1:
+            how = "isn't" if not found else f"appears {len(found)} times"
+            raise _Stop(
+                APPLY_FAILED,
+                f"{current} {how} on line {edit.line} of {edit.file}",
+                edit.target,
+                file=edit.file,
+                line=edit.line,
+            )
+        start, end = found[0].span()
+        lines[edit.line - 1] = text[:start] + version + text[end:]
+    for file, lines in contents.items():
+        (checkout / file).write_bytes("\n".join(lines).encode("utf-8"))
+
+
+def _refresh(checkout: Path, edits: list[_Edit]) -> None:
+    """Refresh the lock files of every solution and module a changed file belongs to."""
+    solutions: dict[str, _Edit] = {}
+    modules: dict[str, _Edit] = {}
+    for edit in edits:
+        name = PurePosixPath(edit.file).name
+        if name == "go.mod":
+            modules.setdefault(str(PurePosixPath(edit.file).parent), edit)
+        elif name.endswith(MSBUILD_SUFFIXES):
+            for solution in _solutions(checkout, edit):
+                solutions.setdefault(solution, edit)
+
+    for solution, edit in sorted(solutions.items()):
+        _run(
+            edit,
+            f"dotnet restore {solution}",
+            DOTNET_IMAGE,
+            "/src",
+            checkout,
+            {
+                "DOTNET_CLI_HOME": CONTAINER_TMP,
+                "NUGET_PACKAGES": f"{CONTAINER_TMP}/nuget",
+                "DOTNET_NOLOGO": "1",
+                "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+            },
+            "dotnet",
+            "restore",
+            f"/src/{solution}",
+            "--force-evaluate",
+        )
+    for module, edit in sorted(modules.items()):
+        workdir = "/src" if module == "." else f"/src/{module}"
+        _run(
+            edit,
+            f"go mod tidy in {module}",
+            GO_IMAGE,
+            workdir,
+            checkout,
+            {
+                "GOPATH": f"{CONTAINER_TMP}/go",
+                "GOCACHE": f"{CONTAINER_TMP}/gocache",
+                "GOTOOLCHAIN": "local",
+                "GOFLAGS": "-mod=mod",
+            },
+            "go",
+            "mod",
+            "tidy",
+        )
+
+
+def _solutions(checkout: Path, edit: _Edit) -> list[str]:
+    """The solutions in the nearest directory at or above the changed file that has any.
+    MSBuild applies Directory.Packages.props to every project below it, so the solution
+    beside or above it is the one whose projects it versions."""
+    directory = PurePosixPath(edit.file).parent
+    while True:
+        here = checkout / directory
+        found = sorted(
+            p
+            for p in [*here.glob("*.slnx"), *here.glob("*.sln")]
+            if p.is_file() and not p.is_symlink()
+        )
+        if found:
+            return [str(PurePosixPath(directory) / p.name) for p in found]
+        if directory == PurePosixPath("."):
+            raise _Stop(
+                APPLY_FAILED,
+                f"no solution at or above {edit.file} to restore",
+                edit.target,
+                file=edit.file,
+                line=edit.line,
+            )
+        directory = directory.parent
+
+
+def _run(
+    edit: _Edit,
+    what: str,
+    image: str,
+    workdir: str,
+    checkout: Path,
+    env: dict[str, str],
+    *command: str,
+) -> None:
+    try:
+        container(image, workdir, checkout, env, *command)
+    except NativeError as error:
+        raise _Stop(
+            APPLY_FAILED, f"{what} failed: {error}", edit.target, file=edit.file, line=edit.line
+        ) from None
+
+
+def _reset(checkout: Path) -> None:
+    """Put the checkout back to its commit, so a unit that failed leaves nothing behind."""
+    try:
+        _git("reset", "--quiet", "--hard", cwd=checkout)
+        _git("clean", "--quiet", "-ffdx", cwd=checkout)
+    except SubjectError as error:
+        raise BranchError(f"can't reset the checkout: {error}") from error

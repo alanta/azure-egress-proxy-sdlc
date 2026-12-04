@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EgressProxy.Client/EgressProxy.Client.csproj" />
+  </Folder>
+</Solution>
