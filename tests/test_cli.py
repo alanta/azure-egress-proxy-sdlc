@@ -831,3 +831,52 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
     err = capsys.readouterr().err
     assert "$.cross_checks[0].source: 'maven' is not one of ['dotnet', 'go']" in err
     assert "the invalid record couldn't be kept either: " in err
+
+
+TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
+
+
+@pytest.fixture
+def prepare_tokens(offline_scan, monkeypatch):
+    from sdlc import dependabot
+
+    def unavailable(repository, token):
+        raise dependabot.Unavailable("not read in this test")
+
+    monkeypatch.setattr(dependabot, "read", unavailable)
+    for name in TOKENS:
+        monkeypatch.setenv(name, "secret-" + name)
+
+
+def test_prepare_writes_an_empty_prepare_record_next_to_the_scan(prepare_tokens, tmp_path):
+    from sdlc.prepare_record import validate_prepare_record
+
+    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert validate_prepare_record(prepared) == []
+    assert prepared["scan"] == {"path": "record.json", "commit": "a" * 40}
+    assert prepared["units"] == []
+    assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
+    assert (directory / "record.json").exists()
+    assert "alanta/demo" in (directory / "prepare.md").read_text()
+
+
+def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):
+    monkeypatch.setenv("SDLC_FORK_ACCOUNT", "someone-else")
+    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    fork = json.loads((directory / "prepare.json").read_text())["fork"]
+    assert fork["repository"] == "someone-else/demo"
+
+
+@pytest.mark.parametrize("missing", TOKENS)
+def test_prepare_without_a_token_fails_before_writing_anything(
+    prepare_tokens, monkeypatch, tmp_path, capsys, missing
+):
+    monkeypatch.delenv(missing)
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    err = capsys.readouterr().err
+    assert missing in err
+    assert "secret-" not in err
+    assert not (tmp_path / "runs").exists()

@@ -1,6 +1,7 @@
 """Command-line entry point: `sdlc <command>`."""
 
 import argparse
+import json
 import os
 import sys
 import traceback
@@ -22,9 +23,17 @@ from sdlc import (
     renovate,
     selection,
 )
+from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
+from sdlc.prepare_record import validate_prepare_record
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
+
+READ_TOKEN_ENV = "SDLC_GITHUB_TOKEN"  # noqa: S105 - a variable name
+MACHINE_TOKEN_ENV = "SDLC_MACHINE_TOKEN"  # noqa: S105 - a variable name
+CLAUDE_TOKEN_ENV = "SDLC_CLAUDE_TOKEN"  # noqa: S105 - a variable name
+FORK_ACCOUNT = "SDLC_FORK_ACCOUNT"
+DEFAULT_FORK_ACCOUNT = "alanta-factory"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,6 +43,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
+    scan_help = {
+        "--repo": "Subject repository, as owner/name.",
+        "--ref": "Branch, tag or commit to scan (default: main).",
+        "--trial-policy": "Update policy to use instead of the one in the subject, "
+        "for trying one out.",
+        "--out": "Where to write the record and report, each scan in "
+        "<out>/<owner>/<name>/<commit>/<time>/ (default: runs).",
+    }
     scan = commands.add_parser(
         "scan",
         help="Scan a pinned revision of a subject repository for dependencies and updates.",
@@ -61,6 +78,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Where to write the record and report, each scan in "
         "<out>/<owner>/<name>/<commit>/<time>/ (default: runs).",
     )
+
+    prepare = commands.add_parser(
+        "prepare",
+        help="Scan, then prepare the selected updates as draft PRs from the machine account.",
+        description=(
+            "Run the scan exactly as `sdlc scan` does, then prepare the units it selected. "
+            "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
+            f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
+            f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
+        ),
+    )
+    for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
+        prepare.add_argument(name, **option, help=scan_help[name])
+    prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    prepare.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
+    prepare.add_argument(
+        "--fork-account",
+        default=os.environ.get(FORK_ACCOUNT, DEFAULT_FORK_ACCOUNT),
+        help=f"The machine account that owns the fork (default: ${FORK_ACCOUNT}, "
+        f"else {DEFAULT_FORK_ACCOUNT}).",
+    )
     return parser
 
 
@@ -68,12 +106,73 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "scan":
         return scan(args.repo, args.ref, args.trial_policy, args.out)
+    if args.command == "prepare":
+        return prepare(args.repo, args.ref, args.trial_policy, args.out, args.fork_account)
     return 2
 
 
 def scan(
     repository: str, ref: str, trial_policy: Path | None = None, out: Path = Path("runs")
 ) -> int:
+    return run_scan(repository, ref, trial_policy, out)[0]
+
+
+def prepare(
+    repository: str,
+    ref: str,
+    trial_policy: Path | None,
+    out: Path,
+    fork_account: str,
+) -> int:
+    missing = [
+        name
+        for name in (READ_TOKEN_ENV, MACHINE_TOKEN_ENV, CLAUDE_TOKEN_ENV)
+        if not os.environ.get(name)
+    ]
+    if missing:
+        print(
+            f"error: {', '.join(missing)} not set; nothing was scanned or written. "
+            "scripts/with-github-token.py --with machine,claude sets them from the keyring.",
+            file=sys.stderr,
+        )
+        return 1
+    code, record_path, record = run_scan(repository, ref, trial_policy, out)
+    if code or record_path is None or record is None:
+        return code or 1
+    name = repository.split("/")[1]
+    prepared = {
+        "schema_version": PREPARE_SCHEMA_VERSION,
+        "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
+        "subject": {"repository": repository},
+        "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
+        "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "units": [],
+        "closed_prs": [],
+        "batch_prs_left_open": [],
+    }
+    problems = validate_prepare_record(prepared)
+    if problems:
+        print("error: the prepare record fails its schema:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+    json_path = record_path.with_name("prepare.json")
+    report_path = record_path.with_name("prepare.md")
+    json_path.write_text(json.dumps(prepared, indent=2) + "\n")
+    report_path.write_text(
+        f"# Prepare {repository} at {prepared['scan']['commit']}\n\n"
+        f"Scan record: {record_path.name}. Fork: {prepared['fork']['repository']}.\n\n"
+        "No units were prepared.\n"
+    )
+    print(f"prepare record: {json_path}")
+    print(f"prepare report: {report_path}")
+    return 0
+
+
+def run_scan(
+    repository: str, ref: str, trial_policy: Path | None, out: Path
+) -> tuple[int, Path | None, dict | None]:
+    """The scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
         print(f"{repository}@{ref} is {revision.commit}")
@@ -162,7 +261,7 @@ def scan(
             gaps += lifecycles.gaps
     except (SubjectError, renovate.RenovateError, policy.PolicyError) as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1
+        return 1, None, None
 
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -211,20 +310,20 @@ def scan(
         for problem in error.problems:
             print(f"  {problem}", file=sys.stderr)
         print_kept(error, "invalid")
-        return 1
+        return 1, None, None
     except outputs.Unrendered as error:
         print(f"error: {error}; no report was written", file=sys.stderr)
         traceback.print_exception(error.error, file=sys.stderr)
         print_kept(error, "valid")
-        return 1
+        return 1, None, None
     except OSError as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1
+        return 1, None, None
     print(f"record: {record_path}")
     print(f"report: {report_path}")
     for line in summary(record):
         print(line)
-    return 0
+    return 0, record_path, record
 
 
 def print_kept(error: outputs.Unwritten, what: str) -> None:
