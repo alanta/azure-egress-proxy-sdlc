@@ -3,42 +3,51 @@
 The change is treated as adversarial: the applier makes it now, the agent later. The check runs
 the scan's inventory stage on the change and on the commit it was built on, each in a clean
 snapshot of its commit: Renovate in extract mode, which reads every declaration and asks no
-registry, and a read of every NuGet lock file and go.sum. It passes only when:
+registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only when:
 
 - every target of the unit is at its version, in the declaration the scan recorded;
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
-  as Direct. One that appears or disappears is a change too. A lock file's entry for a NuGet
-  target may follow it, but only to its version;
-- no `go` or `toolchain` directive of a go.mod changed: needing a newer language version makes
-  the update a lifecycle move, not a routine one;
+  as Direct, hashes included. One that appears or disappears is a change too, and so is a
+  second declaration of the same name in a file. A lock file's entry for a NuGet target may
+  follow it to its version, but not change how it is locked;
+- every directive of every go.mod other than its requirements (`module`, `go`, `toolchain`,
+  `replace`, `exclude`, `retract`, `godebug`, `tool`, ...) is as it was: a newer language
+  version makes the update a lifecycle move, and the others change what a build resolves;
 - no lock file locks a package older than the version declared for it, where the base didn't.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
 change: packages a lock file resolves as Transitive or CentralTransitive, go.sum's modules, and
 the requirements go.mod marks `// indirect`. The check lists each one it accepts. An entry is
-only transitive when it is on both sides of the change, so a direct requirement can't pass as
-an indirect one.
+only transitive when it is on both sides of the change, and a go.mod requirement only when the
+file doesn't also require the module directly, so a direct dependency can't pass as one. Even a
+transitive entry may only move up, and at a version it already had, its hashes and the rest of
+what the lock file records must stay as they were. Whether a module go.sum gains is one the
+build needs would take the go command; the check doesn't ask it.
 
 Declarations are identified by the ids the scan gives them (`manager:file:name`, with `#n` for
 the n-th of the same name in a file), so a target's id names the same declaration in both
 inventories. A lock file's packages are identified as `locked:<lock file>:<name>`, like the
-scan's locked entries, and go.sum's modules as `gosum:<go.sum>:<module>`.
+scan's locked entries, go.sum's modules as `gosum:<go.sum>:<module>`, and a go.mod's directives
+as `gomod:<go.mod>:<directive>`.
 
 Whatever can't be established is unknown, and an unknown check fails: an inventory stage that
 couldn't run, a lock file that can't be read, a go.mod requirement Renovate doesn't report as it
-is written, a problem Renovate reports only on the change, or a target the base inventory
-doesn't show at its current version.
+is written, a changed go.mod Renovate doesn't read, a change to a go.work or a vendor directory,
+which the check doesn't read, a problem Renovate reports only on the change, a target that isn't
+a dependency and a version, or one the base inventory doesn't show at its current version.
 
 Apart from the check, the changed paths come from git, and any under `.github/workflows/` or
 `infra/` mark the change "needs review", whatever the check says.
 """
 
 import json
+import re
 import subprocess
 import tempfile
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -57,11 +66,19 @@ LOCK_DRIFT = "lock_drift"
 UNKNOWN = "unknown"
 
 LOCK_FILE = "packages.lock.json"
+GO_MOD = "go.mod"
 GO_SUM = "go.sum"
+# Files the go command reads that the check doesn't: a change to them is unknown.
+UNREAD_GO_FILES = ("go.work", "go.work.sum")
+VENDOR = "vendor"
 # The lock-file types of packages NuGet resolves for a project, rather than ones it asks for.
 TRANSITIVE_TYPES = ("Transitive", "CentralTransitive")
+# What a lock file records about a package besides its type and version.
+LOCK_DETAILS = ("requested", "contentHash", "dependencies")
 # Renovate's gomod dependency types of go.mod's version directives, by the directive's name.
 DIRECTIVES = {"golang": "go", "toolchain": "toolchain"}
+# A version as NuGet and Go write them: numbers, a pre-release and build metadata.
+SEMVER = re.compile(r"^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 # What Renovate reports about a declaration that says where or how it is written rather than
 # what it declares: its line moves when a line is added above it, and its text holds the
@@ -97,6 +114,15 @@ LOCKED = "locked"
 SUMMED = "summed"
 
 
+class Pin(NamedTuple):
+    """How a lock file locks a package for one framework."""
+
+    framework: str
+    type: str
+    resolved: str
+    details: str  # LOCK_DETAILS as canonical JSON
+
+
 @dataclass(frozen=True)
 class Entry:
     """A declaration, a package of a lock file or a module of go.sum, with everything the check
@@ -106,9 +132,9 @@ class Entry:
     name: str
     file: str
     origin: str  # DECLARED, LOCKED (a NuGet lock file) or SUMMED (go.sum)
-    # A declaration's facts are Renovate's entry without WHERE; a locked package's are its
-    # (framework, type, resolved version) in every framework of the lock file, as `packages`;
-    # a go.sum module's are its `versions`.
+    # A declaration's facts are Renovate's entry without WHERE; a locked package's are its Pin
+    # in every framework of the lock file, as `packages`; a go.sum module's are its `hashes`,
+    # by version, and by version with /go.mod for the hash of its go.mod.
     facts: dict[str, Any]
     transitive: bool = False  # the tools move it when they refresh the lock files
     directive: str | None = None  # `go` or `toolchain` for go.mod's version directives
@@ -118,13 +144,17 @@ class Entry:
         return self.origin == LOCKED
 
     @property
+    def pins(self) -> list[Pin]:
+        return [Pin(*pin) for pin in self.facts["packages"]]
+
+    @property
     def versions(self) -> set[str]:
         """The versions it is at: a declaration's value and digest, a locked package's
         resolved versions, a go.sum module's versions."""
         if self.locked:
-            return {resolved for _, _, resolved in self.facts["packages"]}
+            return {pin.resolved for pin in self.pins}
         if self.origin == SUMMED:
-            return set(self.facts["versions"])
+            return {key.removesuffix("/go.mod") for key in self.facts["hashes"]}
         return {v for v in (self.facts.get("currentValue"), self.facts.get("currentDigest")) if v}
 
     @property
@@ -148,11 +178,24 @@ class Drift(NamedTuple):
 
 
 @dataclass(frozen=True)
+class GoMod:
+    """A go.mod as the check reads it itself."""
+
+    # (module, version, indirect) for each requirement, sorted, duplicates kept.
+    requirements: tuple[tuple[str, str, bool], ...]
+    # (directive, its words) for every other line, sorted.
+    directives: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class Inventory:
     entries: dict[str, Entry]
     drift: frozenset[Drift]
     # Renovate's problems with the repository, as "file: message".
     problems: frozenset[str]
+    # Every tracked go.mod, and those Renovate read.
+    go_mods: dict[str, GoMod] = field(default_factory=dict)
+    go_reported: frozenset[str] = frozenset()
 
 
 def check(
@@ -190,6 +233,7 @@ def check(
         compared, failures, moved = compare(before, after, targets)
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
+    failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
     return {
         "result": FAILED if failures else PASSED,
         "compared": compared,
@@ -215,6 +259,16 @@ def review_paths(paths: list[str]) -> list[str]:
     return [path for path in paths if path.startswith(REVIEW_PREFIXES)]
 
 
+def unread(paths: list[str]) -> list[str]:
+    """The changed paths the go command reads and the check doesn't: a go.work, its go.work.sum,
+    and anything in a vendor directory."""
+    return [
+        path
+        for path in paths
+        if PurePosixPath(path).name in UNREAD_GO_FILES or VENDOR in PurePosixPath(path).parts[:-1]
+    ]
+
+
 def inventory_at(checkout: Path, commit: str, policy: str | None) -> Inventory:
     """The inventory of a commit of the checkout, read from a clean snapshot of it, so nothing
     uncommitted or untracked in the checkout counts."""
@@ -229,62 +283,76 @@ def inventory(checkout: Path, policy: str | None) -> Inventory:
         entries = declarations(report)
     except (renovate.RenovateError, OSError, ValueError, subprocess.SubprocessError) as error:
         raise Unavailable(f"Renovate's extract couldn't run: {error}") from error
-    check_go_requirements(checkout, entries)
     files = _tracked(checkout)
+    go_mods = {f: parse_go_mod(checkout, f) for f in files if PurePosixPath(f).name == GO_MOD}
+    reported = check_go_requirements(entries, go_mods)
     entries |= lock_entries(checkout, files)
     entries |= sum_entries(checkout, files)
-    return Inventory(entries, drift(entries), renovate_problems(report))
+    return Inventory(entries, drift(entries), renovate_problems(report), go_mods, reported)
 
 
 def declarations(report: dict[str, Any]) -> dict[str, Entry]:
     """Every declaration in Renovate's report, by the id the scan gives it. Renovate's gomod
-    manager reports a requirement go.mod marks `// indirect` with the type `indirect`."""
-    found = {}
-    for manager, file, dep, dep_id in renovate._dependencies(report):
+    manager reports a requirement go.mod marks `// indirect` with the type `indirect`; it is
+    transitive unless the same go.mod also requires the module directly."""
+    found = list(renovate._dependencies(report))
+    direct = {
+        (file, renovate._name(dep))
+        for manager, file, dep, _ in found
+        if manager == "gomod" and dep.get("depType") == "require"
+    }
+    entries = {}
+    for manager, file, dep, dep_id in found:
         facts = {k: v for k, v in dep.items() if k not in WHERE}
-        ecosystem = dep.get("datasource") or manager
+        name = renovate._name(dep)
         gomod = manager == "gomod"
-        found[dep_id] = Entry(
-            ecosystem,
-            renovate._name(dep),
+        entries[dep_id] = Entry(
+            dep.get("datasource") or manager,
+            name,
             file,
             DECLARED,
             facts,
-            transitive=gomod and dep.get("depType") == "indirect",
+            transitive=gomod and dep.get("depType") == "indirect" and (file, name) not in direct,
             directive=DIRECTIVES.get(dep.get("depType", "")) if gomod else None,
         )
-    return found
+    return entries
 
 
-def check_go_requirements(checkout: Path, entries: dict[str, Entry]) -> None:
-    """Make sure Renovate reported every requirement of each go.mod it read, at its version and
-    as direct or indirect as go.mod marks it, since that decides whether it may change.
-    Renovate leaves out a line it can't parse, such as `// indirect; a comment`, without a
-    word; then which requirements changed is unknown."""
-    reported: dict[str, set[tuple[str, str, bool]]] = {}
+def check_go_requirements(entries: dict[str, Entry], go_mods: dict[str, GoMod]) -> frozenset[str]:
+    """Make sure Renovate reported every requirement of each go.mod it read, as often as it is
+    written, at its version and as direct or indirect as go.mod marks it, since that decides
+    whether it may change. Renovate leaves out a line it can't parse, such as `// indirect; a
+    comment`, without a word; then which requirements changed is unknown. Returns the go.mod
+    files Renovate read."""
+    reported: dict[str, Counter[tuple[str, str, bool]]] = {}
     for dep_id, entry in entries.items():
-        if dep_id.startswith("gomod:"):
-            requirements = reported.setdefault(entry.file, set())
-            if entry.facts.get("depType") in ("require", "indirect"):
-                value = str(entry.facts.get("currentValue"))
-                requirements.add((entry.name, value, entry.transitive))
+        if not dep_id.startswith("gomod:"):
+            continue
+        requirements = reported.setdefault(entry.file, Counter())
+        if entry.facts.get("depType") in ("require", "indirect"):
+            indirect = entry.facts.get("depType") == "indirect"
+            requirements[(entry.name, str(entry.facts.get("currentValue")), indirect)] += 1
     for file, requirements in sorted(reported.items()):
-        written = go_requirements(checkout, file)
+        if file not in go_mods:
+            raise Unavailable(f"Renovate reports {file}, which isn't a tracked go.mod")
+        written = Counter(go_mods[file].requirements)
         if written != requirements:
-            different = sorted(written ^ requirements)[0]
-            how = "indirect" if different[2] else "direct"
-            side = "go.mod has" if different in written else "Renovate reports"
+            name, version, indirect = sorted((written - requirements) + (requirements - written))[0]
+            how = "indirect" if indirect else "direct"
             raise Unavailable(
-                f"{file}: {side} the {how} requirement {different[0]} {different[1]}, "
-                "and the other doesn't"
+                f"{file}: go.mod and Renovate don't agree on the {how} requirement {name} {version}"
             )
+    return frozenset(reported)
 
 
-def go_requirements(checkout: Path, file: str) -> set[tuple[str, str, bool]]:
-    """Each requirement of a go.mod, read from the file: its module, version, and whether it is
-    marked `// indirect` (or `// indirect; ...`, as the go command reads it). Lines of `replace`
-    and `exclude` aren't requirements."""
-    found = set()
+def parse_go_mod(checkout: Path, file: str) -> GoMod:
+    """A go.mod's requirements and its other directives, read from the file.
+
+    A requirement is marked indirect by `// indirect` (or `// indirect; ...`, as the go command
+    reads it). Every other line, in a block or not, is a directive with its words, comments
+    left out."""
+    requirements = []
+    directives = []
     block = None
     for line in _read(checkout, file).splitlines():
         code, _, comment = line.partition("//")
@@ -292,25 +360,24 @@ def go_requirements(checkout: Path, file: str) -> set[tuple[str, str, bool]]:
         if not words:
             continue
         if block is not None:
-            if words[0] == ")":
+            if words == [")"]:
                 block = None
                 continue
-            if block != "require":
-                continue
-            requirement = words
-        elif words[0].endswith("(") or words[-1] == "(":
+            keyword, rest = block, words
+        elif words[-1] == "(" or words[0].endswith("("):
             block = words[0].removesuffix("(")
             continue
-        elif words[0] == "require":
-            requirement = words[1:]
         else:
+            keyword, rest = words[0], words[1:]
+        if keyword != "require":
+            directives.append((keyword, " ".join(rest)))
             continue
-        if len(requirement) != 2:
+        if len(rest) != 2:
             raise Unavailable(f"{file}: a requirement isn't a module and a version: {line!r}")
         marker = comment.strip()
         indirect = marker == "indirect" or marker.startswith("indirect;")
-        found.add((requirement[0], requirement[1], indirect))
-    return found
+        requirements.append((rest[0], rest[1], indirect))
+    return GoMod(tuple(sorted(requirements)), tuple(sorted(directives)))
 
 
 def renovate_problems(report: dict[str, Any]) -> frozenset[str]:
@@ -340,7 +407,7 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     """
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == LOCK_FILE):
-        packages: dict[str, tuple[str, list[tuple[str, str, str]]]] = {}
+        packages: dict[str, tuple[str, list[Pin]]] = {}
         for framework, name, package in _lock_packages(checkout, file):
             kind = package.get("type")
             if kind == "Project":
@@ -348,8 +415,12 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
             resolved = package.get("resolved")
             if not isinstance(kind, str) or not isinstance(resolved, str) or not resolved:
                 raise Unavailable(f"{file}: {name} for {framework} has no type or version")
+            details = json.dumps({k: package.get(k) for k in LOCK_DETAILS}, sort_keys=True)
             # NuGet ids aren't case-sensitive.
-            packages.setdefault(name.casefold(), (name, []))[1].append((framework, kind, resolved))
+            pins = packages.setdefault(name.casefold(), (name, []))[1]
+            if any(pin.framework == framework for pin in pins):
+                raise Unavailable(f"{file}: {name} is locked twice for {framework}")
+            pins.append(Pin(framework, kind, resolved, details))
         for name, pins in packages.values():
             found[f"locked:{file}:{name}"] = Entry(
                 "nuget",
@@ -357,29 +428,31 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
                 file,
                 LOCKED,
                 {"packages": sorted(pins)},
-                transitive=all(kind in TRANSITIVE_TYPES for _, kind, _ in pins),
+                transitive=all(pin.type in TRANSITIVE_TYPES for pin in pins),
             )
     return found
 
 
 def sum_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     """Every module of every go.sum among the tracked files, as `gosum:<go.sum>:<module>`, with
-    the versions go.sum holds a hash for. go.sum only records what the go command resolved, so
-    every entry is transitive."""
+    its hashes by version. go.sum only records what the go command resolved, so every entry is
+    transitive."""
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == GO_SUM):
-        modules: dict[str, set[str]] = {}
+        modules: dict[str, dict[str, str]] = {}
         for number, line in enumerate(_read(checkout, file).splitlines(), 1):
             words = line.split()
             if not words:
                 continue
             if len(words) != 3:
                 raise Unavailable(f"{file}: line {number} isn't a module, a version and a hash")
-            module, version, _ = words
-            modules.setdefault(module, set()).add(version.removesuffix("/go.mod"))
-        for module, versions in modules.items():
+            module, version, digest = words
+            hashes = modules.setdefault(module, {})
+            if hashes.setdefault(version, digest) != digest:
+                raise Unavailable(f"{file}: line {number} gives {module} {version} another hash")
+        for module, hashes in modules.items():
             found[f"gosum:{file}:{module}"] = Entry(
-                "go", module, file, SUMMED, {"versions": sorted(versions)}, transitive=True
+                "go", module, file, SUMMED, {"hashes": hashes}, transitive=True
             )
     return found
 
@@ -419,7 +492,7 @@ def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
     drift (native.lock_drift), read from the lock files instead of from `dotnet list`."""
     declared: dict[str, Version] = {}
     for entry in entries.values():
-        if entry.locked or entry.ecosystem != "nuget":
+        if entry.origin != DECLARED or entry.ecosystem != "nuget":
             continue
         try:
             version = Version(str(entry.facts.get("currentValue")))
@@ -433,10 +506,12 @@ def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
         target = declared.get(entry.name.casefold())
         if not entry.locked or target is None:
             continue
-        for framework, _, resolved in entry.facts["packages"]:
+        for pin in entry.pins:
             try:
-                if Version(resolved) < target:
-                    found.add(Drift(entry.file, entry.name, framework, resolved, str(target)))
+                if Version(pin.resolved) < target:
+                    found.add(
+                        Drift(entry.file, entry.name, pin.framework, pin.resolved, str(target))
+                    )
             except InvalidVersion:
                 continue
     return frozenset(found)
@@ -452,9 +527,18 @@ def compare(
     for problem in sorted(branch.problems - base.problems):
         failures.append(_unknown(f"Renovate reports a problem on the change only: {problem}"))
 
-    by_target = {t["dependency"]: t for t in targets}
+    by_target: dict[str, dict[str, Any]] = {}
+    for target in targets:
+        if not isinstance(target, dict) or not all(
+            isinstance(target.get(k), str) and target[k] for k in ("dependency", "version")
+        ):
+            failures.append(_unknown(f"a target isn't a dependency and a version: {target!r}"))
+            continue
+        by_target[target["dependency"]] = target
     # Lock files may follow a NuGet target: per name, its versions and the target's id.
     follows: dict[str, dict[str, str]] = {}
+    # A go.mod directive a target moves: its file and name.
+    moving: set[tuple[str, str]] = set()
     for dep_id, target in by_target.items():
         before = base.entries.get(dep_id)
         if before is None:
@@ -464,15 +548,20 @@ def compare(
                     "don't name what the check reads"
                 )
             )
-        elif target.get("current") not in before.versions:
+            continue
+        if target.get("current") not in before.versions:
             failures.append(
                 _unknown(
                     f"the base's inventory has the target {dep_id} at {before.shown}, "
                     f"not at {target.get('current')}"
                 )
             )
-        if before is not None and not before.locked and before.ecosystem == "nuget":
+        if before.origin == DECLARED and before.ecosystem == "nuget":
             follows.setdefault(before.name.casefold(), {})[target["version"]] = dep_id
+        if before.directive:
+            moving.add((before.file, before.directive))
+
+    failures += _go_mods(base, branch, moving)
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
@@ -483,22 +572,25 @@ def compare(
                 failures += _target(dep_id, by_target[dep_id]["version"], before, after)
         elif before is not None and after is not None and before.facts == after.facts:
             continue
-        elif directive := next((e.directive for e in sides if e.directive), None):
-            failures.append(_other(dep_id, _directive(directive, before, after)))
-        elif after is not None and after.locked and after.name.casefold() in follows:
-            versions = follows[after.name.casefold()]
-            if not after.versions <= set(versions):
-                failures.append(
-                    {
-                        "kind": TARGET_NOT_REACHED,
-                        "dependency": sorted(versions.values())[0],
-                        "file": after.file,
-                        "detail": f"{after.file} locks {after.name} at {after.shown}, not at "
-                        + " or ".join(sorted(versions)),
-                    }
-                )
-        elif all(e.transitive for e in sides) and _only_versions(before, after):
-            moved.append(_moved(dep_id, before, after))
+        elif any(e.directive for e in sides):
+            continue  # go.mod's directives are compared as go.mod writes them (_go_mods)
+        elif (
+            before is not None
+            and after is not None
+            and after.locked
+            and after.name.casefold() in follows
+        ):
+            failures += _follow(dep_id, follows[after.name.casefold()], before, after)
+        elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
+            failures.append(
+                _other(dep_id, f"{after.file} declares {after.name} once more, at {after.shown}")
+            )
+        elif all(e.transitive for e in sides):
+            problem = _transitive_problem(before, after)
+            if problem:
+                failures.append(_other(dep_id, problem))
+            else:
+                moved.append(_moved(dep_id, before, after))
         elif before is None and after is not None:
             failures.append(
                 _other(dep_id, f"{after.name} appears in {after.file}, at {after.shown}")
@@ -525,26 +617,133 @@ def compare(
     return compared, failures, moved
 
 
-def _directive(name: str, before: Entry | None, after: Entry | None) -> str:
-    if before is None:
-        return f"the {name} directive in {after.file} appears, at {after.shown}"
-    where = f"the {name} directive in {before.file}"
-    if after is None:
-        return f"{where} is gone; it was at {before.shown}"
-    return f"{where} changed from {before.shown} to {after.shown}"
+def _go_mods(base: Inventory, branch: Inventory, moving: set[tuple[str, str]]) -> list[dict]:
+    """Every directive of every go.mod that changed, except one a target moves; and unknown for
+    a changed go.mod Renovate read on neither side, whose requirements nobody compared."""
+    failures = []
+    for file in sorted(set(base.go_mods) | set(branch.go_mods)):
+        before, after = base.go_mods.get(file), branch.go_mods.get(file)
+        if before == after:
+            continue
+        if file not in base.go_reported | branch.go_reported and (
+            before is None or after is None or before.requirements != after.requirements
+        ):
+            failures.append(_unknown(f"{file} changed, and Renovate doesn't read it"))
+        old = before.directives if before else ()
+        new = after.directives if after else ()
+        for name in sorted({d for d, _ in old} | {d for d, _ in new}):
+            was = [words for d, words in old if d == name]
+            now = [words for d, words in new if d == name]
+            if was != now and (file, name) not in moving:
+                failures.append(_other(f"gomod:{file}:{name}", _directive(name, file, was, now)))
+    return failures
 
 
-def _only_versions(before: Entry | None, after: Entry | None) -> bool:
-    """Whether a declaration on both sides differs in its version alone."""
-    if before is None or after is None or before.origin != DECLARED:
-        return True
-    keys = set(before.facts) | set(after.facts)
-    return all(before.facts.get(k) == after.facts.get(k) for k in keys if k not in VALUE)
+def _directive(name: str, file: str, was: list[str], now: list[str]) -> str:
+    where = f"the {name} directive in {file}"
+    if not was:
+        return f"{where} appears, as {'; '.join(now)}"
+    if not now:
+        return f"{where} is gone; it was {'; '.join(was)}"
+    return f"{where} changed from {'; '.join(was)} to {'; '.join(now)}"
+
+
+def _follow(dep_id: str, versions: dict[str, str], before: Entry, after: Entry) -> list[dict]:
+    """A lock file's entry for a NuGet target may move to the target's version, locked the same
+    way for the same frameworks."""
+    where = f"{after.name} in {after.file}"
+    old = {pin.framework: pin for pin in before.pins}
+    new = {pin.framework: pin for pin in after.pins}
+    if {f: p.type for f, p in old.items()} != {f: p.type for f, p in new.items()}:
+        return [
+            _other(dep_id, f"{where} is locked differently: {_pins(before)} became {_pins(after)}")
+        ]
+    for framework, pin in new.items():
+        if pin.resolved == old[framework].resolved and pin != old[framework]:
+            return [_other(dep_id, _details(where, framework, old[framework], pin))]
+    if not after.versions <= set(versions):
+        return [
+            {
+                "kind": TARGET_NOT_REACHED,
+                "dependency": sorted(versions.values())[0],
+                "file": after.file,
+                "detail": f"{after.file} locks {after.name} at {after.shown}, not at "
+                + " or ".join(sorted(versions)),
+            }
+        ]
+    return []
+
+
+def _transitive_problem(before: Entry | None, after: Entry | None) -> str | None:
+    """Why a transitive entry's change isn't one the tools make: something else than its
+    version changed, it moved down, or what it records at a version it already had changed."""
+    if before is None or after is None:
+        return None
+    where = f"{after.name} in {after.file}"
+    if before.origin == DECLARED:
+        fields = sorted(
+            k
+            for k in set(before.facts) | set(after.facts)
+            if k not in VALUE and before.facts.get(k) != after.facts.get(k)
+        )
+        if fields:
+            return f"{where} changed its {', '.join(fields)}"
+        return _downward(where, before.facts.get("currentValue"), after.facts.get("currentValue"))
+    if before.locked:
+        old = {pin.framework: pin for pin in before.pins}
+        for pin in after.pins:
+            was = old.get(pin.framework)
+            if was is None:
+                continue
+            if pin.resolved == was.resolved:
+                if pin != was:
+                    return _details(where, pin.framework, was, pin)
+            elif problem := _downward(f"{where} for {pin.framework}", was.resolved, pin.resolved):
+                return problem
+        return None
+    old_hashes, new_hashes = before.facts["hashes"], after.facts["hashes"]
+    for version in sorted(set(old_hashes) & set(new_hashes)):
+        if old_hashes[version] != new_hashes[version]:
+            return f"{where} has another hash for {version}"
+    return None
+
+
+def _downward(where: str, old: Any, new: Any) -> str | None:
+    if old == new:
+        return None
+    keys = _version_key(old), _version_key(new)
+    if keys[0] is None or keys[1] is None:
+        return f"{where} moved from {old} to {new}, which can't be told apart as up or down"
+    if keys[1] < keys[0]:
+        return f"{where} moved down from {old} to {new}"
+    return None
+
+
+def _version_key(value: Any) -> tuple | None:
+    """A version's order as SemVer gives it, for NuGet's and Go's versions: numbers (with
+    NuGet's fourth), then a release above its pre-releases, compared by identifier."""
+    found = SEMVER.match(value) if isinstance(value, str) else None
+    if not found:
+        return None
+    numbers = tuple(int(n) for n in found[1].split("."))
+    numbers += (0,) * (4 - len(numbers))
+    if found[2] is None:
+        return (numbers, 1, ())
+    identifiers = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in found[2].split("."))
+    return (numbers, 0, identifiers)
+
+
+def _details(where: str, framework: str, was: Pin, now: Pin) -> str:
+    old, new = json.loads(was.details), json.loads(now.details)
+    fields = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    if was.type != now.type:
+        fields = ["type", *fields]
+    return f"{where} changed its {', '.join(fields)} for {framework} at {now.resolved}"
 
 
 def _moved(dep_id: str, before: Entry | None, after: Entry | None) -> dict[str, Any]:
     """A transitive change as the record lists it. When the versions read the same, as when a
-    locked package changes type, the lock file's whole reading of it is shown instead."""
+    package gains a framework at a version it had, the whole reading of it is shown instead."""
     entry = after or before
     shown = [e.shown if e is not None else None for e in (before, after)]
     if shown[0] == shown[1]:
@@ -560,9 +759,9 @@ def _moved(dep_id: str, before: Entry | None, after: Entry | None) -> dict[str, 
 
 def _pins(entry: Entry) -> str:
     if entry.locked:
-        return "; ".join(
-            f"{framework} {kind} {v}" for framework, kind, v in entry.facts["packages"]
-        )
+        return "; ".join(f"{pin.framework} {pin.type} {pin.resolved}" for pin in entry.pins)
+    if entry.origin == SUMMED:
+        return ", ".join(sorted(entry.facts["hashes"]))
     return json.dumps(entry.facts, sort_keys=True)
 
 
@@ -597,8 +796,8 @@ def _changed(before: Entry, after: Entry) -> str:
     where = f"{before.name} in {before.file}"
     if before.shown != after.shown:
         return f"{where} changed from {before.shown} to {after.shown}"
-    if before.locked:
-        return f"{where} is locked differently, still at {after.shown}"
+    if before.origin != DECLARED:
+        return f"{where} is recorded differently, still at {after.shown}"
     fields = sorted(
         k for k in set(before.facts) | set(after.facts) if before.facts.get(k) != after.facts.get(k)
     )
