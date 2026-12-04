@@ -880,3 +880,86 @@ def test_prepare_without_a_token_fails_before_writing_anything(
     assert missing in err
     assert "secret-" not in err
     assert not (tmp_path / "runs").exists()
+
+
+def test_prepare_with_a_blank_token_counts_it_as_missing(prepare_tokens, monkeypatch, capsys):
+    monkeypatch.setenv("SDLC_CLAUDE_TOKEN", "  ")
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert "SDLC_CLAUDE_TOKEN" in capsys.readouterr().err
+
+
+def test_prepare_rejects_a_bad_fork_account_before_scanning(prepare_tokens, tmp_path, capsys):
+    assert main(["prepare", "--repo", "alanta/demo", "--fork-account", "a/b"]) == 1
+    assert "not a GitHub account name" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_failed_scan_inside_prepare_writes_no_prepare_record(
+    prepare_tokens, monkeypatch, tmp_path
+):
+    from sdlc import cli
+    from sdlc.subject import SubjectError
+
+    def unknown(repository, ref):
+        raise SubjectError("no such ref")
+
+    monkeypatch.setattr(cli, "resolve", unknown)
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert not list(tmp_path.rglob("prepare.json"))
+
+
+def test_prepare_never_writes_or_prints_a_token(prepare_tokens, tmp_path, capsys):
+    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    captured = capsys.readouterr()
+    for name in TOKENS:
+        assert "secret-" + name not in captured.out + captured.err
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                assert ("secret-" + name).encode() not in path.read_bytes()
+
+
+def test_scan_runs_without_the_machine_and_claude_tokens(offline_scan, monkeypatch):
+    monkeypatch.delenv("SDLC_MACHINE_TOKEN", raising=False)
+    monkeypatch.delenv("SDLC_CLAUDE_TOKEN", raising=False)
+    assert main(["scan", "--repo", "alanta/demo"]) == 0
+
+
+def _wrapper():
+    import importlib.util
+
+    path = Path(__file__).parents[1] / "scripts" / "with-github-token.py"
+    spec = importlib.util.spec_from_file_location("with_github_token", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--with"], ["--with", ""], ["--with=machine", "true"], ["--with", "bogus", "true"]],
+)
+def test_wrapper_rejects_a_bad_with(monkeypatch, argv):
+    wrapper = _wrapper()
+    monkeypatch.setattr("sys.argv", ["with-github-token.py", *argv])
+    ran = []
+    monkeypatch.setattr("os.execvpe", lambda *a: ran.append(a))
+    with pytest.raises(SystemExit):
+        wrapper.main()
+    assert not ran
+
+
+def test_wrapper_sets_the_requested_tokens_for_the_child_only(monkeypatch):
+    wrapper = _wrapper()
+    monkeypatch.setattr("sys.argv", ["w", "--with", "machine,claude", "true"])
+    monkeypatch.setenv("SDLC_GITHUB_TOKEN", "r")
+    monkeypatch.delenv("SDLC_MACHINE_TOKEN", raising=False)
+    monkeypatch.delenv("SDLC_CLAUDE_TOKEN", raising=False)
+    monkeypatch.setattr(wrapper, "token_from_keyring", lambda label: "from " + label)
+    ran = []
+    monkeypatch.setattr("os.execvpe", lambda *a: ran.append(a))
+    wrapper.main()
+    [(file, args, env)] = ran
+    assert (file, args) == ("true", ["true"])
+    assert env["SDLC_MACHINE_TOKEN"].endswith("machine account token")
+    assert env["SDLC_CLAUDE_TOKEN"].endswith("claude token")
+    assert "SDLC_MACHINE_TOKEN" not in __import__("os").environ

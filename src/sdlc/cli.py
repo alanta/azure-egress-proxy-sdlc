@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from collections import Counter
@@ -62,22 +63,10 @@ def build_parser() -> argparse.ArgumentParser:
             "use the read-only token in SDLC_GITHUB_TOKEN when it is set."
         ),
     )
-    scan.add_argument("--repo", required=True, help="Subject repository, as owner/name.")
-    scan.add_argument(
-        "--ref", default="main", help="Branch, tag or commit to scan (default: main)."
-    )
-    scan.add_argument(
-        "--trial-policy",
-        type=Path,
-        help="Update policy to use instead of the one in the subject, for trying one out.",
-    )
-    scan.add_argument(
-        "--out",
-        type=Path,
-        default=Path("runs"),
-        help="Where to write the record and report, each scan in "
-        "<out>/<owner>/<name>/<commit>/<time>/ (default: runs).",
-    )
+    scan.add_argument("--repo", required=True, help=scan_help["--repo"])
+    scan.add_argument("--ref", default="main", help=scan_help["--ref"])
+    scan.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    scan.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
 
     prepare = commands.add_parser(
         "prepare",
@@ -124,10 +113,17 @@ def prepare(
     out: Path,
     fork_account: str,
 ) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
+        print(
+            f"error: {fork_account!r} is not a GitHub account name; nothing was scanned "
+            "or written.",
+            file=sys.stderr,
+        )
+        return 1
     missing = [
         name
         for name in (READ_TOKEN_ENV, MACHINE_TOKEN_ENV, CLAUDE_TOKEN_ENV)
-        if not os.environ.get(name)
+        if not os.environ.get(name, "").strip()
     ]
     if missing:
         print(
@@ -158,12 +154,16 @@ def prepare(
         return 1
     json_path = record_path.with_name("prepare.json")
     report_path = record_path.with_name("prepare.md")
-    json_path.write_text(json.dumps(prepared, indent=2) + "\n")
-    report_path.write_text(
-        f"# Prepare {repository} at {prepared['scan']['commit']}\n\n"
-        f"Scan record: {record_path.name}. Fork: {prepared['fork']['repository']}.\n\n"
-        "No units were prepared.\n"
-    )
+    try:
+        json_path.write_text(json.dumps(prepared, indent=2) + "\n")
+        report_path.write_text(
+            f"# Prepare {repository} at {prepared['scan']['commit']}\n\n"
+            f"Scan record: {record_path.name}. Fork: {prepared['fork']['repository']}.\n\n"
+            "No units were prepared.\n"
+        )
+    except OSError as error:
+        print(f"error: {error}; no prepare record written", file=sys.stderr)
+        return 1
     print(f"prepare record: {json_path}")
     print(f"prepare report: {report_path}")
     return 0

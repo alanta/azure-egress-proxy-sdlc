@@ -54,7 +54,9 @@ def token_from_keyring(label: str) -> str:
 def main() -> None:
     args = sys.argv[1:]
     wanted = []
-    if args[:1] == ["--with"] and len(args) >= 2:
+    if args[:1] and args[0].startswith("--with"):
+        if args[0] != "--with" or len(args) < 2 or not args[1].strip():
+            sys.exit("error: use `--with machine,claude` (a separate, non-empty list).")
         wanted = args[1].split(",")
         args = args[2:]
         unknown = [name for name in wanted if name not in EXTRA]
@@ -65,7 +67,7 @@ def main() -> None:
     env = dict(os.environ)
     for name in wanted:
         variable, label = EXTRA[name]
-        if not env.get(variable):
+        if not env.get(variable, "").strip():
             env[variable] = token_from_keyring(env.get(f"{variable}_LABEL", label))
     if not env.get("SDLC_GITHUB_TOKEN"):
         env["SDLC_GITHUB_TOKEN"] = token_from_keyring(
