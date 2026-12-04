@@ -1,0 +1,798 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.v1.json",
+  "title": "Prepare record, version 1",
+  "description": "What one prepare run did with each unit a scan selected: the steps that made its change, the check, the delivery and the CI state. It references the scan record rather than copying it. Every state is explicit: a CI state that couldn't be read is unknown, never passed or pending.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scan",
+    "subject",
+    "fork",
+    "prepared_at",
+    "units",
+    "closed_prs",
+    "batch_prs_left_open"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "commit"
+      ],
+      "description": "The scan record the run worked from.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The scan record's file, relative to this record's directory."
+        },
+        "commit": {
+          "$ref": "#/$defs/commit",
+          "description": "The commit the scan described: every change is built on it."
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository"
+      ],
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/repository"
+        }
+      }
+    },
+    "fork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account",
+        "repository"
+      ],
+      "description": "The machine account and its fork of the subject, where branches are pushed.",
+      "properties": {
+        "account": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "repository": {
+          "$ref": "#/$defs/repository"
+        }
+      }
+    },
+    "prepared_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "units": {
+      "type": "array",
+      "description": "Every unit the scan selected, in the selection's order.",
+      "items": {
+        "$ref": "#/$defs/unit"
+      }
+    },
+    "closed_prs": {
+      "type": "array",
+      "description": "PRs closed because their unit is no longer selected.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "pr",
+          "reason"
+        ],
+        "properties": {
+          "unit": {
+            "$ref": "#/$defs/unit_name"
+          },
+          "pr": {
+            "$ref": "#/$defs/pr"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The reason given in the closing comment."
+          }
+        }
+      }
+    },
+    "batch_prs_left_open": {
+      "type": "array",
+      "description": "Batch PRs left as they are because the batch window is closed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "pr"
+        ],
+        "properties": {
+          "unit": {
+            "$ref": "#/$defs/unit_name"
+          },
+          "pr": {
+            "$ref": "#/$defs/pr"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "unit_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$",
+      "not": {
+        "pattern": "\\.\\.|\\.lock$"
+      },
+      "description": "The selection's unit name."
+    },
+    "paths": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "url"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dependency",
+        "current",
+        "version"
+      ],
+      "description": "As in the scan's selection: the inventory entry, its current version and the version it goes to.",
+      "properties": {
+        "dependency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/target"
+      }
+    },
+    "branch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "base",
+        "targets",
+        "repair",
+        "state"
+      ],
+      "description": "The unit's branch on the fork, with what the trailers of its last commit record.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^sdlc/",
+          "description": "sdlc/<unit name>."
+        },
+        "base": {
+          "$ref": "#/$defs/commit",
+          "description": "Sdlc-Base: the scanned commit the change was built on."
+        },
+        "targets": {
+          "$ref": "#/$defs/targets",
+          "description": "Sdlc-Targets."
+        },
+        "repair": {
+          "type": "boolean",
+          "description": "Sdlc-Repair: whether the change has had its repair."
+        },
+        "state": {
+          "enum": [
+            "pushed",
+            "unchanged"
+          ],
+          "description": "Pushed when this run rebuilt or repaired the change; unchanged when the fork already had it."
+        }
+      }
+    },
+    "step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "changed_files"
+          ],
+          "properties": {
+            "kind": {
+              "const": "applier"
+            },
+            "changed_files": {
+              "$ref": "#/$defs/paths"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "role",
+            "model",
+            "prompt_sha256",
+            "result",
+            "changed_files"
+          ],
+          "properties": {
+            "kind": {
+              "const": "agent"
+            },
+            "role": {
+              "enum": [
+                "apply",
+                "repair"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "prompt_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The hash of the prompt exactly as the agent got it."
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "turns",
+                "cost_usd",
+                "session_id"
+              ],
+              "description": "From the agent's JSON result.",
+              "properties": {
+                "turns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "cost_usd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "changed_files": {
+              "$ref": "#/$defs/paths"
+            }
+          }
+        }
+      ]
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "compared",
+        "failures",
+        "changed_paths",
+        "needs_review",
+        "review_paths"
+      ],
+      "description": "The re-scan of the change compared with the scan's inventory, and the diff policy.",
+      "properties": {
+        "result": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "compared": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "The dependency ids it compared.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "target_not_reached",
+                  "other_dependency_changed",
+                  "lock_drift"
+                ]
+              },
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "lock_drift"
+                }
+              }
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "required": [
+                    "dependency"
+                  ]
+                },
+                {
+                  "required": [
+                    "file"
+                  ]
+                }
+              ]
+            },
+            "else": {
+              "required": [
+                "dependency"
+              ]
+            }
+          }
+        },
+        "changed_paths": {
+          "$ref": "#/$defs/paths"
+        },
+        "needs_review": {
+          "type": "boolean",
+          "description": "Whether the change touches .github/workflows/ or infra/."
+        },
+        "review_paths": {
+          "$ref": "#/$defs/paths",
+          "description": "The changed paths that made it need review."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "result": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "failures": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "failures": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "head",
+        "check_runs"
+      ],
+      "description": "The check runs of the PR's head commit, as read with the scan's token.",
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "pending",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the state is unknown."
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "check_runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "status",
+              "conclusion"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1
+              },
+              "conclusion": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "unknown"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    },
+    "stopped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "detail"
+      ],
+      "description": "What stopped a unit that wasn't delivered.",
+      "properties": {
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dependency": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The target that stopped it."
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "breaking",
+        "targets",
+        "outcome",
+        "steps"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/unit_name"
+        },
+        "breaking": {
+          "type": "boolean"
+        },
+        "targets": {
+          "$ref": "#/$defs/targets"
+        },
+        "outcome": {
+          "enum": [
+            "checks_passed",
+            "checks_failed",
+            "checks_pending",
+            "checks_unknown",
+            "apply_failed",
+            "check_failed",
+            "no_applier_yet"
+          ]
+        },
+        "stopped": {
+          "$ref": "#/$defs/stopped"
+        },
+        "branch": {
+          "$ref": "#/$defs/branch"
+        },
+        "pr": {
+          "$ref": "#/$defs/pr"
+        },
+        "steps": {
+          "type": "array",
+          "description": "The steps this run took, in order; empty when the fork already had the change.",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check of the change this run made; absent when it made none."
+        },
+        "ci": {
+          "$ref": "#/$defs/ci"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "checks_passed",
+                  "checks_failed",
+                  "checks_pending",
+                  "checks_unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "description": "A delivered unit has its branch, its PR and the PR's CI state.",
+            "required": [
+              "branch",
+              "pr",
+              "ci"
+            ],
+            "not": {
+              "required": [
+                "stopped"
+              ]
+            },
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "description": "A unit that wasn't delivered says what stopped it.",
+            "required": [
+              "stopped"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "checks_passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ci": {
+                "properties": {
+                  "state": {
+                    "const": "passed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "checks_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ci": {
+                "properties": {
+                  "state": {
+                    "const": "failed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "checks_pending"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ci": {
+                "properties": {
+                  "state": {
+                    "const": "pending"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "checks_unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "ci": {
+                "properties": {
+                  "state": {
+                    "const": "unknown"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "check_failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "failed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "apply_failed",
+                  "no_applier_yet"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "check"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "no_applier_yet"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stopped": {
+                "required": [
+                  "dependency"
+                ]
+              },
+              "steps": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

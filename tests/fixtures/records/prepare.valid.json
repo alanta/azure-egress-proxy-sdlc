@@ -1,0 +1,361 @@
+{
+  "schema_version": "1",
+  "scan": {
+    "path": "scan.json",
+    "commit": "064aa09c0ffee0000000000000000000000000aa"
+  },
+  "subject": {
+    "repository": "alanta/azure-egress-proxy"
+  },
+  "fork": {
+    "account": "alanta-sdlc-bot",
+    "repository": "alanta-sdlc-bot/azure-egress-proxy"
+  },
+  "prepared_at": "2026-12-04T09:30:00+01:00",
+  "units": [
+    {
+      "name": "azure-identity",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "nuget:Azure.Identity",
+          "current": "1.13.0",
+          "version": "1.13.2"
+        }
+      ],
+      "outcome": "checks_passed",
+      "branch": {
+        "name": "sdlc/azure-identity",
+        "base": "064aa09c0ffee0000000000000000000000000aa",
+        "targets": [
+          {
+            "dependency": "nuget:Azure.Identity",
+            "current": "1.13.0",
+            "version": "1.13.2"
+          }
+        ],
+        "repair": false,
+        "state": "pushed"
+      },
+      "pr": {
+        "number": 101,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/101"
+      },
+      "steps": [
+        {
+          "kind": "applier",
+          "changed_files": [
+            "Directory.Packages.props",
+            "src/Proxy/packages.lock.json"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "nuget:Azure.Identity",
+          "go:golang.org/x/net"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "Directory.Packages.props",
+          "src/Proxy/packages.lock.json"
+        ],
+        "needs_review": false,
+        "review_paths": []
+      },
+      "ci": {
+        "state": "passed",
+        "head": "1111111111111111111111111111111111111111",
+        "check_runs": [
+          {
+            "name": "build",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
+    },
+    {
+      "name": "golang.org-x-crypto",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "gomod:golang.org/x/crypto",
+          "current": "v0.35.0",
+          "version": "v0.36.0"
+        }
+      ],
+      "outcome": "checks_failed",
+      "branch": {
+        "name": "sdlc/golang.org-x-crypto",
+        "base": "064aa09c0ffee0000000000000000000000000aa",
+        "targets": [
+          {
+            "dependency": "gomod:golang.org/x/crypto",
+            "current": "v0.35.0",
+            "version": "v0.36.0"
+          }
+        ],
+        "repair": false,
+        "state": "unchanged"
+      },
+      "pr": {
+        "number": 102,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/102"
+      },
+      "steps": [],
+      "ci": {
+        "state": "failed",
+        "head": "1111111111111111111111111111111111111111",
+        "check_runs": [
+          {
+            "name": "test",
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ]
+      }
+    },
+    {
+      "name": "go-1.25",
+      "breaking": true,
+      "targets": [
+        {
+          "dependency": "golang:go",
+          "current": "1.25",
+          "version": "1.27"
+        }
+      ],
+      "outcome": "checks_pending",
+      "branch": {
+        "name": "sdlc/go-1.25",
+        "base": "064aa09c0ffee0000000000000000000000000aa",
+        "targets": [
+          {
+            "dependency": "golang:go",
+            "current": "1.25",
+            "version": "1.27"
+          }
+        ],
+        "repair": true,
+        "state": "pushed"
+      },
+      "pr": {
+        "number": 103,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/103"
+      },
+      "steps": [
+        {
+          "kind": "agent",
+          "role": "repair",
+          "model": "claude-opus-5-5",
+          "prompt_sha256": "abababababababababababababababababababababababababababababababab",
+          "result": {
+            "turns": 12,
+            "cost_usd": 0.84,
+            "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
+          },
+          "changed_files": [
+            "go.mod",
+            "go.sum",
+            ".github/workflows/build.yml"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "golang:go",
+          "go:golang.org/x/net"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "go.mod",
+          "go.sum",
+          ".github/workflows/build.yml"
+        ],
+        "needs_review": true,
+        "review_paths": [
+          ".github/workflows/build.yml"
+        ]
+      },
+      "ci": {
+        "state": "pending",
+        "head": "1111111111111111111111111111111111111111",
+        "check_runs": [
+          {
+            "name": "build",
+            "status": "in_progress",
+            "conclusion": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "dotnet-aspnet",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "docker:mcr.microsoft.com/dotnet/aspnet",
+          "current": "9.0.1",
+          "version": "9.0.2"
+        }
+      ],
+      "outcome": "checks_unknown",
+      "branch": {
+        "name": "sdlc/dotnet-aspnet",
+        "base": "064aa09c0ffee0000000000000000000000000aa",
+        "targets": [
+          {
+            "dependency": "docker:mcr.microsoft.com/dotnet/aspnet",
+            "current": "9.0.1",
+            "version": "9.0.2"
+          }
+        ],
+        "repair": false,
+        "state": "pushed"
+      },
+      "pr": {
+        "number": 104,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/104"
+      },
+      "steps": [
+        {
+          "kind": "applier",
+          "changed_files": [
+            "src/Proxy/Dockerfile"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "docker:mcr.microsoft.com/dotnet/aspnet",
+          "go:golang.org/x/net"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "src/Proxy/Dockerfile"
+        ],
+        "needs_review": false,
+        "review_paths": []
+      },
+      "ci": {
+        "state": "unknown",
+        "reason": "GET check-runs returned 502",
+        "head": "1111111111111111111111111111111111111111",
+        "check_runs": []
+      }
+    },
+    {
+      "name": "yarp",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "nuget:Yarp.ReverseProxy",
+          "current": "2.2.0",
+          "version": "2.3.0"
+        }
+      ],
+      "outcome": "apply_failed",
+      "stopped": {
+        "detail": "2.2.0 isn't on the recorded line",
+        "dependency": "nuget:Yarp.ReverseProxy",
+        "file": "Directory.Packages.props",
+        "line": 12
+      },
+      "steps": []
+    },
+    {
+      "name": "serilog",
+      "breaking": true,
+      "targets": [
+        {
+          "dependency": "nuget:Serilog",
+          "current": "3.1.1",
+          "version": "4.0.0"
+        }
+      ],
+      "outcome": "check_failed",
+      "stopped": {
+        "detail": "the change raised a dependency outside the unit"
+      },
+      "steps": [
+        {
+          "kind": "agent",
+          "role": "apply",
+          "model": "claude-opus-5-5",
+          "prompt_sha256": "abababababababababababababababababababababababababababababababab",
+          "result": {
+            "turns": 12,
+            "cost_usd": 0.84,
+            "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
+          },
+          "changed_files": [
+            "go.mod",
+            "go.sum",
+            ".github/workflows/build.yml"
+          ]
+        }
+      ],
+      "check": {
+        "result": "failed",
+        "compared": [
+          "nuget:Serilog",
+          "go:golang.org/x/net"
+        ],
+        "failures": [
+          {
+            "kind": "other_dependency_changed",
+            "dependency": "go:golang.org/x/net",
+            "detail": "v0.30.0 became v0.31.0"
+          }
+        ],
+        "changed_paths": [
+          "Directory.Packages.props"
+        ],
+        "needs_review": false,
+        "review_paths": []
+      }
+    },
+    {
+      "name": "actions-checkout",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "github-actions:actions/checkout",
+          "current": "v4.1.0",
+          "version": "v4.2.0"
+        }
+      ],
+      "outcome": "no_applier_yet",
+      "stopped": {
+        "detail": "pinned by commit SHA",
+        "dependency": "github-actions:actions/checkout",
+        "file": ".github/workflows/build.yml",
+        "line": 15
+      },
+      "steps": []
+    }
+  ],
+  "closed_prs": [
+    {
+      "unit": "golang.org-x-net",
+      "pr": {
+        "number": 90,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/90"
+      },
+      "reason": "The vulnerability is no longer present on main."
+    }
+  ],
+  "batch_prs_left_open": [
+    {
+      "unit": "batch-nuget",
+      "pr": {
+        "number": 95,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/95"
+      }
+    }
+  ]
+}
