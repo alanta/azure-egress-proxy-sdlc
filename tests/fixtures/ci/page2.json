@@ -1,0 +1,12 @@
+{
+ "total_count": 1,
+ "check_runs": [
+  {
+   "id": 501,
+   "name": "b",
+   "status": "completed",
+   "conclusion": "failure",
+   "html_url": "https://example.invalid/x"
+  }
+ ]
+}

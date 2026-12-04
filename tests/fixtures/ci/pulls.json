@@ -1,0 +1,54 @@
+[
+ {
+  "number": 1,
+  "html_url": "https://github.com/alanta/azure-egress-proxy/pull/1",
+  "head": {
+   "ref": "sdlc/go-crypto",
+   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "repo": {
+    "owner": {
+     "login": "fork-acct"
+    }
+   }
+  }
+ },
+ {
+  "number": 2,
+  "html_url": "https://github.com/alanta/azure-egress-proxy/pull/2",
+  "head": {
+   "ref": "sdlc/x",
+   "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "repo": {
+    "owner": {
+     "login": "someone"
+    }
+   }
+  }
+ },
+ {
+  "number": 3,
+  "html_url": "https://github.com/alanta/azure-egress-proxy/pull/3",
+  "head": {
+   "ref": "feature/y",
+   "sha": "cccccccccccccccccccccccccccccccccccccccc",
+   "repo": {
+    "owner": {
+     "login": "fork-acct"
+    }
+   }
+  }
+ },
+ {
+  "number": 4,
+  "html_url": "https://github.com/alanta/azure-egress-proxy/pull/4",
+  "head": {
+   "ref": "sdlc/nuget-otel",
+   "sha": "dddddddddddddddddddddddddddddddddddddddd",
+   "repo": {
+    "owner": {
+     "login": "fork-acct"
+    }
+   }
+  }
+ }
+]

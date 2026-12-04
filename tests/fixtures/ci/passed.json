@@ -1,0 +1,19 @@
+{
+ "total_count": 2,
+ "check_runs": [
+  {
+   "id": 726,
+   "name": "build",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://example.invalid/x"
+  },
+  {
+   "id": 839,
+   "name": "lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "html_url": "https://example.invalid/x"
+  }
+ ]
+}

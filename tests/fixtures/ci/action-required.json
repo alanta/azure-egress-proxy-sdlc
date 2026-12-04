@@ -1,0 +1,12 @@
+{
+ "total_count": 1,
+ "check_runs": [
+  {
+   "id": 726,
+   "name": "build",
+   "status": "completed",
+   "conclusion": "action_required",
+   "html_url": "https://example.invalid/x"
+  }
+ ]
+}
