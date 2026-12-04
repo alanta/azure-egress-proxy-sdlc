@@ -91,13 +91,19 @@ def _unit(unit: dict[str, Any]) -> list[str]:
         lines.append(f"- Stopped: {text(s['detail'])}{dep}{where}")
     if "branch" in unit:
         b = unit["branch"]
-        state = "rebuilt (pushed)" if b["state"] == "pushed" else "unchanged"
+        state = "rebuilt (pushed)" if b["state"] == "pushed" else f"unchanged, {_kept(unit)}"
         lines.append(
             f"- Branch: {text(b['name'])}, {state}, base {text(b['base'])}, "
             f"repair {'done' if b['repair'] else 'not done'}"
         )
+        for t in b["targets"]:
+            lines.append(
+                f"  - branch target: {text(t['dependency'])} {_version(t['current'])} to "
+                f"{text(t['version'])}"
+            )
     lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
-    lines += [_step(s) for s in unit["steps"]]
+    for step in unit["steps"]:
+        lines += _step(step)
     if "check" in unit:
         lines += _check(unit["check"])
     if "ci" in unit:
@@ -105,22 +111,37 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     return [*lines, ""]
 
 
-def _step(step: dict[str, Any]) -> str:
+def _kept(unit: dict[str, Any]) -> str:
+    """Why the fork keeps the branch it had."""
+    if unit["outcome"] == "check_failed" or unit.get("check", {}).get("result") == "failed":
+        return "this run's change failed its check"
+    return "nothing changed since the last run"
+
+
+def _short(digest: str) -> str:
+    """A pinned image or hash cut to 12 hex digits of its digest."""
+    head, sep, tail = digest.rpartition("@sha256:")
+    return f"{text(head)}@sha256:{tail[:12]}" if sep else tail[:12]
+
+
+def _step(step: dict[str, Any]) -> list[str]:
     when = "this run" if step["this_run"] else "earlier run"
     files = f"changed {_paths(step['changed_files'])}"
     if step["kind"] == "applier":
-        return f"  - applier, {when}, {files}"
+        return [f"  - applier, {when}, {files}"]
     r = step["result"]
     outcome = (
         f"error: {text(r['error'])}"
         if "error" in r
         else f"{r['turns']} turns, ${r['cost_usd']:.2f}, session {text(r['session_id'])}"
     )
-    return (
-        f"  - agent ({text(step['role'])}), {when}, model {text(step['model'])}, "
-        f"image {text(step['image'])}, Claude Code {text(step['claude_code_version'])}, "
-        f"prompt {step['prompt_sha256']}, {outcome}, {files}"
-    )
+    return [
+        f"  - agent ({text(step['role'])}), {when}",
+        f"    - model {text(step['model'])}, Claude Code {text(step['claude_code_version'])}",
+        f"    - image {_short(step['image'])}, prompt {step['prompt_sha256'][:12]}",
+        f"    - {outcome}",
+        f"    - {files}",
+    ]
 
 
 def _check(check: dict[str, Any]) -> list[str]:
@@ -131,9 +152,15 @@ def _check(check: dict[str, Any]) -> list[str]:
         lines.append(f"  - failure, {FAILURES[f['kind']]}: {part}{text(f['detail'])}")
     lines.append(f"  - changed paths: {_paths(check['changed_paths'])}")
     for c in check["transitive_changes"]:
+        if c["from"] is None:
+            move = f"added {text(c['to'])}"
+        elif c["to"] is None:
+            move = f"removed {text(c['from'])}"
+        else:
+            move = f"{text(c['from'])} to {text(c['to'])}"
         lines.append(
-            f"  - transitive change: {text(c['name'])} {_version(c['from'])} to "
-            f"{_version(c['to'])} ({text(c['file'])}, {text(c['dependency'])})"
+            f"  - transitive change: {text(c['name'])} {move} "
+            f"({text(c['file'])}, {text(c['dependency'])})"
         )
     if check["needs_review"]:
         lines.append(f"  - needs review: {_paths(check['review_paths'])}")

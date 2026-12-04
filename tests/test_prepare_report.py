@@ -1,6 +1,5 @@
 """The prepare report, rendered from a prepare record alone."""
 
-import copy
 import json
 from pathlib import Path
 
@@ -22,47 +21,109 @@ def test_the_fixture_is_valid(record):
     assert validate_prepare_record(record) == []
 
 
-def test_every_part_of_the_record_appears(record):
+def sections(out):
+    """Each unit's section of the report, by unit name."""
+    units = out.split("\n## Units\n")[1].split("\n## Closed PRs")[0]
+    return {
+        part.split("\n", 1)[0].removesuffix(" (breaking)"): part for part in units.split("### ")[1:]
+    }
+
+
+def test_every_part_of_the_record_appears_in_its_own_unit_section(record):
     out = render(record)
+    found = sections(out)
+    assert list(found) == [text(u["name"]) for u in record["units"]]
     for unit in record["units"]:
-        assert f"### {text(unit['name'])}" in out
-        assert OUTCOMES[unit["outcome"]] in out
+        sec = found[text(unit["name"])]
+        assert OUTCOMES[unit["outcome"]] in sec
         if "pr" in unit:
-            assert unit["pr"]["url"] in out
+            assert unit["pr"]["url"] in sec
+        else:
+            assert "- PR:" not in sec
         for t in unit["targets"]:
-            assert text(t["dependency"]) in out and text(t["version"]) in out
+            assert text(t["dependency"]) in sec and text(t["version"]) in sec
         if "stopped" in unit:
-            assert text(unit["stopped"]["detail"]) in out
-            if "file" in unit["stopped"]:
-                assert text(unit["stopped"]["file"]) in out
+            stopped = unit["stopped"]
+            assert text(stopped["detail"]) in sec
+            for key in ("dependency", "file"):
+                if key in stopped:
+                    assert text(stopped[key]) in sec
+            assert (f":{stopped['line']})" in sec) == ("line" in stopped)
         if "branch" in unit:
-            assert text(unit["branch"]["name"]) in out
+            assert text(unit["branch"]["name"]) in sec
+            assert text(unit["branch"]["base"]) in sec
+            for t in unit["branch"]["targets"]:
+                assert f"branch target: {text(t['dependency'])}" in sec
         for step in unit["steps"]:
             for path in step["changed_files"]:
-                assert text(path) in out
+                assert text(path) in sec
             if step["kind"] == "agent":
-                for key in ("role", "model", "image", "claude_code_version"):
-                    assert text(step[key]) in out
-                assert step["prompt_sha256"] in out
-                assert str(step["result"]["turns"]) in out
+                for key in ("role", "model", "claude_code_version"):
+                    assert text(step[key]) in sec
+                assert step["prompt_sha256"][:12] in sec
+                assert step["image"].split("@sha256:")[1][:12] in sec
+                assert str(step["result"]["turns"]) in sec
         if "check" in unit:
             check = unit["check"]
+            assert f"Check: {check['result']}" in sec
             for failure in check["failures"]:
-                assert text(failure["dependency"]) in out and text(failure["detail"]) in out
+                assert text(failure["dependency"]) in sec and text(failure["detail"]) in sec
             for c in check["transitive_changes"]:
-                assert text(c["name"]) in out and c["to"] in out
+                assert text(c["name"]) in sec and c["to"] in sec
             for path in check["review_paths"]:
-                assert text(path) in out
+                assert "needs review: " in sec and text(path) in sec
+            assert ("needs review" in sec) == check["needs_review"]
         if "ci" in unit:
-            assert f"CI: {unit['ci']['state']}" in out
+            assert f"CI: {unit['ci']['state']}" in sec
             for run in unit["ci"]["check_runs"]:
-                assert text(run["name"]) in out
+                assert text(run["name"]) in sec
             if "reason" in unit["ci"]:
-                assert text(unit["ci"]["reason"]) in out
+                assert text(unit["ci"]["reason"]) in sec
     for closed in record["closed_prs"]:
         assert closed["pr"]["url"] in out and text(closed["reason"]) in out
     for left in record["batch_prs_left_open"]:
         assert left["pr"]["url"] in out and text(left["unit"]) in out
+
+
+def test_a_unit_with_no_pr_says_none(record):
+    assert "[#" not in sections(render(record))["yarp"]
+
+
+def test_stopped_without_dependency_file_or_line(record):
+    sec = sections(render(record))["serilog"]
+    assert "- Stopped: the change raised a dependency outside the unit\n" in sec
+
+
+def test_stopped_with_dependency_file_and_line(record):
+    sec = sections(render(record))["yarp"]
+    assert "[nuget:Yarp.ReverseProxy] (Directory.Packages.props:12)" in sec.replace("\\", "")
+
+
+def test_an_unchanged_branch_says_why(record):
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "unchanged, nothing changed since the last run" in sec
+    record["units"][1]["outcome"] = "check_failed"
+    record["units"][1]["check"]["result"] = "failed"
+    record["units"][1]["check"]["failures"] = [{"kind": "unknown", "detail": "no inventory"}]
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "unchanged, this run's change failed its check" in sec
+
+
+def test_agent_steps_are_split_over_short_lines(record):
+    out = render(record)
+    assert "image ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcd," in out
+    assert "cd" * 33 not in out and "ab" * 33 not in out
+    assert max(len(line) for line in out.splitlines() if "image" in line) < 100
+
+
+def test_added_and_removed_transitive_changes(record):
+    changes = record["units"][0]["check"]["transitive_changes"]
+    changes.append({**changes[0], "name": "New.Pkg", "from": None, "to": "2.0.0"})
+    changes.append({**changes[0], "name": "Old.Pkg", "from": "1.0.0", "to": None})
+    sec = sections(render(record))["azure-identity"]
+    assert "New.Pkg added 2.0.0" in sec
+    assert "Old.Pkg removed 1.0.0" in sec
+    assert "unknown" not in sec
 
 
 def test_the_summary_counts_each_outcome(record):
@@ -94,13 +155,27 @@ def test_the_review_mark_names_its_paths(record):
     assert "needs review: .github/workflows/build.yml" in render(record)
 
 
-def test_untrusted_text_is_escaped(record):
-    record = copy.deepcopy(record)
-    evil = "<script> *bold* [x](http://evil.example) @user"
-    record["units"][4]["stopped"]["detail"] = evil
+def test_untrusted_text_is_escaped_in_every_free_text_field(record):
+    evil = "<b>x</b> *bold* [x](http://evil.example) @user"
+    shown = text(evil)
+    unit, crypto, go, yarp, serilog = (record["units"][i] for i in (0, 1, 2, 4, 5))
+    yarp["stopped"].update(detail=evil, file=evil, dependency=evil)
+    serilog["check"]["failures"][0].update(detail=evil, dependency=evil, file=evil)
+    unit["check"]["transitive_changes"][0].update(name=evil, file=evil, to=evil)
+    unit["check"]["compared"][0] = evil
+    unit["check"]["changed_paths"][0] = evil
+    go["check"]["review_paths"][0] = evil
+    unit["steps"][0]["changed_files"][0] = evil
+    crypto["steps"][1]["model"] = evil
+    crypto["steps"][1]["role"] = evil
+    crypto["steps"][1]["claude_code_version"] = evil
+    crypto["steps"][1]["result"] = {"error": evil}
+    unit["ci"]["check_runs"][0].update(name=evil, status=evil, conclusion=evil)
+    record["units"][3]["ci"]["reason"] = evil
+    unit["targets"][0].update(dependency=evil, version=evil, current=evil)
+    unit["branch"]["targets"][0].update(dependency=evil, version=evil)
     record["closed_prs"][0]["reason"] = evil
-    record["units"][5]["check"]["failures"][0]["detail"] = evil
     out = render(record)
-    assert "<script>" not in out
-    assert "`[x](http://evil.example)`" in out  # a code span, so nothing links
-    assert out.count(text(evil)) == 3
+    assert "<b>" not in out and "<script>" not in out
+    assert "[x](http" not in out.replace("`[x](http://evil.example)`", "")
+    assert out.count(shown) >= 20
