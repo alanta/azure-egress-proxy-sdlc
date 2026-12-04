@@ -99,7 +99,7 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `Directory.Build.props`, `Directory.Build.targets`, `global.json` and `.gitmodules`; and a Dockerfile changed outside the declaration lines of the unit's targets.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `Directory.Build.props`, `Directory.Build.targets`, `global.json` and `.gitmodules`; and a Dockerfile, `.dockerignore` or MSBuild project file changed in any way other than the unit's target versions replaced on their recorded declaration lines.
 
 #### Scenario: A repair edits a workflow
 
@@ -115,6 +115,11 @@ A change that touches a file that steers CI, deployment, the build or dependency
 
 - **WHEN** a routine unit changes only the recorded tag line of a Dockerfile
 - **THEN** the change isn't marked "needs review" for that file
+
+#### Scenario: A target line changes more than its version
+
+- **WHEN** a change rewrites a target's declaration line beyond its version, such as adding a package index or a platform
+- **THEN** the change is marked "needs review"
 
 ### Requirement: Record who made each change
 
