@@ -383,6 +383,7 @@ def test_a_record_built_from_the_branch_validates(origin):
     unit["check"].update(
         compared=sorted(t["dependency"] for t in unit_targets),
         changed_paths=existing.steps[0]["changed_files"],
+        transitive_changes=[],
     )
     record.update(units=[unit], closed_prs=[], batch_prs_left_open=[])
     assert validate_prepare_record(record) == []

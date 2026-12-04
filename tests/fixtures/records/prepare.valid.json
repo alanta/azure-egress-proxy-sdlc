@@ -62,6 +62,15 @@
           "Directory.Packages.props",
           "src/Proxy/packages.lock.json"
         ],
+        "transitive_changes": [
+          {
+            "dependency": "locked:src/Proxy/packages.lock.json:Azure.Core",
+            "name": "Azure.Core",
+            "file": "src/Proxy/packages.lock.json",
+            "from": "1.44.1",
+            "to": "1.45.0"
+          }
+        ],
         "needs_review": false,
         "review_paths": []
       },
@@ -143,6 +152,7 @@
           "go.mod",
           "go.sum"
         ],
+        "transitive_changes": [],
         "needs_review": false,
         "review_paths": []
       },
@@ -240,6 +250,7 @@
           "go.sum",
           ".github/workflows/build.yml"
         ],
+        "transitive_changes": [],
         "needs_review": true,
         "review_paths": [
           ".github/workflows/build.yml"
@@ -309,6 +320,7 @@
         "changed_paths": [
           "src/Proxy/Dockerfile"
         ],
+        "transitive_changes": [],
         "needs_review": false,
         "review_paths": []
       },
@@ -389,6 +401,7 @@
           "Directory.Packages.props",
           "src/Proxy/packages.lock.json"
         ],
+        "transitive_changes": [],
         "needs_review": false,
         "review_paths": []
       }

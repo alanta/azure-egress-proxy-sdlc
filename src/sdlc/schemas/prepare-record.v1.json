@@ -373,7 +373,8 @@
         "failures",
         "changed_paths",
         "needs_review",
-        "review_paths"
+        "review_paths",
+        "transitive_changes"
       ],
       "description": "The re-scan of the change compared with the scan's inventory, and the diff policy.",
       "properties": {
@@ -470,6 +471,59 @@
         },
         "changed_paths": {
           "$ref": "#/$defs/paths"
+        },
+        "transitive_changes": {
+          "type": "array",
+          "description": "Transitive entries the change moved, which the check accepts: packages a lock file resolves transitively, go.sum entries and indirect go.mod requirements. An entry that appeared has no from; one that went has no to.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dependency",
+              "name",
+              "file",
+              "from",
+              "to"
+            ],
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              }
+            },
+            "not": {
+              "properties": {
+                "from": {
+                  "type": "null"
+                },
+                "to": {
+                  "type": "null"
+                }
+              }
+            }
+          }
         },
         "needs_review": {
           "type": "boolean",

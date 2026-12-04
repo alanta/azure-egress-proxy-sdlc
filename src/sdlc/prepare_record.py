@@ -203,8 +203,9 @@ def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
 
 
 def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
-    """The check compared every target, blames failures on the right dependencies, and marks
-    exactly the changed paths that the diff policy names. A check that couldn't establish what
+    """The check compared every target, blames failures on the right dependencies, lists each
+    transitive change once, in a changed file, and marks exactly the changed paths that the
+    diff policy names. A check that couldn't establish what
     the change did (an `unknown` failure) may have compared nothing."""
     problems = []
     targets = {t["dependency"] for t in unit["targets"]}
@@ -217,6 +218,19 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
             problems.append(f"{path}.failures[{j}]: {dep_id!r} isn't a target of the unit")
         if failure["kind"] == "other_dependency_changed" and dep_id in targets:
             problems.append(f"{path}.failures[{j}]: {dep_id!r} is a target of the unit")
+
+    listed: set[str] = set()
+    for j, moved in enumerate(check["transitive_changes"]):
+        where = f"{path}.transitive_changes[{j}]"
+        if moved["dependency"] in targets:
+            problems.append(f"{where}: {moved['dependency']!r} is a target of the unit")
+        if moved["dependency"] in listed:
+            problems.append(f"{where}: {moved['dependency']!r} is listed twice")
+        listed.add(moved["dependency"])
+        if moved["from"] == moved["to"]:
+            problems.append(f"{where}: it didn't move")
+        if moved["file"] not in check["changed_paths"]:
+            problems.append(f"{where}.file: {moved['file']!r} isn't a changed path")
 
     built = {f for s in unit["steps"] for f in s["changed_files"]}
     # A later step may undo an earlier one's change, but no path changes without a step.

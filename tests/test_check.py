@@ -3,25 +3,34 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import replace as replaced
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
 
 from sdlc import renovate
+from sdlc.apply import Applied, apply_unit
 from sdlc.check import (
+    DECLARED,
     LOCK_DRIFT,
+    LOCKED,
     OTHER_CHANGED,
     TARGET_NOT_REACHED,
+    TRANSITIVE_TYPES,
     UNKNOWN,
     Entry,
     Inventory,
     Unavailable,
     check,
+    check_go_requirements,
     compare,
+    declarations,
     drift,
+    go_requirements,
     inventory_at,
     lock_entries,
+    sum_entries,
 )
 from sdlc.prepare_record import schema
 from sdlc.subject import SubjectError
@@ -41,11 +50,24 @@ def declared(file, name, value, *, manager="nuget", datasource="nuget", **facts)
     facts = {"depName": name, "packageName": name, "datasource": datasource} | facts
     if value is not None:
         facts["currentValue"] = value
-    return f"{manager}:{file}:{name}", Entry(datasource, name, file, False, facts)
+    directive = {"golang": "go", "toolchain": "toolchain"}.get(facts.get("depType", ""))
+    gomod = manager == "gomod"
+    return f"{manager}:{file}:{name}", Entry(
+        datasource,
+        name,
+        file,
+        DECLARED,
+        facts,
+        transitive=gomod and facts.get("depType") == "indirect",
+        directive=directive if gomod else None,
+    )
 
 
 def locked(file, name, *pins):
-    return f"locked:{file}:{name}", Entry("nuget", name, file, True, {"packages": sorted(pins)})
+    transitive = all(kind in TRANSITIVE_TYPES for _, kind, _ in pins)
+    return f"locked:{file}:{name}", Entry(
+        "nuget", name, file, LOCKED, {"packages": sorted(pins)}, transitive=transitive
+    )
 
 
 def inventory(*entries, problems=()):
@@ -97,7 +119,7 @@ def raised_http(entries=None):
 
 
 def test_a_change_that_reaches_its_targets_passes():
-    compared, failures = compare(
+    compared, failures, _ = compare(
         inventory(*base_entries()),
         inventory(*raised_http()),
         [target(HTTP, "10.0.12", "10.0.13")],
@@ -109,7 +131,7 @@ def test_a_change_that_reaches_its_targets_passes():
 
 def test_raising_another_dependency_fails_naming_it():
     after = changed(raised_http(), CORE, declared(PROPS, "Azure.Core", "1.63.0")[1])
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert (OTHER_CHANGED, CORE) in kinds(failures)
@@ -117,21 +139,156 @@ def test_raising_another_dependency_fails_naming_it():
     assert "1.62.0 to 1.63.0" in blamed["detail"]
 
 
-def test_a_locked_package_outside_the_unit_counts_as_another_dependency():
+def test_a_transitive_only_change_passes_and_is_listed():
     memory = f"locked:{LOCK}:System.Memory.Data"
     after = changed(
         raised_http(),
         memory,
         locked(LOCK, "System.Memory.Data", ("net10.0", "Transitive", "10.0.4"))[1],
     )
-    _, failures = compare(
-        inventory(*base_entries()), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
+    added = locked(LOCK, "System.Text.Json", ("net10.0", "Transitive", "10.0.13"))
+    _, failures, moved = compare(
+        inventory(*base_entries()),
+        inventory(*after, added),
+        [target(HTTP, "10.0.12", "10.0.13")],
+    )
+    assert failures == []
+    assert moved == [
+        {
+            "dependency": memory,
+            "name": "System.Memory.Data",
+            "file": LOCK,
+            "from": "10.0.3",
+            "to": "10.0.4",
+        },
+        {
+            "dependency": added[0],
+            "name": "System.Text.Json",
+            "file": LOCK,
+            "from": None,
+            "to": "10.0.13",
+        },
+    ]
+
+
+def test_a_direct_lock_entry_outside_the_unit_counts_as_another_dependency():
+    identity = locked(LOCK, "Azure.Identity", ("net10.0", "Direct", "1.21.0"))
+    after = changed(
+        raised_http(),
+        identity[0],
+        locked(LOCK, "Azure.Identity", ("net10.0", "Direct", "1.22.0"))[1],
+    )
+    _, failures, moved = compare(
+        inventory(*base_entries(), identity),
+        inventory(*after),
+        [target(HTTP, "10.0.12", "10.0.13")],
+    )
+    assert kinds(failures) == [(OTHER_CHANGED, identity[0])]
+    assert moved == []
+
+
+def test_a_package_that_becomes_transitive_counts_as_a_change():
+    memory = f"locked:{LOCK}:System.Memory.Data"
+    direct = locked(LOCK, "System.Memory.Data", ("net10.0", "Direct", "10.0.3"))
+    entries = changed(base_entries(), memory, direct[1])
+    after = changed(
+        raised_http(entries),
+        memory,
+        locked(LOCK, "System.Memory.Data", ("net10.0", "Transitive", "10.0.4"))[1],
+    )
+    _, failures, _ = compare(
+        inventory(*entries), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert kinds(failures) == [(OTHER_CHANGED, memory)]
 
 
+GO_MOD = "proxy/go.mod"
+X_NET = f"gomod:{GO_MOD}:golang.org/x/net"
+X_SYS = f"gomod:{GO_MOD}:golang.org/x/sys"
+GO = f"gomod:{GO_MOD}:go"
+
+
+def go_entries(sys_version="v0.47.0", go="1.25.14", *, sys_type="indirect"):
+    return [
+        declared(GO_MOD, "go", go, manager="gomod", datasource="golang-version", depType="golang"),
+        declared(
+            GO_MOD,
+            "golang.org/x/net",
+            "v0.58.0",
+            manager="gomod",
+            datasource="go",
+            depType="indirect",
+        ),
+        declared(
+            GO_MOD,
+            "golang.org/x/sys",
+            sys_version,
+            manager="gomod",
+            datasource="go",
+            depType=sys_type,
+        ),
+    ]
+
+
+def raised_net(**kwargs):
+    entries = go_entries(**kwargs)
+    net = declared(
+        GO_MOD, "golang.org/x/net", "v0.60.0", manager="gomod", datasource="go", depType="indirect"
+    )
+    return changed(entries, X_NET, net[1])
+
+
+NET_TARGET = [target(X_NET, "v0.58.0", "v0.60.0")]
+
+
+def test_an_indirect_go_requirement_may_move():
+    _, failures, moved = compare(
+        inventory(*go_entries()), inventory(*raised_net(sys_version="v0.48.0")), NET_TARGET
+    )
+    assert failures == []
+    assert [(m["dependency"], m["from"], m["to"]) for m in moved] == [(X_SYS, "v0.47.0", "v0.48.0")]
+
+
+def test_a_direct_go_requirement_may_not_move_nor_become_indirect():
+    base = go_entries(sys_type="require")
+    _, failures, _ = compare(
+        inventory(*base),
+        inventory(*raised_net(sys_version="v0.48.0", sys_type="require")),
+        NET_TARGET,
+    )
+    assert kinds(failures) == [(OTHER_CHANGED, X_SYS)]
+
+    _, failures, moved = compare(inventory(*base), inventory(*raised_net()), NET_TARGET)
+    assert kinds(failures) == [(OTHER_CHANGED, X_SYS)]
+    assert moved == []
+
+
+def test_a_go_directive_change_fails_naming_the_directive():
+    _, failures, _ = compare(
+        inventory(*go_entries()), inventory(*raised_net(go="1.26.0")), NET_TARGET
+    )
+    assert kinds(failures) == [(OTHER_CHANGED, GO)]
+    assert failures[0]["detail"] == (f"the go directive in {GO_MOD} changed from 1.25.14 to 1.26.0")
+
+    toolchain = declared(
+        GO_MOD, "go", "1.26.0", manager="gomod", datasource="golang-version", depType="toolchain"
+    )
+    _, failures, _ = compare(
+        inventory(*go_entries()),
+        inventory(*raised_net(), (f"{GO}#2", toolchain[1])),
+        NET_TARGET,
+    )
+    assert failures == [
+        {
+            "kind": OTHER_CHANGED,
+            "dependency": f"{GO}#2",
+            "detail": f"the toolchain directive in {GO_MOD} appears, at 1.26.0",
+        }
+    ]
+
+
 def test_a_target_that_isnt_reached_fails():
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()),
         inventory(*base_entries()),
         [target(HTTP, "10.0.12", "10.0.13")],
@@ -144,7 +301,7 @@ def test_new_lock_drift_fails_and_the_bases_drift_doesnt():
     after = changed(
         base_entries(), HTTP, declared(PROPS, "Microsoft.Extensions.Http", "10.0.13")[1]
     )
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert kinds(failures) == [(LOCK_DRIFT, f"locked:{LOCK}:Microsoft.Extensions.Http")]
@@ -158,7 +315,7 @@ def test_a_lock_file_following_a_target_to_another_version_fails_on_the_target()
         f"locked:{LOCK}:Microsoft.Extensions.Http",
         locked(LOCK, "Microsoft.Extensions.Http", ("net10.0", "Direct", "10.0.14"))[1],
     )
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert (TARGET_NOT_REACHED, HTTP) in kinds(failures)
@@ -167,7 +324,7 @@ def test_a_lock_file_following_a_target_to_another_version_fails_on_the_target()
 
 def test_a_dependency_that_appears_or_disappears_is_a_change():
     added = declared(PROPS, "Serilog", "4.0.0")
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()),
         inventory(*raised_http(), added),
         [target(HTTP, "10.0.12", "10.0.13")],
@@ -176,7 +333,7 @@ def test_a_dependency_that_appears_or_disappears_is_a_change():
     assert "appears" in failures[0]["detail"]
 
     gone = [(i, e) for i, e in raised_http() if i != ACTION]
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()), inventory(*gone), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert kinds(failures) == [(OTHER_CHANGED, ACTION)]
@@ -186,10 +343,8 @@ def test_a_dependency_that_appears_or_disappears_is_a_change():
 def test_a_version_next_to_an_unchanged_digest_pin_doesnt_reach_the_target():
     before = base_entries()
     action = dict(before)[ACTION]
-    comment_only = Entry(
-        action.ecosystem, action.name, action.file, False, action.facts | {"currentValue": "v4.0.4"}
-    )
-    _, failures = compare(
+    comment_only = replaced(action, facts=action.facts | {"currentValue": "v4.0.4"})
+    _, failures, _ = compare(
         inventory(*before),
         inventory(*changed(before, ACTION, comment_only)),
         [target(ACTION, "v4.0.3", "v4.0.4")],
@@ -197,14 +352,10 @@ def test_a_version_next_to_an_unchanged_digest_pin_doesnt_reach_the_target():
     assert kinds(failures) == [(TARGET_NOT_REACHED, ACTION)]
     assert "still pinned" in failures[0]["detail"]
 
-    repinned = Entry(
-        action.ecosystem,
-        action.name,
-        action.file,
-        False,
-        action.facts | {"currentValue": "v4.0.4", "currentDigest": "a" * 40},
+    repinned = replaced(
+        action, facts=action.facts | {"currentValue": "v4.0.4", "currentDigest": "a" * 40}
     )
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*before),
         inventory(*changed(before, ACTION, repinned)),
         [target(ACTION, "v4.0.3", "v4.0.4")],
@@ -214,15 +365,12 @@ def test_a_version_next_to_an_unchanged_digest_pin_doesnt_reach_the_target():
 
 def test_a_target_that_changes_more_than_its_version_fails():
     elsewhere = declared(PROPS, "Microsoft.Extensions.Http", "10.0.13")[1]
-    elsewhere = Entry(
-        elsewhere.ecosystem,
-        elsewhere.name,
-        elsewhere.file,
-        False,
-        elsewhere.facts | {"registryUrls": ["https://example.invalid/v3/index.json"]},
+    elsewhere = replaced(
+        elsewhere,
+        facts=elsewhere.facts | {"registryUrls": ["https://example.invalid/v3/index.json"]},
     )
     after = changed(raised_http(), HTTP, elsewhere)
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()), inventory(*after), [target(HTTP, "10.0.12", "10.0.13")]
     )
     assert kinds(failures) == [(TARGET_NOT_REACHED, HTTP)]
@@ -230,14 +378,14 @@ def test_a_target_that_changes_more_than_its_version_fails():
 
 
 def test_a_target_the_base_doesnt_show_is_unknown():
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()),
         inventory(*raised_http()),
         [target(HTTP, "10.0.11", "10.0.13")],
     )
     assert [f["kind"] for f in failures] == [UNKNOWN]
 
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries()),
         inventory(*raised_http()),
         [target(HTTP, "10.0.12", "10.0.13"), target("nuget:other:X", "1", "2")],
@@ -246,7 +394,7 @@ def test_a_target_the_base_doesnt_show_is_unknown():
 
 
 def test_a_problem_renovate_reports_only_on_the_change_is_unknown():
-    _, failures = compare(
+    _, failures, _ = compare(
         inventory(*base_entries(), problems=["the repository: token required"]),
         inventory(
             *raised_http(),
@@ -264,6 +412,106 @@ def test_drift_is_read_like_the_scans():
     assert {(d.name, d.locked, d.declared) for d in drift(entries)} == {
         ("Azure.Core", "1.53.0", "1.62.0")
     }
+
+
+def test_renovates_indirect_type_marks_a_go_requirement_transitive():
+    report = {
+        "repositories": {
+            "local": {
+                "packageFiles": {
+                    "gomod": [
+                        {
+                            "packageFile": "go.mod",
+                            "deps": [
+                                {"depName": "go", "depType": "golang", "currentValue": "1.25"},
+                                {"depName": "a", "depType": "require", "currentValue": "v1"},
+                                {"depName": "b", "depType": "indirect", "currentValue": "v2"},
+                            ],
+                        }
+                    ]
+                }
+            }
+        }
+    }
+    found = declarations(report)
+    assert [(e.name, e.transitive, e.directive) for e in found.values()] == [
+        ("go", False, "go"),
+        ("a", False, None),
+        ("b", True, None),
+    ]
+
+
+GO_MOD_TEXT = """module example.com/m
+
+go 1.25.0
+
+require golang.org/x/sys v0.47.0 // indirect
+
+require (
+\tgolang.org/x/net v0.58.0
+\t"golang.org/x/crypto" v0.55.0 // indirect
+\tgolang.org/x/sync v0.22.0 // indirect; kept for a test
+)
+
+replace golang.org/x/net v0.58.0 => ./net
+
+exclude (
+\tgolang.org/x/text v0.1.0
+)
+"""
+
+
+def test_go_requirements_are_read_with_their_indirect_marker(tmp_path):
+    (tmp_path / "go.mod").write_text(GO_MOD_TEXT)
+    assert go_requirements(tmp_path, "go.mod") == {
+        ("golang.org/x/sys", "v0.47.0", True),
+        ("golang.org/x/net", "v0.58.0", False),
+        ("golang.org/x/crypto", "v0.55.0", True),
+        ("golang.org/x/sync", "v0.22.0", True),
+    }
+
+
+def requirement(name, value, kind):
+    return declared("go.mod", name, value, manager="gomod", datasource="go", depType=kind)
+
+
+def test_a_go_requirement_renovate_doesnt_report_as_written_is_unknown(tmp_path):
+    (tmp_path / "go.mod").write_text(GO_MOD_TEXT)
+    reported = dict(
+        [
+            requirement("golang.org/x/sys", "v0.47.0", "indirect"),
+            requirement("golang.org/x/net", "v0.58.0", "require"),
+            requirement("golang.org/x/crypto", "v0.55.0", "indirect"),
+        ]
+    )
+    # Renovate leaves out the `// indirect; ...` line, as it does.
+    with pytest.raises(
+        Unavailable, match=re.escape("go.mod has the indirect requirement golang.org/x/sync")
+    ):
+        check_go_requirements(tmp_path, reported)
+
+    reported |= dict([requirement("golang.org/x/sync", "v0.22.0", "indirect")])
+    check_go_requirements(tmp_path, reported)
+
+    reported |= dict([requirement("golang.org/x/net", "v0.58.0", "indirect")])
+    with pytest.raises(Unavailable, match="x/net"):
+        check_go_requirements(tmp_path, reported)
+
+
+def test_go_sum_modules_are_read_with_every_version(tmp_path):
+    (tmp_path / "proxy").mkdir()
+    (tmp_path / "proxy/go.sum").write_text(
+        "golang.org/x/sys v0.47.0 h1:abc=\n"
+        "golang.org/x/sys v0.47.0/go.mod h1:def=\n"
+        "golang.org/x/sys v0.46.0/go.mod h1:ghi=\n"
+    )
+    found = sum_entries(tmp_path, ["proxy/go.sum", "go.mod"])
+    entry = found["gosum:proxy/go.sum:golang.org/x/sys"]
+    assert entry.transitive and entry.shown == "v0.46.0, v0.47.0"
+
+    (tmp_path / "proxy/go.sum").write_text("golang.org/x/sys v0.47.0\n")
+    with pytest.raises(Unavailable, match="line 1"):
+        sum_entries(tmp_path, ["proxy/go.sum"])
 
 
 # The check on a git repository, with Renovate replaced by a reader of PackageVersion lines.
@@ -500,13 +748,13 @@ def test_lock_entries_skip_projects_and_join_frameworks(tmp_path):
     )
     git(tmp_path, "init", "--quiet")
     git(tmp_path, "add", "--all")
-    found = lock_entries(tmp_path)
+    found = lock_entries(tmp_path, [LOCK])
     assert list(found) == [f"locked:{LOCK}:A"]
     assert found[f"locked:{LOCK}:A"].versions == {"1.0.0", "0.9.0"}
 
     (tmp_path / LOCK).write_text(json.dumps({"dependencies": {"net10.0": {"A": {}}}}))
     with pytest.raises(Unavailable):
-        lock_entries(tmp_path)
+        lock_entries(tmp_path, [LOCK])
 
 
 # The real extract, under the container runtime, on the fixture copy of the subject.
@@ -580,3 +828,38 @@ def test_the_real_extract_checks_changes_to_the_fixture(fixture_repo):
     assert kinds(result["failures"]) == [
         (LOCK_DRIFT, "locked:src/EgressProxy.Client/packages.lock.json:Microsoft.Extensions.Http")
     ]
+
+
+@containers
+@pytest.mark.parametrize(
+    ("update", "failures", "moved"),
+    [
+        (
+            target(FIXTURE_HTTP, "10.0.12", "10.0.13"),
+            [],
+            "locked:src/EgressProxy.Client/packages.lock.json:Microsoft.Extensions.Options",
+        ),
+        (
+            target("gomod:proxy/go.mod:golang.org/x/net", "v0.58.0", "v0.60.0"),
+            [(OTHER_CHANGED, "gomod:proxy/go.mod:go")],
+            "gomod:proxy/go.mod:golang.org/x/sys",
+        ),
+    ],
+)
+def test_the_appliers_real_refresh_is_checked(fixture_repo, update, failures, moved):
+    from test_apply import INVENTORY
+
+    path, base = fixture_repo
+    applied = apply_unit(
+        path, {"name": "unit", "breaking": False, "targets": [update]}, INVENTORY, base
+    )
+    assert isinstance(applied, Applied), applied
+    result = check(path, base, [update], POLICY.read_text())
+    assert kinds(result["failures"]) == failures, result["failures"]
+    assert moved in [m["dependency"] for m in result["transitive_changes"]]
+    assert valid(result) == []
+    if failures:
+        assert (
+            "the go directive in proxy/go.mod changed from 1.25.14 to"
+            in (result["failures"][0]["detail"])
+        )

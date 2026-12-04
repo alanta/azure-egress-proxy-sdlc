@@ -504,3 +504,48 @@ def test_a_check_that_failed_as_unknown_may_have_compared_nothing(record):
 def test_a_check_that_failed_otherwise_still_compares_every_target(record):
     unit(record, "check_failed")["check"].update(compared=[])
     assert any("wasn't compared" in p for p in validate_prepare_record(record))
+
+
+def moved(record):
+    return unit(record, "checks_passed")["check"]["transitive_changes"]
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "check without its transitive changes",
+            lambda r: unit(r, "checks_passed")["check"].pop("transitive_changes"),
+            "'transitive_changes' is a required property",
+        ),
+        (
+            "change from nothing to nothing",
+            lambda r: moved(r)[0].update(**{"from": None, "to": None}),
+            "should not be valid",
+        ),
+        (
+            "change that didn't move",
+            lambda r: moved(r)[0].update(to=moved(r)[0]["from"]),
+            "it didn't move",
+        ),
+        ("change listed twice", lambda r: moved(r).append(dict(moved(r)[0])), "listed twice"),
+        (
+            "change to a target",
+            lambda r: moved(r)[0].update(dependency="nuget:Azure.Identity"),
+            "is a target of the unit",
+        ),
+        (
+            "change in a file that didn't change",
+            lambda r: moved(r)[0].update(file="go.sum"),
+            "isn't a changed path",
+        ),
+    ],
+)
+def test_transitive_changes_are_checked(record, description, change, expected):
+    problems = broken(record, change)
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_transitive_package_that_appeared_has_no_from(record):
+    moved(record)[0]["from"] = None
+    assert validate_prepare_record(record) == []
