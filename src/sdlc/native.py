@@ -51,6 +51,15 @@ def tool_entries() -> list[dict[str, str]]:
     ]
 
 
+def container_runtime() -> tuple[str, bool]:
+    """The configured container runtime, and whether it is podman, also behind a docker shim."""
+    runtime = os.environ.get("SDLC_CONTAINER_RUNTIME", "docker")
+    version = subprocess.run(  # noqa: S603 - the configured container runtime
+        [runtime, "--version"], capture_output=True, text=True, check=False
+    ).stdout
+    return runtime, "podman" in version.lower()
+
+
 def container(
     image: str,
     workdir: str,
@@ -60,13 +69,10 @@ def container(
     read_only: bool = False,
 ) -> str:
     """Run a command in the image on the checkout and return its output; NativeError if it fails."""
-    runtime = os.environ.get("SDLC_CONTAINER_RUNTIME", "docker")
-    version = subprocess.run(  # noqa: S603 - the configured container runtime
-        [runtime, "--version"], capture_output=True, text=True, check=False
-    ).stdout
+    runtime, podman = container_runtime()
     # Files the tool writes (obj/, caches) must stay owned by us, so the throwaway
     # checkout can be deleted afterwards.
-    if "podman" in version.lower():
+    if podman:
         user = ["--userns=keep-id"]
     else:
         user = ["--user", f"{os.getuid()}:{os.getgid()}"]
