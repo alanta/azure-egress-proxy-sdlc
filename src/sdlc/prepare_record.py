@@ -149,7 +149,8 @@ def _step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
 
 def _ci_state(runs: list[dict[str, Any]]) -> str:
     """The CI state the check runs show: failed when any failed, else pending while any runs,
-    else passed; unknown when there are none, such as before a first-run approval."""
+    else passed when one succeeded; unknown when none ran, such as before a first-run approval,
+    or when every run was neutral or skipped."""
     if not runs:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
@@ -157,6 +158,8 @@ def _ci_state(runs: list[dict[str, Any]]) -> str:
         return "failed"
     if len(done) < len(runs):
         return "pending"
+    if not any(r["conclusion"] == "success" for r in done):
+        return "unknown"
     return "passed"
 
 
@@ -190,8 +193,9 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
             problems.append(f"{path}.failures[{j}]: {dep_id!r} is a target of the unit")
 
     built = {f for s in unit["steps"] for f in s["changed_files"]}
-    if set(check["changed_paths"]) != built:
-        problems.append(f"{path}.changed_paths: not the files the steps changed")
+    # A later step may undo an earlier one's change, but no path changes without a step.
+    for changed in sorted(set(check["changed_paths"]) - built):
+        problems.append(f"{path}.changed_paths: no step changed {changed!r}")
 
     flagged = [p for p in check["changed_paths"] if p.startswith(REVIEW_PREFIXES)]
     if sorted(check["review_paths"]) != sorted(flagged):

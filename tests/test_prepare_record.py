@@ -314,7 +314,7 @@ def unit_named(record, name):
         (
             "changed paths that aren't the steps' files",
             lambda r: unit(r, "check_failed")["check"]["changed_paths"].append("go.mod"),
-            "not the files the steps changed",
+            "no step changed 'go.mod'",
         ),
         (
             "target the check didn't compare",
@@ -414,12 +414,13 @@ def run(status, conclusion=None):
     ("state", "runs"),
     [
         ("passed", [run("completed", "success"), run("completed", "skipped")]),
-        ("passed", [run("completed", "neutral")]),
+        ("passed", [run("completed", "neutral"), run("completed", "success")]),
         ("failed", [run("completed", "failure"), run("in_progress")]),
         ("failed", [run("completed", "timed_out")]),
         ("failed", [run("completed", "cancelled")]),
         ("pending", [run("completed", "success"), run("queued")]),
         ("unknown", []),
+        ("unknown", [run("completed", "neutral"), run("completed", "skipped")]),
     ],
 )
 def test_the_ci_state_follows_the_check_runs(record, state, runs):
@@ -442,6 +443,8 @@ def test_the_ci_state_follows_the_check_runs(record, state, runs):
         ("pending", [run("completed", "success")], "the check runs show 'passed'"),
         ("failed", [run("completed", "success")], "the check runs show 'passed'"),
         ("unknown", [run("completed", "success")], "the check runs show 'passed'"),
+        ("passed", [run("completed", "skipped")], "the check runs show 'unknown'"),
+        ("passed", [run("completed", "neutral")], "the check runs show 'unknown'"),
         ("passed", [run("completed")], "exactly when it is completed"),
         ("pending", [run("queued", "success")], "exactly when it is completed"),
     ],
@@ -454,3 +457,10 @@ def test_a_ci_state_that_disagrees_with_its_check_runs_is_rejected(record, state
         ci["reason"] = "unreadable"
     problems = validate_prepare_record(record)
     assert any(expected in p for p in problems), problems
+
+
+def test_a_step_may_undo_an_earlier_steps_change(record):
+    pending = unit(record, "checks_pending")
+    pending["steps"][1]["changed_files"].append("go.sum")
+    pending["check"]["changed_paths"].remove("go.sum")
+    assert validate_prepare_record(record) == []
