@@ -52,9 +52,9 @@ The check runs the scan's inventory stage on the branch: Renovate in `extract` m
 
 The diff policy marks the change "needs review" when a changed path (both sides of a rename) is:
 - anything under `.github/` or `infra/`, or `CODEOWNERS` anywhere;
-- a file that steers resolution or the build: `nuget.config` (any case, any directory), `Directory.Build.props`, `Directory.Build.targets`, `global.json`, `.gitmodules`;
+- a file that steers resolution or the build: `nuget.config` (any case, any directory), `global.json`, `.gitmodules`, `.gitignore`, `.gitattributes`;
 - anything under `scripts/`;
-- a Dockerfile (`Dockerfile`, `Dockerfile.*`, `Dockerfile-*`, `*.Dockerfile`, `Containerfile`), `.dockerignore`, or an MSBuild file (`*.csproj`, `*.props`, `*.targets`), unless the only change is the unit's targets' versions replaced on their recorded declaration lines: each changed line must equal its base line with the old version text replaced by the new. So a routine tag or package update isn't marked, but an edited build step, a new restore source or an import is. The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
+- a Dockerfile (`Dockerfile`, `Dockerfile.*`, `Dockerfile-*`, `*.Dockerfile`, `Containerfile`), `.dockerignore`, or an MSBuild input (`*.csproj`, `*.fsproj`, `*.vbproj`, `*.proj`, `*.props`, `*.targets`, `*.rsp`, `*.user`, `*.sln`, `*.slnx`), unless the only change is the unit's targets' versions replaced on their recorded declaration lines: each changed line must equal its base line with the old version text replaced by the new. So a routine tag or package update isn't marked, but an edited build step, a new restore source or an import is. The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
 
 ### 5. The agent is Claude Code headless, in a container behind an allowlisting proxy
 

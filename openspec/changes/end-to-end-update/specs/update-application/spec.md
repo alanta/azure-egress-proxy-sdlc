@@ -99,7 +99,7 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `Directory.Build.props`, `Directory.Build.targets`, `global.json` and `.gitmodules`; and a Dockerfile, `.dockerignore` or MSBuild project file changed in any way other than the unit's target versions replaced on their recorded declaration lines.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines.
 
 #### Scenario: A repair edits a workflow
 
