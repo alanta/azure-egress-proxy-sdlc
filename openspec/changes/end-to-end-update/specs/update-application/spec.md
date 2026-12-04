@@ -75,12 +75,22 @@ The agent SHALL run in a sandbox that holds no credential for GitHub or the subj
 
 ### Requirement: Check every change deterministically
 
-Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, and no other dependency's version has changed. A change that fails SHALL NOT be delivered, and the report SHALL say why.
+Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one. A change to a language or toolchain version directive, such as `go` in `go.mod`, SHALL fail the check. A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 #### Scenario: The change reaches its targets
 
 - **WHEN** the re-scan shows every target at its new version, and every other dependency as before
 - **THEN** the change passes the check
+
+#### Scenario: The lock refresh moves transitive packages
+
+- **WHEN** the re-scan shows the targets reached, and lock-file entries for transitive packages at new versions
+- **THEN** the change passes the check, and the record lists each transitive change
+
+#### Scenario: The update needs a newer language version
+
+- **WHEN** refreshing a Go module raises the `go` directive in `go.mod`
+- **THEN** the change fails the check, naming the directive
 
 #### Scenario: The agent raised another dependency
 
