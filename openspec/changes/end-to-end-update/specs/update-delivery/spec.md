@@ -8,10 +8,17 @@ Update delivery brings checked changes to the subject repository as draft PRs fr
 
 Delivery SHALL push only to a fork of the subject owned by the system's machine account, using that account's token. It SHALL never push to the subject repository, and SHALL push a unit's branch only when its content differs from what the fork already has.
 
+GitHub Actions SHALL be disabled on the fork, so that nothing pushed there, agent-written code included, runs with the fork's token. Before it pushes, a run SHALL confirm through GitHub's API that Actions is disabled on the fork, and SHALL push nothing when it is enabled or the answer doesn't say.
+
 #### Scenario: Nothing changed since the last run
 
 - **WHEN** a unit's change is identical to the branch already on the fork
 - **THEN** nothing is pushed, and the PR's CI isn't started again
+
+#### Scenario: Actions is enabled on the fork
+
+- **WHEN** GitHub says Actions is enabled on the fork, or its answer doesn't say
+- **THEN** nothing is pushed, and each unit that would have pushed is recorded with the reason
 
 #### Scenario: The kept branch can't be vouched for
 
@@ -20,12 +27,17 @@ Delivery SHALL push only to a fork of the subject owned by the system's machine 
 
 ### Requirement: Keep one draft PR per unit
 
-Each delivered unit SHALL have exactly one PR on the subject, from its branch on the fork, opened as a draft. Its body SHALL come from the record: the unit's reason and evidence, its targets, the check result, whether the agent made changes, and the "needs review" mark when it applies. Delivery SHALL NOT mark a PR ready, approve or merge it.
+Each delivered unit SHALL have exactly one PR on the subject, from its branch on the fork, opened as a draft. A marker commit that remembers a failed attempt SHALL NOT open or update a PR. When the unit has an open PR, no marker SHALL be pushed: the PR keeps its checked change, and the record says the marker wasn't pushed. Its body SHALL come from the record: the unit's reason and evidence, its targets, the check result, whether the agent made changes, and the "needs review" mark when it applies. Delivery SHALL NOT mark a PR ready, approve or merge it.
 
 #### Scenario: A unit is delivered for the first time
 
 - **WHEN** a unit passes its check and has no PR yet
 - **THEN** a draft PR is opened from its branch, with a body taken from the record
+
+#### Scenario: A failed attempt for a unit with an open PR
+
+- **WHEN** the agent's attempt for a unit fails, and the unit has an open PR from an earlier change
+- **THEN** no marker is pushed, the branch and the PR are left as they are, and the next run attempts the unit again
 
 #### Scenario: A unit's change is updated
 
@@ -67,7 +79,7 @@ Each run SHALL read the check results of the PRs it delivers this run, and recor
 
 ### Requirement: Report every unit's outcome
 
-Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet or delivery failed. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
+Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet, delivery failed, already attempted or deferred. For an agent attempt that failed, they SHALL say whether its marker was pushed. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
 
 #### Scenario: A run with mixed outcomes
 

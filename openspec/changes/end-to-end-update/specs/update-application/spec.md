@@ -43,12 +43,36 @@ A routine unit with a target the applier can't change, such as a reference pinne
 
 ### Requirement: Let the agent apply breaking units
 
-A breaking unit SHALL be applied by a coding agent, in a single attempt. The agent SHALL get the unit, its targets and the scan's evidence for it. It SHALL NOT get upstream release notes, changelogs or PR text.
+A breaking unit SHALL be applied by a coding agent, in a single attempt per scanned commit and targets. The agent SHALL get the unit, its targets and the scan's evidence for it, with every string from upstream bounded in length. It SHALL NOT get upstream release notes, changelogs or PR text.
+
+A run SHALL give the agent at most a set number of breaking units that need a change, two unless the run says otherwise, in the selection's order. Every other breaking unit that needs a change SHALL be recorded as deferred to a later run, with the reason, and SHALL NOT be attempted.
+
+An attempt that fails, because the agent's run ends in an error, what it left is refused, or its change fails the check, SHALL be remembered on the unit's branch on the fork by a marker commit: an empty commit on the scanned commit, whose trailers record the base, the targets and the failed attempt in the system's own words, never the agent's. A later run that finds the marker, for the same scanned commit and targets, SHALL NOT give the unit to the agent again, and SHALL record it as already attempted, with the earlier outcome.
 
 #### Scenario: A lifecycle move
 
 - **WHEN** a lifecycle unit moves Go from 1.25 to 1.27
 - **THEN** the agent makes the change, builds and tests in its sandbox, and its result goes to the checks
+
+#### Scenario: More breaking units than the run gives the agent
+
+- **WHEN** a run that gives the agent at most two units finds three breaking units that need a change
+- **THEN** the first two go to the agent, and the third is recorded as deferred to a later run, with the reason
+
+#### Scenario: An attempt fails
+
+- **WHEN** the agent's change for a unit fails its check
+- **THEN** the change isn't delivered, an empty marker commit on the scanned commit is pushed to the unit's branch, and no PR is opened or updated for it
+
+#### Scenario: A later run finds the marker
+
+- **WHEN** a run finds the unit's branch ending in a marker for the scanned commit and the unit's targets
+- **THEN** the agent doesn't run, and the unit is recorded as already attempted, with the earlier outcome
+
+#### Scenario: Main moves after a failed attempt
+
+- **WHEN** a run finds a marker for an earlier scanned commit
+- **THEN** the change is made again from the newly scanned commit, and the agent gets a new attempt
 
 ### Requirement: Repair a failed unit once
 
@@ -68,10 +92,22 @@ When a unit's PR has failed CI checks and has had no repair yet, the next run SH
 
 The agent SHALL run in a sandbox that holds no credential for GitHub or the subject repository. Its network access SHALL be limited to the model's API and the package registries the build needs. It SHALL NOT push, open PRs or change anything outside its checkout.
 
+The agent MAY change a file under `.github/workflows/` only by replacing a target's version on that target's recorded declaration line: each changed line SHALL equal its base line with the old version text replaced by the new. Any other workflow change, an added or removed workflow included, SHALL refuse the unit, which is then not delivered.
+
 #### Scenario: The agent tries to push
 
 - **WHEN** the agent runs `git push` in its sandbox
 - **THEN** the push fails for lack of a credential and a route, and only the files in the checkout are kept
+
+#### Scenario: The agent raises a workflow's target on its line
+
+- **WHEN** a unit has a target declared in `.github/workflows/ci.yml`, such as `go-version: "1.25"`, and the agent changes only that line, to `go-version: "1.27"`
+- **THEN** the change is taken back and goes to the checks
+
+#### Scenario: The agent edits a workflow otherwise
+
+- **WHEN** the agent changes a workflow line that isn't a target's recorded line, changes a target's line beyond its version, or adds or removes a workflow
+- **THEN** the unit is refused, nothing of the change is delivered, and the report says a workflow changed beyond the targets' versions
 
 ### Requirement: Check every change deterministically
 
@@ -130,9 +166,9 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too. Until the path allowlist of issue #50 exists, a change whose branch carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
 
-#### Scenario: A repair edits a workflow
+#### Scenario: The agent raises a workflow's target
 
-- **WHEN** the agent's repair changes a file under `.github/workflows/`
+- **WHEN** an agent step changes a file under `.github/workflows/` only by replacing a target's version on its recorded line
 - **THEN** the change is marked "needs review"
 
 #### Scenario: A change edits a Dockerfile build step
