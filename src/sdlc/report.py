@@ -367,7 +367,14 @@ def _would_prepare(view: _View) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
-def _unit(view: _View, unit: dict[str, Any]) -> list[str]:
+def _released(target: dict[str, Any]) -> str:
+    """The day a target was released, which stays the same from scan to scan, unlike its age."""
+    return text(target["released_at"][:10]) if "released_at" in target else "unknown"
+
+
+def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
+    """A unit's section. Without `ages`, it gives release dates rather than the ages on the
+    scan's date, so it reads the same on every day (a PR body)."""
     reasons = ", ".join(unit["reasons"])
     lines = [
         f"### {text(unit['name'])}",
@@ -387,12 +394,22 @@ def _unit(view: _View, unit: dict[str, Any]) -> list[str]:
                 version(t["current"]),
                 t["update_type"],
                 text(t["version"]),
-                _age(t),
+                _age(t) if ages else _released(t),
             ]
         )
     lines += [
         "",
-        *table(["Dependency", "File", "Current", "Update", "Target", "Release age"], rows),
+        *table(
+            [
+                "Dependency",
+                "File",
+                "Current",
+                "Update",
+                "Target",
+                "Release age" if ages else "Released",
+            ],
+            rows,
+        ),
     ]
     evidence = unit["evidence"]
     lines += ["", "Evidence:", ""]

@@ -703,6 +703,18 @@ def test_a_body_under_the_limit_is_left_whole():
     assert deliver.cut("x" * 10 + "\n", limit=200) == "x" * 10 + "\n"
 
 
+def test_the_body_reads_the_same_on_every_scan_date():
+    bodies = []
+    for scanned_at, age in (("2026-12-04T09:00:00+00:00", 3), ("2026-12-05T09:00:00+00:00", 4)):
+        record, selected = scan_record()
+        record |= {"scanned_at": scanned_at, "selection": {"date": scanned_at[:10]}}
+        selected["targets"][0] |= {"released_at": "2026-12-01T08:00:00Z", "age_days": age}
+        bodies.append(deliver.body(prepared(), selected, record).encode())
+    assert bodies[0] == bodies[1]
+    assert b"| Released |" in bodies[0] and b"2026-12-01" in bodies[0]
+    assert b"days old" not in bodies[0] and b"Release age" not in bodies[0]
+
+
 def test_the_body_mentions_no_one_and_links_no_issue():
     record, selected = scan_record("(@octocat) x,@y a/b#1 GHSA-1")
     body = deliver.body(prepared(), selected, record)

@@ -313,7 +313,7 @@ def body(unit: dict[str, Any], selected: dict[str, Any], scan: dict[str, Any]) -
     """The PR's body, from the prepare record's unit and the scan record it came from: the
     unit's reason, evidence and targets, the steps that made the change, its check and the
     review mark. It holds nothing that changes from run to run for the same change, such as
-    CI or a time, so an unchanged change leaves its PR unchanged."""
+    CI, a time or a release's age, so an unchanged change leaves its PR unchanged."""
     lines = []
     if needs_review(unit):
         why = []
@@ -329,7 +329,7 @@ def body(unit: dict[str, Any], selected: dict[str, Any], scan: dict[str, Any]) -
         f"{report.text(subject['commit'])}. It stays a draft until a maintainer decides.",
         "",
     ]
-    lines += report._unit(report._View(scan), selected)
+    lines += report._unit(report._View(scan), selected, ages=False)
     agent = any(s["kind"] == "agent" for s in unit["steps"])
     lines += [
         "### Change",
