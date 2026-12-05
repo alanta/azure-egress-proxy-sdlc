@@ -378,6 +378,12 @@ class Sandbox:
             "--name",
             self.proxy_name,
             *labels,
+            # The proxy's log is read for its readiness and its refusals. Podman's default
+            # journald driver drops lines when journald rate-limits a busy run, so readiness
+            # was never seen and refusals could go missing; a file log keeps every line.
+            # Docker and podman both take `json-file`.
+            "--log-driver",
+            "json-file",
             "--network",
             self.egress,
             "--cap-drop",
