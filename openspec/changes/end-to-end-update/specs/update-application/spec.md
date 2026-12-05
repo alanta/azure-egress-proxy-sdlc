@@ -99,7 +99,7 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines. Until the path allowlist of issue #50 exists, a change whose branch carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
 
 #### Scenario: A repair edits a workflow
 
@@ -116,6 +116,11 @@ A change that touches a file that steers CI, deployment, the build or dependency
 - **WHEN** a routine unit changes only the recorded tag line of a Dockerfile
 - **THEN** the change isn't marked "needs review" for that file
 
+#### Scenario: The agent made part of the change
+
+- **WHEN** a unit's branch carries an agent step, applying or repairing, and every changed path is one the policy otherwise accepts
+- **THEN** the change is marked "needs review"
+
 #### Scenario: A target line changes more than its version
 
 - **WHEN** a change rewrites a target's declaration line beyond its version, such as adding a package index or a platform
@@ -123,7 +128,7 @@ A change that touches a file that steers CI, deployment, the build or dependency
 
 ### Requirement: Record who made each change
 
-The record SHALL state, for each change, whether a deterministic applier or the agent made it. For the agent, it SHALL state the model and the input it was given.
+The record SHALL state, for each change, whether a deterministic applier or the agent made it. For the agent, it SHALL state the model, pinned to Sonnet 5.5 (`claude-sonnet-5-5`), together with the Claude Code version, the image digest and the input it was given.
 
 #### Scenario: A repaired unit
 

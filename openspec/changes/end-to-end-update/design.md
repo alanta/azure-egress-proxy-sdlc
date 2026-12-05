@@ -54,12 +54,12 @@ The diff policy marks the change "needs review" when a changed path (both sides 
 - anything under `.github/` or `infra/`, or `CODEOWNERS` anywhere;
 - a file that steers resolution or the build: `nuget.config` (any case, any directory), `global.json`, `.gitmodules`, `.gitignore`, `.gitattributes`;
 - anything under `scripts/`;
-- a Dockerfile (`Dockerfile`, `Dockerfile.*`, `Dockerfile-*`, `*.Dockerfile`, `Containerfile`), `.dockerignore`, or an MSBuild input (`*.csproj`, `*.fsproj`, `*.vbproj`, `*.proj`, `*.props`, `*.targets`, `*.rsp`, `*.user`, `*.sln`, `*.slnx`), unless the only change is the unit's targets' versions replaced on their recorded declaration lines: each changed line must equal its base line with the old version text replaced by the new. So a routine tag or package update isn't marked, but an edited build step, a new restore source or an import is. The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
+- a Dockerfile (`Dockerfile`, `Dockerfile.*`, `Dockerfile-*`, `*.Dockerfile`, `Containerfile`), `.dockerignore`, or an MSBuild input (`*.csproj`, `*.fsproj`, `*.vbproj`, `*.proj`, `*.props`, `*.targets`, `*.rsp`, `*.user`, `*.sln`, `*.slnx`), unless the only change is the unit's targets' versions replaced on their recorded declaration lines: each changed line must equal its base line with the old version text replaced by the new. So a routine tag or package update isn't marked, but an edited build step, a new restore source or an import is. Until the path allowlist of [issue #50](https://github.com/alanta/azure-egress-proxy-sdlc/issues/50) exists, every unit whose branch carries an agent step (apply by the agent, or a repair) is also marked, whatever paths it changes. #50 will be built from what real runs show agent changes touch. The machine account isn't a collaborator on the subject, so it can't set labels there. The mark therefore goes into the PR title, as a `[needs review]` prefix, and into its body.
 
 ### 5. The agent is Claude Code headless, in a container behind an allowlisting proxy
 
 - **The image** is built from a Dockerfile in this repository, on pinned bases: Claude Code at a pinned version, plus the .NET SDK and Go toolchains the subject builds with.
-- **How it runs:** `claude -p` with a prompt from a template in this repository (`apply` or `repair`), `--output-format json`, and a pinned `--model`. The prompt contains:
+- **How it runs:** `claude -p` with a prompt from a template in this repository (`apply` or `repair`), `--output-format json`, and `--model claude-sonnet-5-5`: the model is pinned to Sonnet 5.5, like the Claude Code version and the image digest, and the record names it for each agent step. The prompt contains:
   - the unit, its targets and the scan's evidence;
   - for a repair, the current diff and the failed checks' output.
 - **Permissions:** `--dangerously-skip-permissions`, because the container, not Claude Code's permission prompts, is the boundary.
@@ -84,7 +84,7 @@ CI results are read with the scan's read-only token, through the check runs of t
 
 `prepare-record.v1.json` holds, for each selected unit:
 - its outcome and PR link;
-- each step taken (applier or agent, with the model and the hash of the prompt);
+- each step taken (applier or agent; for an agent step the model id, the Claude Code version, the image digest and the hash of the prompt);
 - the check result with the dependencies it compared;
 - the "needs review" mark;
 - the CI state.
