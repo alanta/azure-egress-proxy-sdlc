@@ -302,9 +302,16 @@ def apply_unit(
                 _reset(checkout)
                 detail = f"refused: what the agent left can't be read: {_os_error(error)}"
                 return Refused(_stopped(detail, first), step | seen)
+            except SubjectError as error:
+                _reset(checkout)
+                detail = sandbox.redact(
+                    f"git couldn't take back what the agent left: {error}", tokens
+                )
+                return Refused(_stopped(detail, first), step | seen)
             except _Refusal as refusal:
                 _reset(checkout)
-                return Refused(_stopped(f"refused: {refusal}", first), step | seen)
+                detail = sandbox.redact(f"refused: {refusal}", tokens)
+                return Refused(_stopped(detail, first), step | seen)
             except BaseException:
                 _reset(checkout)
                 raise
@@ -324,7 +331,7 @@ def apply_unit(
         )
     except BranchError as error:
         _reset(checkout)
-        return Refused(_stopped(str(error), first), step | seen)
+        return Refused(_stopped(sandbox.redact(str(error), tokens), first), step | seen)
     except BaseException:
         _reset(checkout)
         raise
