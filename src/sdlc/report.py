@@ -9,7 +9,8 @@ Most of the text in a record comes from elsewhere: package names and file paths 
 subject, alert details from Dependabot, reasons from tools and APIs. All of it is escaped, so it
 reads as plain text and can't add HTML or formatting to the report. A word GitHub would turn
 into a link by itself (a URL, `www.` or an e-mail address) goes in a code span, where nothing
-is linked.
+is linked. Every @ that could mention someone and every issue reference (`#1`, `owner/repo#1`,
+`GH-1`) gets a zero-width space, so the text mentions no one and links no issue or PR.
 """
 
 import re
@@ -49,10 +50,14 @@ LIFECYCLE_STATES = ("end_of_life", "nearing_end_of_life", "supported", "unknown"
 REACHABILITY = ("reachable", "unknown", "not_reachable")
 
 # Markdown and GitHub's extensions give these meaning in running text: emphasis, code, links,
-# tables, strikethrough and math; and an @ starting a word mentions someone. A backslash makes
-# each a plain character.
+# tables, strikethrough and math. A backslash makes each a plain character.
 _SPECIAL = re.compile(r"([\\`*_\[\]|~$])")
-_MENTION = re.compile(r"(?<!\S)@")
+# GitHub mentions a person or team at an @ that doesn't follow a letter, digit or underscore,
+# after punctuation too, and links an issue or PR at `#1`, `owner/repo#1` or `GH-1`, telling its
+# participants. A backslash stops neither; a zero-width space after the @, the # or the GH does,
+# as Renovate puts it. An @ inside a word, as in an image digest, is no mention and stays.
+_REFERENCE = re.compile(r"((?<![A-Za-z0-9_])@|#(?=\d)|\bGH(?=-\d))", re.IGNORECASE)
+NOT_A_REFERENCE = "&#8203;"
 # What GitHub links without any markup: a scheme's `://` or `mailto:`, `www.`, an address.
 _LINKABLE = re.compile(
     r"[a-z][a-z0-9+.-]*://|\b(?:mailto|xmpp):|\bwww\.|[\w.+-]@[\w-]+\.[\w-]", re.IGNORECASE
@@ -73,7 +78,7 @@ def _word(word: str) -> str:
         pad = " " if word[0] == "`" or word[-1] == "`" else ""
         return f"{fence}{pad}{word.replace('|', chr(92) + '|')}{pad}{fence}"
     word = word.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return _MENTION.sub(r"\\@", _SPECIAL.sub(r"\\\1", word))
+    return _REFERENCE.sub(rf"\1{NOT_A_REFERENCE}", _SPECIAL.sub(r"\\\1", word))
 
 
 def render(record: dict[str, Any]) -> str:
@@ -397,7 +402,8 @@ def _unit(view: _View, unit: dict[str, Any]) -> list[str]:
         if a.get("aliases"):
             extra.insert(0, "also " + ", ".join(text(x) for x in a["aliases"]))
         if a.get("dependabot_alerts"):
-            extra.append("Dependabot alerts " + ", ".join(f"#{n}" for n in a["dependabot_alerts"]))
+            # A bare number, like `Dependabot alert n` elsewhere: #n would link an issue or PR.
+            extra.append("Dependabot alerts " + ", ".join(str(n) for n in a["dependabot_alerts"]))
         lines.append(
             f"- Advisory {text(a['advisory'])} on {view.entry(a['dependency'])} "
             f"({view.where(a['dependency'])}): {fix}; " + "; ".join(extra)

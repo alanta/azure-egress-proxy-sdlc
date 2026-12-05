@@ -1,6 +1,7 @@
 """Delivery: the push to the fork, its guard, the credential helper, and the draft PR."""
 
 import json
+import re
 import subprocess
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
@@ -122,10 +123,14 @@ def test_the_token_is_in_no_argument_and_reaches_git_only_through_the_environmen
         assert all(TOKEN not in arg for arg in args)
     args, env = pushes[0]
     assert env[deliver.MACHINE_TOKEN_ENV] == TOKEN
-    assert args[args.index("credential.helper=") + 1 : args.index("credential.helper=") + 3] == [
+    at = args.index("credential.helper=")
+    assert args[at + 1 : at + 5] == [
         "-c",
-        f"credential.helper={deliver.CREDENTIAL_HELPER}",
+        "credential.https://github.com.helper=",
+        "-c",
+        f"credential.https://github.com.helper={deliver.CREDENTIAL_HELPER}",
     ]
+    assert "http.followRedirects=false" in args
     assert "$SDLC_MACHINE_TOKEN" in deliver.CREDENTIAL_HELPER
     assert all(TOKEN.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
 
@@ -137,7 +142,9 @@ def test_the_credential_helper_answers_with_the_token_from_the_environment(tmp_p
         "-c",
         "credential.helper=",
         "-c",
-        f"credential.helper={deliver.CREDENTIAL_HELPER}",
+        "credential.https://github.com.helper=",
+        "-c",
+        f"credential.https://github.com.helper={deliver.CREDENTIAL_HELPER}",
     ]
     filled = subprocess.run(
         [*args, "credential", "fill"],
@@ -162,7 +169,88 @@ def test_the_credential_helper_answers_with_the_token_from_the_environment(tmp_p
             check=True,
         )
         assert done.stdout == ""
+    # Any other host, such as one a redirect or a rewritten URL would lead to, gets nothing.
+    for elsewhere in ("protocol=https\nhost=example.com\n", "protocol=http\nhost=github.com\n"):
+        other = subprocess.run(
+            [*args, "credential", "fill"],
+            input=f"{elsewhere}path=x.git\n\n",
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert TOKEN not in other.stdout + other.stderr
     assert all(TOKEN.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+
+
+def test_the_push_ignores_the_checkouts_and_the_users_git_config(origin, monkeypatch, tmp_path):
+    # The checkout's git config could have been written by a tool run on it, and the user's
+    # may rewrite URLs: neither may send the push elsewhere or run anything.
+    repo, fork_path = origin
+    scanned = git(repo, "rev-parse", "HEAD")
+    elsewhere = tmp_path / "elsewhere.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(elsewhere))
+    ran = tmp_path / "ran"
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    for hook in ("pre-push", "reference-transaction", "post-checkout"):
+        (hooks / hook).write_text(f"#!/bin/sh\necho {hook} >> {ran}\n")
+        (hooks / hook).chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        f'[url "{elsewhere}"]\n\tinsteadOf = {fork_path}\n\tpushInsteadOf = {fork_path}\n'
+    )
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        head = built(path, scanned)
+        for key, value in (
+            (f"url.{elsewhere}.insteadOf", str(fork_path)),
+            (f"url.{elsewhere}.pushInsteadOf", str(fork_path)),
+            ("core.hooksPath", str(hooks)),
+            ("credential.helper", f"!echo leaked >> {ran}; true"),
+        ):
+            git(path, "config", key, value)
+        with monkeypatch.context() as patched:
+            patched.setenv("HOME", str(home))
+            patched.setenv("XDG_CONFIG_HOME", str(home))
+            deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+    assert on_fork(fork_path) == head
+    assert git(elsewhere, "for-each-ref") == ""
+    assert not ran.exists()
+
+
+def test_the_guard_checks_the_url_git_says_it_will_use(origin, monkeypatch):
+    repo, fork_path = origin
+    real = deliver._git
+    ran = []
+
+    def rewriting(*args, **kwargs):
+        ran.append(args)
+        if "--get-url" in args:
+            return "https://github.com/alanta/demo.git\n"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "_git", rewriting)
+    scanned = git(repo, "rev-parse", "HEAD")
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        head = built(path, scanned)
+        with pytest.raises(deliver.PushRefused, match="subject"):
+            deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+    assert not any("push" in args for args in ran)
+    assert on_fork(fork_path) is None
+
+
+def test_a_moved_branch_refuses_the_push_as_a_lease(origin):
+    repo, fork_path = origin
+    scanned = git(repo, "rev-parse", "HEAD")
+    fork = fork_of(fork_path)
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        first = built(path, scanned)
+        deliver.push(path, fork, "docker-minor-patch", first, None, TOKEN)
+        second = built(path, scanned, "3.14")
+        with pytest.raises(deliver.LeaseRefused):
+            deliver.push(path, fork, "docker-minor-patch", second, None, TOKEN)
 
 
 HEAD = "a" * 40
@@ -252,7 +340,7 @@ class FakeGitHub:
         }
         self.fail: dict[str, Response] = {}
 
-    def add(self, number, branch, owner=ACCOUNT, title="t", body="b", state="open"):
+    def add(self, number, branch, owner=ACCOUNT, title="t", body="b", state="open", base="main"):
         self.prs[number] = {
             "number": number,
             "title": title,
@@ -260,7 +348,7 @@ class FakeGitHub:
             "state": state,
             "draft": True,
             "head": {"ref": branch, "repo": {"owner": {"login": owner}}},
-            "base": {"repo": {"full_name": SUBJECT}},
+            "base": {"ref": base, "repo": {"full_name": SUBJECT}},
         }
 
     def __call__(self, method, url, token, payload=None):
@@ -280,6 +368,8 @@ class FakeGitHub:
                 for pr in self.prs.values()
                 if pr["state"] == query["state"][0]
                 and pr["head"]["ref"] == branch
+                # GitHub filters on the base too, but a test may leave it out.
+                and ("base" not in query or pr["base"]["ref"] == query["base"][0])
                 # GitHub filters on the head's owner too, but a test may add others.
                 and (owner == ACCOUNT or pr["head"]["repo"]["owner"]["login"] == owner)
             ]
@@ -287,7 +377,7 @@ class FakeGitHub:
         if method == "POST" and path == f"/repos/{SUBJECT}/pulls":
             number = max(self.prs, default=0) + 1
             owner, branch = payload["head"].split(":")
-            self.add(number, branch, owner, payload["title"], payload["body"])
+            self.add(number, branch, owner, payload["title"], payload["body"], base=payload["base"])
             self.prs[number]["draft"] = payload.get("draft") is True and self.draft
             return Response(201, {}, json.dumps(self.prs[number]).encode())
         if method == "PATCH" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
@@ -320,6 +410,8 @@ def test_verify_takes_the_forks_default_branch():
         ({"parent": None}, "isn't a fork of alanta/demo"),
         ({"owner": {"login": "someone"}}, "isn't owned by alanta-factory"),
         ({"default_branch": ""}, "has no default branch"),
+        ({"full_name": f"{ACCOUNT}/renamed"}, "is another repository"),
+        ({"full_name": None}, "is another repository"),
     ],
 )
 def test_verify_refuses_what_isnt_the_accounts_fork_of_the_subject(change, why):
@@ -394,6 +486,19 @@ def test_someone_elses_pr_from_a_branch_of_the_same_name_isnt_the_units():
     github.add(2, "sdlc/docker-minor-patch", owner="someone")
     pr, action = ensure(github)
     assert action == "opened" and pr["number"] == 3
+    assert github.prs[2]["title"] == "t"
+
+
+def test_a_pr_into_another_base_branch_isnt_the_units():
+    github = FakeGitHub()
+    github.add(2, "sdlc/docker-minor-patch", base="release")
+    github.prs[2]["base"]["ref"] = "release"
+    # Even if GitHub's answer held it, it isn't taken for the unit's PR.
+    pr = github.prs[2]
+    assert not deliver._from(pr, verified(github), "sdlc/docker-minor-patch", "main")
+    assert deliver._from(pr, verified(github), "sdlc/docker-minor-patch", "release")
+    found, action = ensure(github)
+    assert action == "opened" and found["number"] == 3
     assert github.prs[2]["title"] == "t"
 
 
@@ -596,3 +701,10 @@ def test_a_body_over_githubs_limit_is_cut_at_a_line_with_a_note():
 def test_a_body_under_the_limit_is_left_whole():
     assert deliver.cut("a\nb\n") == "a\nb\n"
     assert deliver.cut("x" * 10 + "\n", limit=200) == "x" * 10 + "\n"
+
+
+def test_the_body_mentions_no_one_and_links_no_issue():
+    record, selected = scan_record("(@octocat) x,@y a/b#1 GHSA-1")
+    body = deliver.body(prepared(), selected, record)
+    assert "@&#8203;octocat" in body and "@&#8203;y" in body and "a/b#&#8203;1" in body
+    assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)

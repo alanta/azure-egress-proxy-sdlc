@@ -24,6 +24,7 @@ from typing import Any
 
 from sdlc.coverage import tracked_files
 from sdlc.native import go_require_line, line_naming
+from sdlc.subject import child_env
 
 VERSION = "2.7.1"
 IMAGE = (
@@ -108,7 +109,7 @@ def run(checkout: Path, files: list[str]) -> dict[str, Any]:
         for file in files:
             command += ["--lockfile", f"/src/{file}"]
         result = subprocess.run(  # noqa: S603 - fixed command; values are data
-            command, capture_output=True, text=True, check=False
+            command, env=child_env(), capture_output=True, text=True, check=False
         )
     if result.returncode not in SCANNED:
         output = (result.stderr.strip() or result.stdout.strip())[-1500:]

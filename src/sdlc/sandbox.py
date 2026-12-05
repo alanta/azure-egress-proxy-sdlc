@@ -51,7 +51,7 @@ from pathlib import Path
 from types import TracebackType
 
 from sdlc.native import CONTAINER_TMP, container_runtime
-from sdlc.subject import SubjectError, _git
+from sdlc.subject import SubjectError, _git, child_env
 
 # The versions the build directories pin; tests check that they agree.
 CLAUDE_CODE_VERSION = "2.1.336"
@@ -78,11 +78,6 @@ PROXY_VARIABLES = (
 )
 NO_PROXY = "localhost,127.0.0.1,::1"
 
-# Variables of our own environment that the runtime's process doesn't get either, though it
-# passes nothing on unasked: credentials, and settings that would steer Claude Code.
-WITHHELD = re.compile(
-    r"^(ANTHROPIC_|CLAUDE|GITHUB_|GH_|SDLC_.*TOKEN)|TOKEN|SECRET|PASSWORD|API_KEY", re.IGNORECASE
-)
 READY = "Accepting connections"
 # tinyproxy's own log lines of a refusal: the target refused by the allowlist, or the port of
 # a CONNECT refused by `ConnectPort`. Anchored to the line's level and time, so a request
@@ -252,7 +247,7 @@ def ensure_image(runtime: str, name: str) -> Image:
 def runtime_env(environ: dict[str, str], token: str) -> dict[str, str]:
     """The environment of the runtime's own process: ours without credentials, plus the token
     under the one name the container is given."""
-    env = {key: value for key, value in environ.items() if not WITHHELD.search(key)}
+    env = child_env(environ)
     env[TOKEN_ENV] = token
     return env
 
@@ -512,7 +507,12 @@ def _call(
     """Run the container runtime; with `check`, a failure is a SandboxError."""
     try:
         result = subprocess.run(  # noqa: S603 - the configured container runtime
-            [runtime, *args], capture_output=True, encoding="utf-8", errors="replace", check=False
+            [runtime, *args],
+            env=child_env(),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
         )
     except OSError as error:
         raise SandboxError(f"the container runtime couldn't start: {error}") from error

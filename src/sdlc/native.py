@@ -14,6 +14,8 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from sdlc.subject import child_env
+
 DOTNET_IMAGE = (
     "mcr.microsoft.com/dotnet/sdk:10.0"
     "@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d"
@@ -55,7 +57,7 @@ def container_runtime() -> tuple[str, bool]:
     """The configured container runtime, and whether it is podman, also behind a docker shim."""
     runtime = os.environ.get("SDLC_CONTAINER_RUNTIME", "docker")
     version = subprocess.run(  # noqa: S603 - the configured container runtime
-        [runtime, "--version"], capture_output=True, text=True, check=False
+        [runtime, "--version"], env=child_env(), capture_output=True, text=True, check=False
     ).stdout
     return runtime, "podman" in version.lower()
 
@@ -68,7 +70,10 @@ def container(
     *command: str,
     read_only: bool = False,
 ) -> str:
-    """Run a command in the image on the checkout and return its output; NativeError if it fails."""
+    """Run a command in the image on the checkout and return its output; NativeError if it fails.
+
+    The checkout's `.git` is mounted read-only even when the rest is writable: no tool needs to
+    write it, and git config or hooks written there would run on the host."""
     runtime, podman = container_runtime()
     # Files the tool writes (obj/, caches) must stay owned by us, so the throwaway
     # checkout can be deleted afterwards.
@@ -80,9 +85,12 @@ def container(
     for key, value in env.items():
         args += ["--env", f"{key}={value}"]
     mount = f"{checkout}:/src:ro,Z" if read_only else f"{checkout}:/src:Z"
-    args += ["--volume", mount, "--workdir", workdir, image, *command]
+    args += ["--volume", mount]
+    if not read_only and (checkout / ".git").exists():
+        args += ["--volume", f"{checkout / '.git'}:/src/.git:ro,Z"]
+    args += ["--workdir", workdir, image, *command]
     result = subprocess.run(  # noqa: S603 - fixed command; values are data
-        args, capture_output=True, text=True, check=False
+        args, env=child_env(), capture_output=True, text=True, check=False
     )
     if result.returncode != 0:
         raise NativeError(failure(result.returncode, result.stderr, result.stdout))

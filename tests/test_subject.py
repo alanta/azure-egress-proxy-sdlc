@@ -80,3 +80,58 @@ def test_checkout_leaves_the_origin_untouched(origin):
         pass
     assert git(repo, "rev-parse", "HEAD") == second
     assert git(repo, "status", "--porcelain") == status_before
+
+
+# The tokens a prepare run holds, as its environment has them.
+SECRETS = {
+    "SDLC_GITHUB_TOKEN": "github_pat_read-token-for-tests",
+    "SDLC_MACHINE_TOKEN": "ghp_machine-token-for-tests",
+    "SDLC_CLAUDE_TOKEN": "sk-ant-oat01-claude-token-for-tests",
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-oauth-token-for-tests",
+}
+
+
+def test_children_get_no_token_from_our_environment(monkeypatch):
+    from sdlc.subject import child_env, git_env
+
+    for name, value in SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("SDLC_CONTAINER_RUNTIME", "podman")
+    for env in (child_env(), git_env()):
+        assert not set(env) & set(SECRETS)
+        assert not set(env.values()) & set(SECRETS.values())
+        assert env["SDLC_CONTAINER_RUNTIME"] == "podman"
+    # Only a credential given deliberately, as to the one push, is there.
+    given = SECRETS["SDLC_MACHINE_TOKEN"]
+    assert git_env(SDLC_MACHINE_TOKEN=given)["SDLC_MACHINE_TOKEN"] == given
+
+
+def test_container_runs_get_no_token_and_no_writable_git(monkeypatch, tmp_path):
+    from sdlc import coverage, native, osv, renovate, sandbox
+
+    for name, value in SECRETS.items():
+        monkeypatch.setenv(name, value)
+    (tmp_path / ".git").mkdir()
+    seen = []
+
+    def fake(args, **kwargs):
+        seen.append((list(args), kwargs.get("env")))
+        out = "podman version 5" if kwargs.get("text") or kwargs.get("encoding") else b""
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr=out[:0])
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    native.container("image", "/src", tmp_path, {"A": "1"}, "true")
+    with pytest.raises(osv.OsvError):
+        osv.run(tmp_path, ["go.sum"])
+    renovate.validate("{}")
+    coverage.tracked_files(tmp_path)
+    sandbox._call("podman", "ps", check=False)
+    assert len(seen) >= 6
+    for args, env in seen:
+        # Without an env of its own, a child would inherit every token.
+        assert env is not None, args
+        assert not set(env) & set(SECRETS), args
+        assert not set(env.values()) & set(SECRETS.values()), args
+    [run] = [args for args, _ in seen if "image" in args]
+    mounts = [run[i + 1] for i, arg in enumerate(run) if arg == "--volume"]
+    assert mounts == [f"{tmp_path}:/src:Z", f"{tmp_path / '.git'}:/src/.git:ro,Z"]

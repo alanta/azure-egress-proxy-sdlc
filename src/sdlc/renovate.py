@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc.native import go_require_line
-from sdlc.subject import git_env
+from sdlc.subject import SAFE, child_env, git_env
 
 VERSION = "44.264.1"
 IMAGE = (
@@ -129,7 +129,7 @@ def run(
             "--workdir",
             "/usr/src/app",
         ]
-        env = dict(os.environ)
+        env = child_env()
         if token:
             # Passed by name, so the value never appears on a command line.
             env["GITHUB_COM_TOKEN"] = token
@@ -216,6 +216,7 @@ def validate(policy: str) -> list[str]:
                 "--no-global",
                 "/policy/renovate.json5",
             ],
+            env=child_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -250,7 +251,7 @@ def validator_problems(log: str) -> list[str]:
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(  # noqa: S603 - fixed git command
-        ["git", *args],  # noqa: S607 - git from PATH
+        ["git", *SAFE, *args],  # noqa: S607 - git from PATH
         cwd=cwd,
         env=git_env(),
         check=True,

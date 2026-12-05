@@ -33,12 +33,31 @@ def github_url(repository: str) -> str:
     return f"https://github.com/{repository}.git"
 
 
+# Variables of our environment that no child process gets: credentials (the tokens of the scan,
+# the machine account and Claude among them), and settings that would steer Claude Code. A
+# child that needs a credential is given it by name, deliberately.
+WITHHELD = re.compile(
+    r"^(ANTHROPIC_|CLAUDE|GITHUB_|GH_|SDLC_.*TOKEN)|TOKEN|SECRET|PASSWORD|API_KEY", re.IGNORECASE
+)
+
+# Options every git command runs with: git config in a repository the host didn't write, such
+# as a checkout a container could reach, may name an fsmonitor or hooks, which git would run.
+SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+
+
+def child_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment of a child process: ours, or `environ`, without any credential."""
+    environ = dict(os.environ) if environ is None else environ
+    return {k: v for k, v in environ.items() if not WITHHELD.search(k)}
+
+
 def git_env(**deliberate: str) -> dict[str, str]:
-    """The environment git runs in: the caller's, without any GIT_ variable it set, such as
-    GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_* or an author's name or date, and without the
-    user's or the system's configuration. Only the GIT_ variables given here are set."""
+    """The environment git runs in: the caller's without credentials and without any GIT_
+    variable it set, such as GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_* or an author's name or
+    date, and without the user's or the system's configuration. Only the variables given
+    here are added, such as the one credential a push needs."""
     return {
-        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        **{k: v for k, v in child_env().items() if not k.startswith("GIT_")},
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
@@ -48,7 +67,7 @@ def git_env(**deliberate: str) -> dict[str, str]:
 
 def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     result = subprocess.run(  # noqa: S603 - fixed git command, arguments are data
-        ["git", *args],  # noqa: S607 - git from PATH, like any developer tool
+        ["git", *SAFE, *args],  # noqa: S607 - git from PATH, like any developer tool
         cwd=cwd,
         env=git_env(**(env or {})),
         capture_output=True,

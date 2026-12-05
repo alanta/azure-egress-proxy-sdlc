@@ -417,3 +417,27 @@ def test_git_ignores_the_callers_git_environment(origin, monkeypatch, tmp_path):
         commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
         monkeypatch.delenv("GIT_DIR")
         assert git(path, "log", "-1", "--format=%an") == IDENTITY[0]
+
+
+def test_git_runs_no_fsmonitor_or_hook_the_checkouts_config_names(origin, tmp_path):
+    # A tool run on the checkout could write its git config; the host's git must not run
+    # what that config names, for any command a branch is built with.
+    scanned = head(origin)
+    ran = tmp_path / "ran"
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    script = f'#!/bin/sh\necho "$0" >> {ran}\n'
+    for hook in ("pre-commit", "post-commit", "post-checkout", "post-index-change"):
+        (hooks / hook).write_text(script)
+        (hooks / hook).chmod(0o755)
+    monitor = tmp_path / "fsmonitor"
+    monitor.write_text(script)
+    monitor.chmod(0o755)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        git(path, "config", "core.hooksPath", str(hooks))
+        git(path, "config", "core.fsmonitor", str(monitor))
+        start(path, "batch-go", scanned)
+        (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        read(path, str(origin), "batch-go")
+    assert not ran.exists()

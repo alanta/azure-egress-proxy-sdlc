@@ -2,9 +2,10 @@
 its draft PR on the subject (design decision 6).
 
 Only the machine account's token is used, and only at run time. Git gets it from a credential
-helper given with `-c`, which reads it from the environment of the one git process that pushes,
-so it is never in an argument, a file, a remote URL, git's configuration on disk or a log. Any
-error has the token's value taken out before it is recorded.
+helper given with `-c` for github.com only, which reads it from the environment of the one git
+process that pushes, so it is never in an argument, a file, a remote URL, git's configuration on
+disk or a log. No other process gets it, or any other token (`subject.child_env`). Any error has
+the token's value taken out before it is recorded.
 
 What may be pushed is checked in code before git runs (`guard`): one commit, to
 `refs/heads/sdlc/<unit>` of the machine account's own fork of the subject, at the fork's URL;
@@ -22,6 +23,7 @@ GitHub's size limit.
 import http.client
 import json
 import re
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,13 +47,17 @@ CUT_NOTE = (
 )
 TIMEOUT = 30
 
-# The one credential helper git may use, given with `-c` after an empty value that drops any
-# other. Git runs it with a shell and appends the action, so it only answers `get`. It names the
-# variable, never its value.
+# The one credential helper git may use, given with `-c` for github.com only, after empty values
+# that drop any other. Git runs it with a shell and appends the action, so it only answers
+# `get`. It names the variable, never its value.
 CREDENTIAL_HELPER = (
     f'!f() {{ test "$1" = get || return 0; echo username=x-access-token; '
     f'echo "password=${MACHINE_TOKEN_ENV}"; }}; f'
 )
+# The only host the credential helper answers for.
+GITHUB = "https://github.com"
+# How git says a push was refused by its lease, or because the branch moved.
+_STALE = re.compile(r"\(stale info\)|\[rejected\]|\(fetch first\)|\(non-fast-forward\)")
 _REFSPEC = re.compile(r"^([0-9a-f]{40}):refs/heads/(sdlc/[^\s:]+)$")
 
 Send = Callable[[str, str, str, dict[str, Any] | None], Response]
@@ -67,6 +73,10 @@ class DeliveryError(Exception):
 
 class PushRefused(DeliveryError):
     """A push that isn't one of the system's own was refused before git ran."""
+
+
+class LeaseRefused(DeliveryError):
+    """The fork's branch moved since this run read it, so the push was refused."""
 
 
 @dataclass(frozen=True)
@@ -176,10 +186,14 @@ def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     if not isinstance(answer, dict):
         raise DeliveryError(f"GitHub's answer for {fork.repository} isn't an object.")
     owner = (answer.get("owner") or {}).get("login")
+    name = answer.get("full_name")
     parent = (answer.get("parent") or {}).get("full_name")
     default = answer.get("default_branch")
     if not (isinstance(owner, str) and owner.casefold() == fork.account.casefold()):
         raise DeliveryError(f"{fork.repository} isn't owned by {fork.account}.")
+    # GitHub answers for a renamed repository under its new name.
+    if not (isinstance(name, str) and name.casefold() == fork.repository.casefold()):
+        raise DeliveryError(f"GitHub's answer for {fork.repository} is another repository.")
     if answer.get("fork") is not True or not (
         isinstance(parent, str) and parent.casefold() == fork.subject.casefold()
     ):
@@ -222,31 +236,64 @@ def push(
     checkout: Path, fork: Fork, unit_name: str, head: str, expected: str | None, token: str
 ) -> None:
     """Push `head` to sdlc/<unit> on the fork, replacing only `expected`, the fork's head as
-    this run read it (None: the fork must not have the branch). Raises DeliveryError."""
+    this run read it (None: the fork must not have the branch). Raises DeliveryError, and
+    LeaseRefused when the fork's branch isn't at `expected` any more.
+
+    The push doesn't run in the checkout, whose git config a tool run on it could have
+    written. It runs in a bare repository made for it, with only the commit fetched into it,
+    no configuration but its own, and the credential helper scoped to github.com. The guard
+    then checks the URL git itself says it will use."""
     ref = f"refs/heads/{branch_name(unit_name)}"
     refspec = f"{head}:{ref}"
     guard(fork, fork.url, refspec, expected)
-    try:
-        _git(
-            "-c",
-            "credential.helper=",
-            "-c",
-            f"credential.helper={CREDENTIAL_HELPER}",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "push.gpgSign=false",
-            "push",
-            "--quiet",
-            "--no-verify",
-            f"--force-with-lease={ref}:{expected or ''}",
-            fork.url,
-            refspec,
-            cwd=checkout,
-            env={MACHINE_TOKEN_ENV: token},
-        )
-    except SubjectError as error:
-        raise DeliveryError(redact(str(error), token)) from error
+    with tempfile.TemporaryDirectory(prefix="sdlc-push-") as tmp:
+        bare = Path(tmp) / "push.git"
+        try:
+            _git("init", "--quiet", "--bare", str(bare))
+            # A local path, not a URL: there is no config here that could rewrite it.
+            _git(
+                "-c",
+                "protocol.file.allow=always",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                str(checkout.resolve() / ".git"),
+                f"{head}:refs/sdlc/push",
+                cwd=bare,
+            )
+            if _git("rev-parse", "refs/sdlc/push^{commit}", cwd=bare).strip() != head:
+                raise DeliveryError(f"the commit fetched to push isn't {head}")
+            used = _git("ls-remote", "--get-url", fork.url, cwd=bare).strip()
+        except SubjectError as error:
+            raise DeliveryError(redact(f"the push couldn't be prepared: {error}", token)) from error
+        guard(fork, used, refspec, expected)
+        try:
+            _git(
+                "-c",
+                "credential.helper=",
+                "-c",
+                f"credential.{GITHUB}.helper=",
+                "-c",
+                f"credential.{GITHUB}.helper={CREDENTIAL_HELPER}",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "push.gpgSign=false",
+                "push",
+                "--quiet",
+                "--no-verify",
+                f"--force-with-lease={ref}:{expected or ''}",
+                used,
+                refspec,
+                cwd=bare,
+                env={MACHINE_TOKEN_ENV: token},
+            )
+        except SubjectError as error:
+            message = redact(str(error), token)
+            if _STALE.search(message):
+                raise LeaseRefused(message) from error
+            raise DeliveryError(message) from error
 
 
 def needs_review(unit: dict[str, Any]) -> bool:
@@ -332,11 +379,11 @@ def ensure_pr(
     Raises DeliveryError, with the PR when there is one."""
     branch = branch_name(unit_name)
     head = f"{fork.account}:{branch}"
-    query = urllib.parse.urlencode({"head": head, "state": "open", "per_page": 100})
+    query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
     found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
     if not isinstance(found, list):
         raise DeliveryError(f"GitHub's answer for the PRs from {head} isn't a list.")
-    ours = [pr for pr in found if _from(pr, fork, branch)]
+    ours = [pr for pr in found if _from(pr, fork, branch, base)]
     if len(ours) > 1:
         numbers = ", ".join(f"#{_number(pr)}" for pr in ours)
         raise DeliveryError(f"{fork.subject} has more than one open PR from {head}: {numbers}.")
@@ -361,8 +408,8 @@ def ensure_pr(
     return link, "opened"
 
 
-def _from(pr: Any, fork: Fork, branch: str) -> bool:
-    """Whether an answer's PR is from the fork's branch into the subject."""
+def _from(pr: Any, fork: Fork, branch: str, base_branch: str) -> bool:
+    """Whether an answer's PR is from the fork's branch into the subject's base branch."""
     if not isinstance(pr, dict):
         return False
     head, base = pr.get("head") or {}, pr.get("base") or {}
@@ -370,6 +417,7 @@ def _from(pr: Any, fork: Fork, branch: str) -> bool:
     into = (base.get("repo") or {}).get("full_name")
     return (
         head.get("ref") == branch
+        and base.get("ref") == base_branch
         and isinstance(owner, str)
         and owner.casefold() == fork.account.casefold()
         and isinstance(into, str)
