@@ -46,6 +46,11 @@ A PR SHALL be closed when its unit is no longer selected, with a comment giving 
 - **WHEN** a run outside the batch window finds an open batch PR
 - **THEN** the PR is left as it is
 
+#### Scenario: The scan can't tell whether the unit is gone
+
+- **WHEN** a unit isn't selected, but the open PRs couldn't all be listed, or the scan couldn't evaluate the unit's reason or look up one of its dependencies
+- **THEN** its PR is left open, and the record says why
+
 ### Requirement: Read CI results back
 
 Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.

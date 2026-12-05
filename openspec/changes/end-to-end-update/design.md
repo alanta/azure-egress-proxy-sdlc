@@ -28,7 +28,7 @@ The guiding rule is the planning principle in AGENTS.md: every part is the simpl
 
 ### 2. A unit's change is identified by its base commit and targets
 
-Each unit's branch is `sdlc/<unit name>`. A trailer in the branch's last commit records the scanned commit it was built on, the targets, and whether a repair has been made (`Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Repair`). On each run:
+Each unit's branch is `sdlc/<unit name>`. A trailer in the branch's last commit records the scanned commit it was built on, the targets, the unit's reasons, and whether a repair has been made (`Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Reasons`, `Sdlc-Repair`). The reasons are how a later run knows a PR is a batch unit's once its unit is no longer selected. On each run:
 - **Same base and targets:** the branch on the fork is checked again as it is. If it passes, it isn't rebuilt: the run only reads CI, and repairs once if CI failed and no repair has been made yet. If the check finds something definitely wrong and the branch carries no repair, the change is rebuilt. If the check can't tell, or the branch carries a repair, the branch and its PR are left as they are; the unit is recorded as check failed with the reason, and its PR's CI isn't read.
 - **Anything else:** the change is rebuilt from the new scanned commit, and the repair count starts again.
 
@@ -84,7 +84,9 @@ The branch is pushed to the machine account's fork over HTTPS, and the token is 
 The PRs are opened, updated and closed through the REST API with the same token:
 - a PR is found by its head, `<machine account>:sdlc/<unit name>`;
 - its body is rendered from the prepare record and the scan's selection, with nothing that changes between runs, so an unchanged unit leaves its PR as it is;
-- closing it adds a comment with the reason.
+- a PR whose unit the scan didn't select is closed, with a comment giving the reason derived from the scan, such as the dependency being at the target on `main`. Only open PRs from `<machine account>:sdlc/*` into the base branch are considered, and GitHub must confirm that the machine account opened the PR, still open at the head the run read, before it is commented on or closed. The fork's branch stays.
+- unknown is never gone: nothing is closed when the open PRs can't all be listed. A PR stays open, with the reason in the record, when its branch doesn't say what its unit was, or the scan couldn't evaluate one of the unit's reasons, looked up one of its dependencies without success, or couldn't parse a file while a dependency is missing.
+- outside the batch window no batch unit is selected, so a PR whose branch records the batch reason is left as it is. Inside the window, a batch PR whose unit is gone is closed like any other.
 
 CI results are read with the scan's read-only token, through the check runs of the PR's head commit. Both tokens come from the keyring, like the scan's token today.
 
