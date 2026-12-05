@@ -2,7 +2,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,9 @@ from sdlc.sandbox import (
     SandboxError,
     build_dir,
     build_hash,
+    redact,
+    refused_hosts,
+    regular_files,
     run_args,
     runtime_env,
     workspace,
@@ -99,13 +105,15 @@ def test_the_container_is_locked_down(podman):
 def test_podman_passes_nothing_of_the_host_on():
     argv = args(podman=True)
     assert {"--userns=keep-id", "--env-host=false", "--http-proxy=false"} <= set(argv)
-    assert "--userns=keep-id" not in args(podman=False)
+    assert "--no-hosts" in argv
+    # Docker has neither option; its /etc/hosts names no host address unless asked to.
+    assert not {"--userns=keep-id", "--no-hosts"} & set(args(podman=False))
 
 
 def test_the_proxy_is_set_for_every_tool():
     env = dict(e.split("=", 1) for e in options(args(), "--env") if "=" in e)
-    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
-        assert env[name] == "http://10.0.0.2:8888"
+    for scheme in ("HTTPS", "HTTP", "ALL", "FTP"):
+        assert env[f"{scheme}_PROXY"] == env[f"{scheme.lower()}_proxy"] == "http://10.0.0.2:8888"
     assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,::1"
 
 
@@ -136,13 +144,13 @@ def test_the_runtime_gets_no_credential_but_the_token():
     }
 
 
-def started(monkeypatch, calls):
+def started(monkeypatch, calls, stdout="out", stderr=""):
     """A Sandbox that believes it is started, with subprocess.run recorded."""
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
 
     def fake_run(argv, **kwargs):
         calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, "out", "")
+        return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
     box = Sandbox()
@@ -190,7 +198,7 @@ def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
     with pytest.raises(SandboxError, match="ran out of time"):
         box.run(tmp_path, ["sleep", "60"], token=TOKEN, timeout=5)
     name = calls[0][calls[0].index("--name") + 1]
-    assert calls[1] == ["rm", "--force", name]
+    assert calls[1] == ["rm", "--force", "--volumes", name]
     # Leaving the sandbox tries again, in case the container outlived the first removal.
     assert ("container", name) in box._created
 
@@ -210,10 +218,115 @@ def test_a_failed_start_takes_down_what_it_started(monkeypatch):
     with pytest.raises(SandboxError, match="refused"), box:
         pass
     assert calls[-3:] == [
-        ["rm", "--force", box.proxy_name],
+        ["rm", "--force", "--volumes", box.proxy_name],
         ["network", "rm", box.egress],
         ["network", "rm", box.internal],
     ]
+
+
+# What the agent controls: its output, the proxy's log and the workspace
+
+
+def test_redact_replaces_every_value():
+    text = f"a {TOKEN} b {TOKEN}x {TOKEN[:10]}"
+    assert redact(text, {TOKEN, "", TOKEN[:10]}) == "a [redacted] b [redacted]x [redacted]"
+    assert redact("nothing", set()) == "nothing"
+
+
+def refusal(target):
+    return f'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "{target}"\n'
+
+
+def test_refused_reports_host_names_only():
+    hostname_token = "sk-ant-oat01-abc"  # noqa: S105 - a stand-in that is a valid host name
+    log = "".join(
+        refusal(target)
+        for target in (
+            "example.com:443",
+            f"{TOKEN}_x:443",  # not a host name
+            f"{hostname_token}:443",
+            f"x.{hostname_token}.evil.test:443",
+            "http://api.nuget.org/v3/index.json?key=secret",
+            "http://example.com:8080/",
+            "http://user:pass@example.com/",
+            "example.com:443",
+            "bad host:443",
+            "example.com:99999",
+            "-leading.example:443",
+            "a" * 300 + ":443",
+            "",
+        )
+    )
+    assert refused_hosts(log, {TOKEN, hostname_token}) == [
+        "example.com:443",
+        "[redacted]:443",
+        "x.[redacted].evil.test:443",
+        "api.nuget.org:80",
+        "example.com:8080",
+    ]
+
+
+def test_a_run_redacts_the_token_in_its_output(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls, stdout=f"key={TOKEN}\n", stderr=f"{TOKEN} again")
+    result = box.run(tmp_path, ["env"], token=TOKEN)
+    assert result == Result(0, "key=[redacted]\n", "[redacted] again")
+
+
+def test_the_proxy_log_and_refusals_are_redacted(monkeypatch, tmp_path):
+    hostname_token = "sk-ant-oat01-abc"  # noqa: S105 - a stand-in that is a valid host name
+    calls = []
+    box = started(monkeypatch, calls, stdout=refusal(f"{hostname_token}:443"))
+    box.run(tmp_path, ["true"], token=f" {hostname_token}\n")
+    assert hostname_token not in box.proxy_log()
+    assert box.refused() == ["[redacted]:443"]
+
+
+def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", f"Error: {TOKEN}"),
+    )
+    box = Sandbox()
+    box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
+    box.proxy_url = "http://10.0.0.2:8888"
+    with pytest.raises(SandboxError) as raised:
+        box.run(tmp_path, ["true"], token=TOKEN)
+    assert TOKEN not in str(raised.value)
+    assert "[redacted]" in str(raised.value)
+
+
+def test_only_regular_files_outside_git_go_back(tmp_path):
+    (tmp_path / "src" / "deep").mkdir(parents=True)
+    (tmp_path / "src" / "a.go").write_text("a")
+    (tmp_path / "src" / "deep" / "b.cs").write_text("b")
+    (tmp_path / ".gitignore").write_text("bin/")
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / ".git" / "config").write_text("[core]\n\tfsmonitor = touch /tmp/pwned\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".git").write_text("gitdir: ../.git/modules/sub")
+    (tmp_path / "sub" / ".GIT").mkdir()
+    (tmp_path / "sub" / ".GIT" / "config").write_text("x")
+    (tmp_path / "link").symlink_to("/etc/passwd")
+    (tmp_path / "dirlink").symlink_to(tmp_path / ".git")
+    os.mkfifo(tmp_path / "src" / "fifo")
+    allowed, rejected = regular_files(tmp_path)
+    assert allowed == [Path(".gitignore"), Path("src/a.go"), Path("src/deep/b.cs")]
+    assert rejected == [Path("dirlink"), Path("link"), Path("src/fifo")]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+def test_an_unreadable_directory_is_an_error_not_a_gap(tmp_path):
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "closed" / "file").write_text("x")
+    (tmp_path / "closed").chmod(0)
+    try:
+        with pytest.raises(SandboxError, match="can't read the workspace"):
+            regular_files(tmp_path)
+    finally:
+        (tmp_path / "closed").chmod(stat.S_IRWXU)
 
 
 # The workspace
@@ -310,11 +423,11 @@ def box():
 
 @pytest.fixture
 def run(box, repository):
-    def in_sandbox(script: str, timeout: float = 600) -> Result:
+    def in_sandbox(script: str, timeout: float = 600, interpreter: str = "sh") -> Result:
         with workspace(repository) as path:
             return box.run(
                 path,
-                ["sh", "-c", script],
+                [interpreter, "-c", script],
                 token=os.environ["SDLC_CLAUDE_TOKEN"],
                 timeout=timeout,
             )
@@ -357,6 +470,69 @@ def test_nothing_else_is_reachable(box, run):
     assert set(codes) == {"proxied", "direct", "address", "plain", "dns"}
     assert all(code != "0" for code in codes.values()), codes
     assert "example.com:443" in box.refused()
+
+
+@live
+def test_the_token_is_redacted_in_output_and_refusals(box, run):
+    # A CONNECT to the token's value as a host, as an agent could send to log it.
+    result = run(
+        'p="${HTTPS_PROXY#http://}"; exec 3<>"/dev/tcp/${p%:*}/${p##*:}"; '
+        "printf 'CONNECT %s:443 HTTP/1.1\\r\\n\\r\\n' \"$CLAUDE_CODE_OAUTH_TOKEN\" >&3; "
+        "timeout 5 cat <&3 >/dev/null; "
+        'echo "$CLAUDE_CODE_OAUTH_TOKEN"; echo "$CLAUDE_CODE_OAUTH_TOKEN" >&2',
+        interpreter="bash",
+    )
+    token = os.environ["SDLC_CLAUDE_TOKEN"].strip()
+    assert result.stdout == result.stderr == "[redacted]\n"
+    assert token not in box.proxy_log()
+    assert not [t for t in box.refused() if token in t]
+
+
+@live
+def test_a_run_out_of_time_leaves_no_volume(box, repository):
+    # The home volume is anonymous: found through the labelled container while it runs.
+    name = f"sdlc-agent-{box._suffix}-{box._runs + 1}"
+    volumes = []
+
+    def find_volume():
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and not volumes:
+            listed = subprocess.run(
+                [box.runtime, "ps", "--filter", f"label={sandbox.LABEL}", "--format", "{{.Names}}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if name in listed.stdout.split():
+                mounts = subprocess.run(
+                    [
+                        box.runtime,
+                        "inspect",
+                        "--format",
+                        '{{range .Mounts}}{{if eq .Destination "/home/agent"}}{{.Name}}'
+                        "{{end}}{{end}}",
+                        name,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                volumes.extend(mounts.stdout.split())
+            time.sleep(0.2)
+
+    finder = threading.Thread(target=find_volume)
+    finder.start()
+    with workspace(repository) as path, pytest.raises(SandboxError, match="ran out of time"):
+        box.run(
+            path,
+            ["sh", "-c", "echo x > /home/agent/written && sleep 600"],
+            token=os.environ["SDLC_CLAUDE_TOKEN"],
+            timeout=20,
+        )
+    finder.join()
+    [volume] = volumes
+    gone = subprocess.run([box.runtime, "volume", "inspect", volume], capture_output=True)
+    assert gone.returncode != 0
 
 
 @live

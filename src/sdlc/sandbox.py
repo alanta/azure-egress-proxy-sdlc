@@ -9,12 +9,22 @@ A sandbox is two networks and the proxy:
 - an internal network, which has no route out, holding the agent's containers and the proxy;
 - a network of its own that the proxy, and only the proxy, uses to reach the allowlist.
 
-The agent's container gets the proxy as `HTTP(S)_PROXY`, no DNS, and one credential: the
-Claude token, as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name so its value is never on a command
-line. Nothing else of the host's environment, no GitHub token and no `ANTHROPIC_API_KEY`
-reach it. Its only mount is the workspace: a copy of the checkout without git remotes. Only
-files are taken back from the workspace, never its `.git`, which the agent could have
-pointed at hooks.
+The agent's container gets the proxy in every proxy variable, and one credential: the Claude
+token, as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name so its value is never on a command line.
+Nothing else of the host's environment, no GitHub token and no `ANTHROPIC_API_KEY` reach it.
+It resolves no names: the internal network's DNS server doesn't forward, and the proxy
+resolves the allowlisted hosts. Its only mount is the workspace: a copy of the checkout
+without git remotes.
+
+Everything the agent leaves behind is its own text and its own files, and is untrusted:
+- Its stdout and stderr, and what the proxy logged for it, are never recorded verbatim. The
+  value of every token given to the sandbox is replaced by `[redacted]` in them, and
+  `refused` reports only host names.
+- The workspace's `.git` and every file that isn't a regular one are the agent's too: git
+  config such as `core.fsmonitor` or `core.hooksPath`, hooks, symlinks, FIFOs, devices. So
+  after a run the host never runs git in the workspace and never clones or fetches from it.
+  It copies back only the files `regular_files` lists, once the agent's container is gone:
+  regular files by `lstat`, none under a `.git`, opening each without following links.
 """
 
 import hashlib
@@ -22,10 +32,11 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import files
@@ -48,7 +59,16 @@ HOME = "/home/agent"
 WORK = "/work"
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable name
 LABEL = "sdlc.sandbox"
-PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "FTP_PROXY",
+    "ftp_proxy",
+)
 NO_PROXY = "localhost,127.0.0.1,::1"
 
 # Variables of our own environment that the runtime's process doesn't get either, though it
@@ -58,6 +78,12 @@ WITHHELD = re.compile(
 )
 READY = "Accepting connections"
 REFUSED = re.compile(r'Proxying refused on filtered url "([^"]*)"')
+REDACTED = "[redacted]"
+# A host name or IPv4 address, optionally with a port: what `refused` may report.
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
+# A plain HTTP request target: a URL, reduced to its host and port.
+URL = re.compile(r"(?i)http://([^/@?#\s]+)(?:[/?#]|$)")
 
 
 class SandboxError(Exception):
@@ -77,9 +103,70 @@ class Image:
 
 @dataclass(frozen=True)
 class Result:
+    """What a command in the agent's container did.
+
+    `stdout` and `stderr` are untrusted text the agent controls, with every token's value
+    replaced by `[redacted]`. The agent can still encode a secret or write anything else in
+    them, so they must never be recorded or shown verbatim.
+    """
+
     returncode: int
     stdout: str
     stderr: str
+
+
+def redact(text: str, values: Iterable[str]) -> str:
+    """The text with every occurrence of each of the values replaced by `[redacted]`."""
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        text = text.replace(value, REDACTED)
+    return text
+
+
+def refused_hosts(log: str, values: Iterable[str]) -> list[str]:
+    """The targets the proxy refused, each once, in order, as `host` or `host:port`.
+
+    The target is whatever the agent asked for. A plain HTTP URL is reduced to its host and
+    port; anything else that isn't a host name is left out, and a token's value in a host
+    name is replaced by `[redacted]`.
+    """
+    hosts = []
+    for target in REFUSED.findall(log):
+        url = URL.match(target)
+        if url:
+            target = url.group(1) if ":" in url.group(1) else f"{url.group(1)}:80"
+        if len(target) <= 260 and HOST.fullmatch(target):
+            port = target.rpartition(":")[2] if ":" in target else ""
+            if not port or 0 < int(port) < 65536:
+                hosts.append(redact(target, values))
+    return list(dict.fromkeys(hosts))
+
+
+def regular_files(workspace: Path) -> tuple[list[Path], list[Path]]:
+    """The workspace's files that may be copied back, and the ones that may not, relative.
+
+    Copied back are regular files by `lstat`, outside any `.git`. Refused are symlinks,
+    FIFOs, sockets and devices; a symlink to a directory is refused, not followed. Anything
+    under a `.git` is neither. The names are the agent's, so they are untrusted text too.
+    A directory that can't be read is a SandboxError, not a gap in the list.
+    """
+    allowed: list[Path] = []
+    rejected: list[Path] = []
+    for root, directories, names in os.walk(workspace, onerror=_unreadable):
+        here = Path(root)
+        for directory in list(directories):
+            path = here / directory
+            if directory.lower() == ".git":
+                directories.remove(directory)
+            elif not stat.S_ISDIR(path.lstat().st_mode):
+                directories.remove(directory)
+                rejected.append(path.relative_to(workspace))
+        for name in names:
+            path = here / name
+            if name.lower() == ".git":
+                continue  # a gitdir link, as in a submodule
+            mode = path.lstat().st_mode
+            (allowed if stat.S_ISREG(mode) else rejected).append(path.relative_to(workspace))
+    return sorted(allowed), sorted(rejected)
 
 
 def build_dir(name: str) -> Path:
@@ -141,6 +228,9 @@ def run_args(
     It holds no secret: the token goes by name, from the runtime's environment.
     """
     args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
+    # The internal network's DNS server doesn't forward: podman's aardvark serves only the
+    # network's container names for an `--internal` network. Under podman, resolv.conf
+    # still names that server; the flag is there in case a runtime's server would forward.
     args += ["--network", network, "--dns", "127.0.0.1"]
     # The files the agent writes stay ours, so the workspace can be read and deleted.
     args += ["--user", f"{uid}:{gid}"]
@@ -148,6 +238,8 @@ def run_args(
         # keep-id maps our user to the same id inside; the host's environment and proxy
         # settings are not passed in, whatever containers.conf says.
         args += ["--userns=keep-id", "--env-host=false", "--http-proxy=false"]
+        # No /etc/hosts entries of podman's own, such as host.containers.internal.
+        args += ["--no-hosts"]
     args += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096"]
     # A read-only root; the home directory, which holds every cache, is a fresh volume that
     # goes with the container, and /tmp is memory. Builds and tests run binaries from both.
@@ -188,6 +280,7 @@ class Sandbox:
         self._suffix = suffix
         self._runs = 0
         self._created: list[tuple[str, str]] = []  # (kind, name), in creation order
+        self._secrets: set[str] = set()  # every token given to a run, to redact
         self.agent: Image | None = None
         self.proxy: Image | None = None
         self.proxy_url = ""
@@ -260,7 +353,7 @@ class Sandbox:
     def _stop(self) -> list[str]:
         problems = []
         for kind, name in reversed(self._created):
-            command = ["rm", "--force", name] if kind == "container" else ["network", "rm", name]
+            command = _remove(name) if kind == "container" else ["network", "rm", name]
             result = _call(self.runtime, *command, check=False)
             if result.returncode != 0 and not _absent(result.stderr):
                 problems.append(f"{kind} {name}: {_last_line(result.stderr)}")
@@ -279,6 +372,7 @@ class Sandbox:
             raise SandboxError("the sandbox isn't started")
         if not token.strip():
             raise SandboxError("no Claude token for the sandbox")
+        self._secrets.update({token, token.strip()})
         self._runs += 1
         name = f"sdlc-agent-{self._suffix}-{self._runs}"
         args = run_args(
@@ -304,24 +398,29 @@ class Sandbox:
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as error:
-            _call(self.runtime, "rm", "--force", name, check=False)
+            _call(self.runtime, *_remove(name), check=False)
             raise SandboxError(f"the sandbox ran out of time after {timeout} seconds") from error
         except OSError as error:
             raise SandboxError(f"the container runtime couldn't start: {error}") from error
         # The container removed itself. One that may still run, after a timeout or an
         # interruption, stays on the list, so leaving the sandbox removes it.
         self._created.remove(("container", name))
-        if result.returncode in (125, 126, 127) and _runtime_failed(result.stderr):
-            raise SandboxError(f"the agent's container couldn't run: {_last_line(result.stderr)}")
-        return Result(result.returncode, result.stdout, result.stderr)
+        stdout = redact(result.stdout, self._secrets)
+        stderr = redact(result.stderr, self._secrets)
+        if result.returncode in (125, 126, 127) and _runtime_failed(stderr):
+            # The agent can write this line too: it is untrusted, if redacted, text.
+            raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
+        return Result(result.returncode, stdout, stderr)
 
     def proxy_log(self) -> str:
+        """The proxy's log, redacted. The requests in it are the agent's: untrusted text."""
         result = _call(self.runtime, "logs", self.proxy_name, check=False)
-        return result.stdout + result.stderr
+        return redact(result.stdout + result.stderr, self._secrets)
 
     def refused(self) -> list[str]:
-        """What the proxy refused so far, each request target once, in order."""
-        return list(dict.fromkeys(REFUSED.findall(self.proxy_log())))
+        """The hosts the proxy refused so far, each once, in order (see `refused_hosts`)."""
+        result = _call(self.runtime, "logs", self.proxy_name, check=False)
+        return refused_hosts(result.stdout + result.stderr, self._secrets)
 
     def tools(self) -> list[dict[str, str]]:
         if self.agent is None or self.proxy is None:
@@ -348,6 +447,16 @@ def _call(
         doing = what or f"{runtime} {' '.join(args[:2])}"
         raise SandboxError(f"couldn't {doing}: {_last_line(result.stderr or result.stdout)}")
     return result
+
+
+def _unreadable(error: OSError) -> None:
+    raise SandboxError(f"can't read the workspace: {error.strerror}") from error
+
+
+def _remove(container: str) -> list[str]:
+    """Remove a container, with its anonymous volumes: the home directory holds the agent's
+    caches. Docker and podman both take `--volumes`."""
+    return ["rm", "--force", "--volumes", container]
 
 
 def _last_line(output: str) -> str:
