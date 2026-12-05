@@ -17,6 +17,7 @@ from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
 READ_TOKEN = "github_pat_read-only-token-for-tests"  # noqa: S105 - a fake
+CLAUDE_TOKEN = "sk-ant-oat01-claude-token-for-tests"  # noqa: S105 - a fake
 DEP = "dockerfile:Dockerfile:python"
 UNIT = "docker-minor-patch"
 AT = "2026-12-05T10:00:00+00:00"
@@ -125,11 +126,11 @@ def no_check_runs(url, token):
     return Response(200, {}, b'{"total_count": 0, "check_runs": []}')
 
 
-def run_once(repo, fork_path, github, scan=None, runs=None):
-    return run_whole(repo, fork_path, github, scan, runs)[0]
+def run_once(repo, fork_path, github, scan=None, runs=None, **agent):
+    return run_whole(repo, fork_path, github, scan, runs, **agent)[0]
 
 
-def run_whole(repo, fork_path, github, scan=None, runs=None):
+def run_whole(repo, fork_path, github, scan=None, runs=None, *, agents=None, runner=None):
     """A run's units, and what it did with the PRs of units that are gone."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch.removeprefix("sdlc/"))
@@ -147,6 +148,9 @@ def run_whole(repo, fork_path, github, scan=None, runs=None):
         read_token=READ_TOKEN,
         send=github,
         get=get,
+        claude_token=CLAUDE_TOKEN,
+        agent_units=agents,
+        **({"agent_runner": runner} if runner is not None else {}),
     )
     if runs is not None:
         runs.append(run)
@@ -254,12 +258,12 @@ def test_a_change_that_fails_its_check_is_never_pushed(repos, checked):
     assert github.calls == []
 
 
-def test_a_breaking_unit_waits_for_the_agent(repos, checked):
+def test_a_breaking_unit_the_run_doesnt_give_the_agent_waits(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
-    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True))
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), agents=frozenset())
     assert unit["outcome"] == "no_applier_yet"
-    assert unit["stopped"] == {"detail": prepare.AGENT_NOT_YET, "dependency": DEP}
+    assert unit["stopped"] == {"detail": prepare.AGENT_NOT_GIVEN, "dependency": DEP}
     assert on_fork(fork_path) is None and github.calls == []
 
 
@@ -433,7 +437,7 @@ REPAIR = {
     "image": "sdlc-agent@sha256:" + "0" * 64,
     "claude_code_version": "2.0.0",
     "prompt_sha256": "1" * 64,
-    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
+    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"},
 }
 
 
@@ -576,3 +580,54 @@ def test_an_unexpected_error_checking_a_kept_branch_says_the_push_state_is_unkno
     [unit] = run_once(repo, fork_path, FakeGitHub())
     assert unit["outcome"] == "delivery_failed"
     assert "isn't known" in unit["stopped"]["detail"]
+
+
+def agent_bump(workspace):
+    (workspace / "Dockerfile").write_text("FROM python:3.15-alpine\nRUN true\n")
+
+
+def test_a_breaking_unit_goes_to_the_agent_and_its_pr_needs_review(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(agent_bump, refused=["example.com:443"])
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert len(fake.calls) == 1 and fake.calls[0][2] == CLAUDE_TOKEN
+    assert unit["outcome"] == "checks_unknown"
+    [step] = unit["steps"]
+    assert step["kind"] == "agent" and step["model"] == "claude-sonnet-5-5"
+    assert step["refused_hosts"] == ["example.com:443"]
+    # The check judged the agent's commit, and found nothing the paths would mark.
+    assert checked["heads"] == ["HEAD"] and unit["check"]["needs_review"] is False
+    pr = github.prs[1]
+    assert pr["title"] == f"[needs review] Update {UNIT}"
+    assert "**Needs review:** the agent made part of it." in pr["body"]
+    assert "example.com" not in pr["body"]
+    assert git(fork_path, "show", f"sdlc/{UNIT}:Dockerfile").startswith("FROM python:3.15")
+
+    # The next run keeps the checked branch: the agent doesn't run again.
+    [again] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert len(fake.calls) == 1
+    assert again["delivery"] == {"push": "not_needed", "pr": "unchanged"}
+    assert [s["this_run"] for s in again["steps"]] == [False]
+    assert "refused_hosts" not in again["steps"][0]
+
+
+def test_a_refused_agent_change_is_recorded_and_never_pushed(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+
+    def leak(workspace):
+        agent_bump(workspace)
+        (workspace / "notes").write_text(CLAUDE_TOKEN)
+
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(leak))
+    assert unit["outcome"] == "apply_failed"
+    assert "the value of a token" in unit["stopped"]["detail"]
+    [step] = unit["steps"]
+    assert step["kind"] == "agent" and step["changed_files"] == []
+    assert checked["heads"] == [] and on_fork(fork_path) is None and github.calls == []

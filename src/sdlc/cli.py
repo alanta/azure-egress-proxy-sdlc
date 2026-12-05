@@ -78,8 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Scan, then prepare the selected updates as draft PRs from the machine account.",
         description=(
             "Run the scan exactly as `sdlc scan` does, then prepare the units it selected: "
-            "apply and check each routine unit, push its branch sdlc/<unit> to the machine "
-            "account's fork, and open or update its draft PR on the subject. "
+            "apply each routine unit, give each breaking unit to the agent in its sandbox, "
+            "check the change, push its branch sdlc/<unit> to the machine account's fork, and "
+            "open or update its draft PR on the subject. "
             "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
             f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
             f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
@@ -95,6 +96,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"The machine account that owns the fork (default: ${FORK_ACCOUNT}, "
         f"else {DEFAULT_FORK_ACCOUNT}).",
     )
+    prepare.add_argument(
+        "--agent-unit",
+        action="append",
+        metavar="UNIT",
+        help="Give the agent only this breaking unit when it needs a change; repeat for more. "
+        "Other breaking units that need one are reported as no applier yet. Without it, the "
+        "agent gets every breaking unit.",
+    )
     return parser
 
 
@@ -103,7 +112,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scan":
         return scan(args.repo, args.ref, args.trial_policy, args.out)
     if args.command == "prepare":
-        return prepare(args.repo, args.ref, args.trial_policy, args.out, args.fork_account)
+        agent_units = frozenset(args.agent_unit) if args.agent_unit is not None else None
+        return prepare(
+            args.repo, args.ref, args.trial_policy, args.out, args.fork_account, agent_units
+        )
     return 2
 
 
@@ -119,6 +131,7 @@ def prepare(
     trial_policy: Path | None,
     out: Path,
     fork_account: str,
+    agent_units: frozenset[str] | None = None,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -145,7 +158,9 @@ def prepare(
         return scanned.code or 1
     name = repository.split("/")[1]
     units: list[dict] = []
-    tokens = (os.environ[MACHINE_TOKEN_ENV].strip(), os.environ[READ_TOKEN_ENV].strip())
+    tokens = tuple(
+        os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
+    )
     gone: dict = {
         "closing": {"state": "not_done", "reason": "the run stopped before it got there"},
         "closed_prs": [],
@@ -154,7 +169,7 @@ def prepare(
     }
     try:
         unexpected = prepare_units(
-            repository, ref, record, scanned.policy, fork_account, units, gone
+            repository, ref, record, scanned.policy, fork_account, units, gone, agent_units
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
@@ -228,6 +243,7 @@ def prepare_units(
     fork_account: str,
     entries: list[dict],
     gone: dict,
+    agent_units: frozenset[str] | None = None,
 ) -> list[str]:
     """Take each unit the scan selected through apply, check and delivery, adding its entry
     to `entries`, then close the PRs of units that are gone, updating `gone`; return the
@@ -239,6 +255,8 @@ def prepare_units(
         base=ref,
         machine_token=os.environ[MACHINE_TOKEN_ENV].strip(),
         read_token=os.environ[READ_TOKEN_ENV].strip(),
+        claude_token=os.environ[CLAUDE_TOKEN_ENV].strip(),
+        agent_units=agent_units,
     )
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:

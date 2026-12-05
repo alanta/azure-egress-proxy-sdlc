@@ -132,6 +132,8 @@ def _unit(unit: dict[str, Any]) -> list[str]:
                 f"  - branch target: {text(t['dependency'])} {_version(t['current'])} to "
                 f"{text(t['version'])}"
             )
+    if "check" in unit and any(s["kind"] == "agent" for s in unit["steps"]):
+        lines.append("- Needs review: the agent made part of the change")
     lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
     for step in unit["steps"]:
         lines += _step(step)
@@ -172,13 +174,19 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
         if "error" in r
         else f"{r['turns']} turns, ${r['cost_usd']:.2f}, session {text(r['session_id'])}"
     )
-    return [
+    lines = [
         f"  - agent ({text(step['role'])}){when}",
         f"    - model {text(step['model'])}, Claude Code {text(step['claude_code_version'])}",
         f"    - image {_short(step['image'])}, prompt {step['prompt_sha256'][:12]}",
         f"    - {outcome}",
         f"    - {files}",
     ]
+    # What the proxy refused is the agent's text: the run's report shows it, a PR body doesn't.
+    if run and "refused_hosts" in step:
+        refused = step["refused_hosts"]
+        shown = "unknown, the proxy's log couldn't be read" if refused is None else _paths(refused)
+        lines.append(f"    - the proxy refused: {shown}")
+    return lines
 
 
 def _check(check: dict[str, Any]) -> list[str]:
