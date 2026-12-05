@@ -9,7 +9,9 @@ Everything the agent leaves behind is untrusted:
 - Its stdout and stderr are never recorded. Only its JSON result is read, against a strict
   schema, and only the turns, the cost and the session id are taken from it, each checked for
   type and bounds; the session id must be the one the host gave the run. Anything else is an
-  agent step whose result is an error, in the system's own words.
+  agent step whose result is an error, in the system's own words. The agent can still write
+  a result of its own, so its turns, cost and error flag are only what it says: they count
+  for accounting and for whether the attempt failed, and never pass a gate.
 - The workspace is the agent's too. After the run, once its container is gone, the host never
   runs git in it. It takes back only the files `sandbox.regular_files` accepts, into its own
   checkout, whose working tree it empties first, so a file the agent removed is removed there
@@ -20,12 +22,22 @@ Everything the agent leaves behind is untrusted:
   with the same target, or one of the files that steer git (`.gitattributes`, `.gitmodules`,
   `.lfsconfig`) with the same content. So the subject's own root `.gitattributes` passes, and
   any change to it, its removal included, refuses the unit.
-- A change under `.github/workflows/` refuses the unit, whatever else the check would say: a
-  workflow pushed to the fork runs there, with the fork's token.
+- A name that isn't valid UTF-8, more than MAX_FILES files, a file over MAX_FILE_BYTES or more
+  than MAX_TOTAL_BYTES in all refuses the unit. A file the agent added is committed
+  non-executable, unless the base has that path executable.
+- A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
+  the lines the scan recorded for the unit's targets in it, each changed line equal to its base
+  line with the old version replaced by the new (`check.beyond_targets`). Any other change to
+  a workflow, an added or removed one included, refuses the unit.
+
+Nothing git or the agent wrote reaches the record: what stops a unit is said in the system's own
+words, naming at most a count or a path that is plainly a path (`_name`).
 
 What is taken back is committed by the host, with the agent's step in its trailer; the check
-then gates it like any other change. The proxy's refusals are read once the proxy has stopped,
-and are kept in the record only, as host names, never in a commit or a PR.
+then gates it like any other change. An attempt that fails comes back with its step's `failed`
+set (`prepare_record.FAILED_ATTEMPTS`), so a marker commit can remember it. The proxy's
+refusals are read once the proxy has stopped, and are kept in the record only, as host names,
+never in a commit or a PR.
 """
 
 import hashlib
@@ -46,9 +58,10 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc import sandbox
+from sdlc import check, sandbox
 from sdlc.apply import APPLY_FAILED, Stopped
 from sdlc.branch import BranchError, commit_step
+from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
 from sdlc.subject import SAFE, SubjectError, _git, git_env
 
@@ -69,6 +82,14 @@ SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 # A name that may be shown in the record as it is; any other is described, not shown.
 SHOWN_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+# What may be taken back from the workspace: more refuses the unit.
+MAX_FILES = 20_000
+MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_TOTAL_BYTES = 200 * 1024 * 1024
+# How long a string from upstream may be in the prompt's data, and how many items a list.
+# A longer target value refuses the unit; longer evidence is cut, saying so.
+PROMPT_TEXT = 200
+PROMPT_ITEMS = 50
 
 # What is read from Claude Code's JSON result. Everything else in it, such as the answer's
 # text, is ignored.
@@ -143,35 +164,62 @@ def template_sha256(name: str) -> str:
     return hashlib.sha256(template(name).encode()).hexdigest()
 
 
+class PromptError(ValueError):
+    """The unit can't be given to the agent as it is."""
+
+
 def prompt(name: str, unit: dict[str, Any], inventory: list[dict[str, Any]]) -> str:
     """The prompt for a unit: the template, with the unit as JSON data between its markers.
     The data is the unit's name, reasons, targets with the declarations the scan recorded
     for them, and evidence; never upstream text such as release notes. `<`, `>` and `&` are
-    escaped in the JSON, so no value can close the markers."""
+    escaped in the JSON, so no value can close the markers.
+
+    Strings from upstream are bounded: a target's dependency or version longer than
+    PROMPT_TEXT raises PromptError, since a cut version would be wrong; in the evidence, a
+    longer string, such as an alias or a version, is cut, and a list longer than PROMPT_ITEMS
+    is cut, each saying so."""
     by_id = {entry["id"]: entry for entry in inventory}
     targets = []
     for target in unit["targets"]:
         location = by_id.get(target["dependency"], {}).get("location") or {}
         declared = {k: location[k] for k in ("file", "line") if k in location}
+        for field in ("dependency", "current", "version", "update_type"):
+            value = target.get(field)
+            if isinstance(value, str) and len(value) > PROMPT_TEXT:
+                raise PromptError(f"a target's {field} is longer than {PROMPT_TEXT} characters")
         targets.append(
             {
                 "dependency": target["dependency"],
                 "current": target["current"],
                 "version": target["version"],
                 "update_type": target.get("update_type"),
-                "declared_at": declared or None,
+                "declared_at": _bounded(declared) or None,
             }
         )
     data = {
         "name": unit["name"],
         "reasons": unit["reasons"],
         "targets": targets,
-        "evidence": unit.get("evidence", {}),
+        "evidence": _bounded(unit.get("evidence", {})),
     }
     text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True)
     for raw, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
         text = text.replace(raw, escaped)
     return template(name).replace("{unit}", text)
+
+
+def _bounded(value: Any) -> Any:
+    """The value with every string cut to PROMPT_TEXT characters and every list to
+    PROMPT_ITEMS items, each cut saying so."""
+    if isinstance(value, str):
+        return value if len(value) <= PROMPT_TEXT else value[:PROMPT_TEXT] + "[cut]"
+    if isinstance(value, dict):
+        return {_bounded(str(k)): _bounded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        kept = [_bounded(v) for v in value[:PROMPT_ITEMS]]
+        more = len(value) - PROMPT_ITEMS
+        return kept + ([f"[{more} more cut]"] if more > 0 else [])
+    return value
 
 
 def command(text: str, session: str) -> list[str]:
@@ -272,9 +320,13 @@ def apply_unit(
     first = unit["targets"][0]["dependency"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
-    text = prompt(APPLY, unit, inventory)
+    try:
+        text = prompt(APPLY, unit, inventory)
+    except PromptError as error:
+        return Refused(_stopped(f"the unit can't be given to the agent: {error}", first), None)
     session = str(uuid.uuid4())
     tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
+    workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
     try:
         with sandbox.workspace(checkout) as work:
             ran = runner(work, command(text, session), token)
@@ -292,33 +344,34 @@ def apply_unit(
                 ),
             }
             refused = _listed(ran.refused)
-            seen = {"refused_hosts": refused, "changed_files": [], "this_run": True}
+            seen = {"refused_hosts": refused, "changed_files": []}
             if "error" in step["result"]:
                 detail = f"the agent's run failed: {step['result']['error']}"
-                return Refused(_stopped(detail, first), step | seen)
+                return Refused(_stopped(detail, first), _failed(step | seen, AGENT_ERROR))
             try:
-                take_back(work, checkout, tokens)
+                changed = take_back(work, checkout, tokens, workflow_lines)
             except (SandboxError, OSError) as error:
                 _reset(checkout)
                 detail = f"refused: what the agent left can't be read: {_os_error(error)}"
-                return Refused(_stopped(detail, first), step | seen)
-            except SubjectError as error:
+                return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
+            except SubjectError:
                 _reset(checkout)
-                detail = sandbox.redact(
-                    f"git couldn't take back what the agent left: {error}", tokens
-                )
-                return Refused(_stopped(detail, first), step | seen)
+                detail = "refused: git couldn't take back what the agent left"
+                return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
             except _Refusal as refusal:
                 _reset(checkout)
                 detail = sandbox.redact(f"refused: {refusal}", tokens)
-                return Refused(_stopped(detail, first), step | seen)
+                return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
             except BaseException:
                 _reset(checkout)
                 raise
     except SandboxError as error:
         detail = sandbox.redact(f"the agent's sandbox failed: {error}", tokens)
-        return Refused(_stopped(detail, first), None)
+        return Refused(_stopped(detail[:DETAIL_LENGTH], first), None)
 
+    if not changed:
+        _reset(checkout)
+        return Refused(_stopped("the agent changed nothing", first), _failed(step | seen, REFUSED))
     try:
         committed = commit_step(
             checkout,
@@ -329,13 +382,38 @@ def apply_unit(
             False,
             reasons=unit["reasons"],
         )
-    except BranchError as error:
+    except BranchError:
         _reset(checkout)
-        return Refused(_stopped(sandbox.redact(str(error), tokens), first), step | seen)
+        detail = "the agent's change couldn't be committed"
+        return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
     except BaseException:
         _reset(checkout)
         raise
     return Applied(committed | {"refused_hosts": refused})
+
+
+def _failed(step: dict[str, Any], why: str) -> dict[str, Any]:
+    """The step of an attempt that failed, as this run records it and its marker holds it."""
+    return step | {"this_run": True, "failed": why}
+
+
+def target_lines(
+    targets: list[dict[str, Any]], inventory: list[dict[str, Any]], prefix: str
+) -> dict[str, check.Replacements]:
+    """The lines the scan recorded for the targets declared in files under `prefix`, by file,
+    each with its targets' old and new version."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    found: dict[str, check.Replacements] = {}
+    for target in targets:
+        location = by_id.get(target["dependency"], {}).get("location") or {}
+        file, line = location.get("file"), location.get("line")
+        old, new = target.get("current"), target.get("version")
+        if not isinstance(file, str) or not file.startswith(prefix):
+            continue
+        if not isinstance(line, int) or isinstance(line, bool) or not old or not new:
+            continue
+        found.setdefault(file, {}).setdefault(line, []).append((old, new))
+    return found
 
 
 def _listed(refused: list[str] | None) -> list[str] | None:
@@ -354,20 +432,32 @@ def _stopped(detail: str, dependency: str) -> Stopped:
     return Stopped(APPLY_FAILED, {"detail": detail, "dependency": dependency})
 
 
-def take_back(work: Path, checkout: Path, tokens: list[str]) -> None:
+def take_back(
+    work: Path,
+    checkout: Path,
+    tokens: list[str],
+    workflow_lines: dict[str, check.Replacements] | None = None,
+) -> list[str]:
     """Make the checkout's working tree what the agent left in the workspace, as far as it can
-    be vouched for, and stage it. Raises _Refusal, leaving the checkout to be reset, when it
-    can't: a token in a file or a name, a file that isn't regular and isn't as the base has
-    it, a file that steers git changed, added or removed, a change under .github/workflows/,
-    or a submodule in the base, which the copy-back doesn't handle."""
+    be vouched for, and stage it; return the paths that changed. Raises _Refusal, leaving the
+    checkout to be reset, when it can't: a token in a file or a name, a name that isn't valid
+    UTF-8, too many files or bytes, a file that isn't regular and isn't as the base has it, a
+    file that steers git changed, added or removed, a change under .github/workflows/ beyond
+    the targets' versions on `workflow_lines`, or a submodule in the base, which the copy-back
+    doesn't handle. Raises SubjectError when git fails on the host's checkout."""
     allowed, rejected = sandbox.regular_files(work)
+    for path in (*allowed, *rejected):
+        name = path.as_posix()
+        if not _utf8(name):
+            raise _Refusal("a file's name isn't valid UTF-8")
+        if any(t in name for t in tokens):
+            raise _Refusal("a file's name holds the value of a token given to the sandbox")
+    if len(allowed) > MAX_FILES:
+        raise _Refusal(f"the agent left {len(allowed)} files, more than {MAX_FILES}")
     base = _base_tree(checkout)
     if any(mode == GITLINK_MODE for mode, _ in base.values()):
         raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")
     needles = [t.encode() for t in tokens]
-    for path in (*allowed, *rejected):
-        if any(t in path.as_posix() for t in tokens):
-            raise _Refusal("a file's name holds the value of a token given to the sandbox")
 
     kept = _unchanged_rejected(work, checkout, rejected, base)
     for path in base:
@@ -376,9 +466,14 @@ def take_back(work: Path, checkout: Path, tokens: list[str]) -> None:
 
     _empty(checkout)
     holding = 0
+    total = 0
     for relative in allowed:
-        if _copy(work / relative, checkout / relative, needles):
-            holding += 1
+        executable = base.get(relative.as_posix(), ("",))[0] == "100755"
+        found, size = _copy(work / relative, checkout / relative, needles, executable)
+        holding += found
+        total += size
+        if total > MAX_TOTAL_BYTES:
+            raise _Refusal(f"the agent left more than {MAX_TOTAL_BYTES} bytes")
     if holding:
         files_hold = (
             "1 file taken back holds" if holding == 1 else f"{holding} files taken back hold"
@@ -396,30 +491,81 @@ def take_back(work: Path, checkout: Path, tokens: list[str]) -> None:
 
     try:
         _git("add", "--all", cwd=checkout)
-        out = _git("diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", cwd=checkout)
     except SubjectError as error:
-        raise _Refusal(f"git couldn't stage what the agent left: {error}") from error
+        # Git refuses some names, such as `.git.` or `GIT~1`, and says which: not recorded.
+        raise _Refusal("git refused to stage what the agent left") from error
+    out = _git_out(checkout, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
     changed = [p for p in out.split("\0") if p]
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
-    if workflows:
+    beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {})]
+    if beyond:
+        changes = "a workflow" if len(beyond) == 1 else f"{len(beyond)} workflows"
         raise _Refusal(
-            "the agent changed " + ", ".join(_name(p) for p in workflows[:5]) + ", under "
-            f"{WORKFLOWS}: a workflow pushed to the fork runs there with the fork's token"
+            f"the agent changed {changes} under {WORKFLOWS} beyond the targets' versions on "
+            "their recorded lines"
         )
     steering = [p for p in changed if _steers(p)]
     if steering:
         raise _Refusal(f"{_name(steering[0])} steers git, and the agent changed it")
+    return changed
+
+
+def _workflow_beyond(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
+    """Whether a staged workflow changed beyond its targets' versions on their lines."""
+    allowed = lines.get(path)
+    if not allowed:
+        return True
+    diff = _git_out(
+        checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
+    )
+    return check.beyond_targets(diff, allowed)
+
+
+def _utf8(name: str) -> bool:
+    """Whether a name the walk gave, with undecodable bytes as surrogates, is valid UTF-8."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _git_out(checkout: Path, *args: str) -> str:
+    """Git's output on the host's checkout, read as UTF-8. Raises _Refusal when it isn't, and
+    SubjectError, with no output of git's in it, when git fails."""
+    result = subprocess.run(  # noqa: S603 - fixed git command, arguments are data
+        ["git", *SAFE, *args],  # noqa: S607 - git from PATH
+        cwd=checkout,
+        env=git_env(),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SubjectError(f"git {args[0]} failed")
+    try:
+        return result.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _Refusal("git shows what the agent left with text that isn't valid UTF-8") from error
 
 
 def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
-    """Every path of the checkout's HEAD, with its git mode and object id."""
-    out = _git("ls-tree", "-r", "-z", "--full-tree", "HEAD", cwd=checkout)
+    """Every path of the checkout's HEAD, with its git mode and object id. A name that isn't
+    UTF-8 is decoded as the workspace's walk decodes it, so the two compare."""
+    result = subprocess.run(  # noqa: S603 - fixed git command
+        ["git", *SAFE, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],  # noqa: S607
+        cwd=checkout,
+        env=git_env(),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SubjectError("git ls-tree failed")
     tree = {}
-    for item in out.split("\0"):
+    for item in result.stdout.split(b"\0"):
         if item:
-            meta, _, path = item.partition("\t")
-            mode, _, oid = meta.split(" ")
-            tree[path] = (mode, oid)
+            meta, _, path = item.partition(b"\t")
+            mode, _, oid = meta.decode("ascii").split(" ")
+            tree[os.fsdecode(path)] = (mode, oid)
     return tree
 
 
@@ -468,23 +614,28 @@ def _blob(checkout: Path, oid: str) -> bytes:
 
 
 def _read(path: Path) -> bytes:
-    """A regular file's content, opened without following a link."""
+    """A regular file's content, opened without following a link, up to MAX_FILE_BYTES."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _Refusal("a file changed into something that isn't a regular file")
         chunks = []
+        size = 0
         while chunk := os.read(fd, CHUNK):
+            size += len(chunk)
+            if size > MAX_FILE_BYTES:
+                raise _Refusal(f"the agent left a file of more than {MAX_FILE_BYTES} bytes")
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
         os.close(fd)
 
 
-def _copy(source: Path, target: Path, needles: list[bytes]) -> bool:
-    """Copy a regular file, opened without following a link, with its executable bit, and say
-    whether it holds any of the needles. The search overlaps chunks, so a value split across
-    two of them is found."""
+def _copy(source: Path, target: Path, needles: list[bytes], executable: bool) -> tuple[bool, int]:
+    """Copy a regular file, opened without following a link, and say whether it holds any of
+    the needles, and how many bytes it has. It is executable only when it is and `executable`
+    says the base has it so. The search overlaps chunks, so a value split across two of them
+    is found. Raises _Refusal for a file over MAX_FILE_BYTES."""
     overlap = max((len(n) for n in needles), default=1) - 1
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
@@ -492,12 +643,16 @@ def _copy(source: Path, target: Path, needles: list[bytes]) -> bool:
         if not stat.S_ISREG(info.st_mode):
             raise _Refusal("a file changed into something that isn't a regular file")
         target.parent.mkdir(parents=True, exist_ok=True)
-        mode = 0o755 if info.st_mode & stat.S_IXUSR else 0o644
+        mode = 0o755 if executable and info.st_mode & stat.S_IXUSR else 0o644
         found = False
         tail = b""
+        size = 0
         out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
         try:
             while chunk := os.read(fd, CHUNK):
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    raise _Refusal(f"the agent left a file of more than {MAX_FILE_BYTES} bytes")
                 window = tail + chunk
                 found = found or any(n in window for n in needles)
                 tail = window[-overlap:] if overlap else b""
@@ -505,7 +660,7 @@ def _copy(source: Path, target: Path, needles: list[bytes]) -> bool:
         finally:
             os.close(out)
         os.chmod(target, mode)
-        return found
+        return found, size
     finally:
         os.close(fd)
 

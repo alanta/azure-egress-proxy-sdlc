@@ -22,8 +22,9 @@ change fail, so stop rather than break one:
 - Change no other dependency's version, and no lock file entry except what the ecosystem's own
   tools change when they refresh for the targets.
 - Don't change the `go` or `toolchain` directive of a go.mod unless it is itself a target.
-- Don't change, add or remove anything under `.github/workflows/`. If a target is declared
-  there, leave it as it is.
+- Under `.github/workflows/`, change only a target's version on the line the unit gives for
+  its declaration, replacing the current version with the target version and nothing else on
+  that line. Don't change any other line there, and don't add or remove a workflow.
 - Don't create symbolic links, and don't create or change `.gitattributes`, `.gitmodules` or
   `.lfsconfig` files.
 - Don't commit, and don't change git's configuration. The system commits your changes.

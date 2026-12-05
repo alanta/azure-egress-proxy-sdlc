@@ -44,6 +44,36 @@ INVENTORY = [
 ]
 
 
+WORKFLOW = """on: push
+jobs:
+  build:
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: echo "1.25"
+"""
+WORKFLOW_DEP = "github-actions:.github/workflows/ci.yml:go"
+# A unit with a target declared in a workflow, on its line 7.
+WORKFLOW_UNIT = UNIT | {
+    "targets": [
+        *UNIT["targets"],
+        {"dependency": WORKFLOW_DEP, "current": "1.25", "version": "1.27", "update_type": "minor"},
+    ]
+}
+WORKFLOW_INVENTORY = [
+    *INVENTORY,
+    {
+        "id": WORKFLOW_DEP,
+        "ecosystem": "github-actions",
+        "name": "go",
+        "current": "1.25",
+        "origin": "declared",
+        "location": {"file": ".github/workflows/ci.yml", "line": 7},
+    },
+]
+
+
 def git(cwd, *args):
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
@@ -67,7 +97,7 @@ def checkout(tmp_path):
     (path / "scripts" / "run.sh").write_text("#!/bin/sh\necho run\n")
     (path / "scripts" / "run.sh").chmod(0o755)
     (path / ".github" / "workflows").mkdir(parents=True)
-    (path / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (path / ".github" / "workflows" / "ci.yml").write_text(WORKFLOW)
     os.symlink("Dockerfile", path / "Containerfile")
     git(path, "add", "--all")
     git(path, "commit", "--quiet", "-m", "base")
@@ -120,10 +150,10 @@ def bump(workspace):
     (workspace / "Dockerfile").write_text("FROM python:4.0-alpine\nRUN true\n")
 
 
-def run(checkout, fake, **options):
+def run(checkout, fake, unit=UNIT, inventory=INVENTORY):
     base = git(checkout, "rev-parse", "HEAD")
     return agent.apply_unit(
-        checkout, UNIT, INVENTORY, base, token=TOKEN, known_tokens=[MACHINE], runner=fake, **options
+        checkout, unit, inventory, base, token=TOKEN, known_tokens=[MACHINE], runner=fake
     )
 
 
@@ -389,3 +419,183 @@ def test_many_refusals_are_listed_with_a_count_of_the_rest(checkout):
     made = run(checkout, Fake(refused=[f"h{i}.example:443" for i in range(250)]))
     hosts = made.step["refused_hosts"]
     assert len(hosts) == agent.REFUSALS_LISTED and hosts[-1] == "[51 more refusals]"
+
+
+RAISED = WORKFLOW.replace('go-version: "1.25"', 'go-version: "1.27"')
+
+
+def workflow(workspace, text):
+    (workspace / ".github" / "workflows" / "ci.yml").write_text(text)
+
+
+def test_a_workflow_target_raised_on_its_line_is_taken_back(checkout):
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, WORKFLOW.replace('go-version: "1.25"', 'go-version: "1.27"'))
+
+    made = run(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Applied)
+    assert made.step["changed_files"] == [".github/workflows/ci.yml", "Dockerfile"]
+    assert 'go-version: "1.27"' in git(checkout, "show", "HEAD:.github/workflows/ci.yml")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        WORKFLOW.replace('go-version: "1.25"', 'go-version: "1.27" # and more'),
+        WORKFLOW.replace('echo "1.25"', 'echo "1.27"'),
+        RAISED.replace("on: push", "on: [push]"),
+        RAISED + "      - run: env\n",
+        WORKFLOW.replace('go-version: "1.25"', 'go-version: "1.26"'),
+        None,
+    ],
+    ids=["beyond the version", "another line", "and another", "a line added", "else", "removed"],
+)
+def test_any_other_change_to_a_workflow_with_a_target_refuses_the_unit(checkout, text):
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        if text is None:
+            (workspace / ".github" / "workflows" / "ci.yml").unlink()
+        else:
+            workflow(workspace, text)
+
+    made = run(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused)
+    assert "beyond the targets' versions" in made.stopped.stopped["detail"]
+    assert made.step["failed"] == "refused"
+    assert unchanged(checkout, base)
+
+
+def test_a_workflow_without_a_target_is_refused_even_with_another_workflows_target(checkout):
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".github" / "workflows" / "new.yml").write_text('go-version: "1.27"\n')
+
+    made = run(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused) and unchanged(checkout, base)
+
+
+def test_a_composite_action_is_taken_back_and_needs_review(checkout):
+    from sdlc.prepare_record import is_review_path
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".github" / "actions" / "setup").mkdir(parents=True)
+        (workspace / ".github" / "actions" / "setup" / "action.yml").write_text("runs: {}\n")
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert ".github/actions/setup/action.yml" in made.step["changed_files"]
+    assert is_review_path(".github/actions/setup/action.yml")
+
+
+def test_a_name_that_isnt_utf8_refuses_the_unit_in_the_systems_words(checkout):
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / os.fsdecode(b"bad-\xff-name")).write_text("x")
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"] == "refused: a file's name isn't valid UTF-8"
+    assert unchanged(checkout, base)
+
+
+@pytest.mark.parametrize("name", [".git.", "GIT~1/c"])
+def test_a_path_git_refuses_refuses_the_unit_without_gits_words(checkout, name):
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text("x")
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"] == "refused: git refused to stage what the agent left"
+    assert unchanged(checkout, base)
+
+
+def test_a_git_directory_in_a_subdirectory_isnt_taken_back(checkout):
+    def change(workspace):
+        bump(workspace)
+        nested = workspace / "sub" / ".git"
+        nested.mkdir(parents=True)
+        (nested / "config").write_text("[core]\n\tfsmonitor = touch /tmp/pwned\n")
+        (nested / "HEAD").write_text("ref: refs/heads/main\n")
+        (workspace / "sub" / "kept.txt").write_text("kept\n")
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert made.step["changed_files"] == ["Dockerfile", "sub/kept.txt"]
+    assert not (checkout / "sub" / ".git").exists()
+
+
+def test_a_new_file_is_never_executable_and_a_base_executable_stays_so(checkout):
+    def change(workspace):
+        bump(workspace)
+        (workspace / "scripts" / "run.sh").write_text("#!/bin/sh\necho changed\n")
+        (workspace / "scripts" / "new.sh").write_text("#!/bin/sh\n")
+        (workspace / "scripts" / "new.sh").chmod(0o755)
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert git(checkout, "ls-tree", "HEAD", "scripts/run.sh").startswith("100755")
+    assert git(checkout, "ls-tree", "HEAD", "scripts/new.sh").startswith("100644")
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "said"),
+    [
+        ("MAX_FILES", 5, "files, more than 5"),
+        ("MAX_FILE_BYTES", 30, "a file of more than 30 bytes"),
+        ("MAX_TOTAL_BYTES", 100, "more than 100 bytes"),
+    ],
+)
+def test_too_much_left_behind_refuses_the_unit(checkout, monkeypatch, limit, value, said):
+    monkeypatch.setattr(agent, limit, value)
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        for i in range(4):
+            (workspace / f"f{i}.txt").write_text("x" * 25)
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Refused)
+    assert said in made.stopped.stopped["detail"]
+    assert unchanged(checkout, base)
+
+
+def test_a_target_value_too_long_for_the_prompt_refuses_without_running(checkout):
+    fake = Fake()
+    long = UNIT | {"targets": [UNIT["targets"][0] | {"version": "9" * 201}]}
+    made = run(checkout, fake, long)
+    assert isinstance(made, agent.Refused) and made.step is None and fake.calls == []
+    assert "longer than 200" in made.stopped.stopped["detail"]
+
+
+def test_long_evidence_is_cut_in_the_prompt():
+    advisory = {"advisory": "GO-1", "aliases": ["CVE-" + "1" * 300] + [f"A-{i}" for i in range(60)]}
+    unit = UNIT | {"evidence": {"advisories": [advisory]}}
+    data = json.loads(
+        re.search(r"<unit>\n(.*)\n</unit>", agent.prompt("apply", unit, INVENTORY), re.DOTALL)[1]
+    )
+    aliases = data["evidence"]["advisories"][0]["aliases"]
+    assert aliases[0] == "CVE-" + "1" * 196 + "[cut]"
+    assert len(aliases) == agent.PROMPT_ITEMS + 1 and aliases[-1] == "[11 more cut]"
+
+
+def test_git_failing_on_the_checkout_is_said_in_the_systems_words(checkout, monkeypatch):
+    def failing(*args, **kwargs):
+        raise agent.SubjectError("git ls-tree failed: fatal: bad name sk-ant-oat01-whatever")
+
+    monkeypatch.setattr(agent, "_base_tree", failing)
+    made = run(checkout, Fake())
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"] == "refused: git couldn't take back what the agent left"
