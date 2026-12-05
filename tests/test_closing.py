@@ -8,7 +8,7 @@ from test_prepare import DEP, READ_TOKEN, UNIT, on_fork, run_whole, scan_of
 from test_prepare import checked as checked  # a fixture, used by name
 from test_prepare import repos as repos  # a fixture, used by name
 
-from sdlc import closing
+from sdlc import closing, deliver
 from sdlc.dependabot import Response
 
 SECURITY_UNIT = "security-docker-python"
@@ -121,6 +121,7 @@ def test_a_pr_into_another_base_branch_is_left_to_that_branchs_runs(repos, check
         "lookup_failed",
         "not_evaluated_for_the_dependency",
         "unparseable_file",
+        "unread_file",
         "version_unknown",
     ],
 )
@@ -143,6 +144,11 @@ def test_a_partial_scan_closes_nothing_and_says_why(repos, checked, partial):
         scan["inventory"] = [{"id": "other", "current": "1", "lookup": {"state": "current"}}]
         scan["gaps"] = [{"kind": "unparseable_source", "subject": "Dockerfile", "reason": "x"}]
         why = f"{DEP} isn't in the scan, which couldn't parse Dockerfile"
+    elif partial == "unread_file":
+        # Renovate quietly skipped a file it normally reads.
+        scan["inventory"] = [{"id": "other", "current": "1", "lookup": {"state": "current"}}]
+        scan["gaps"] = [{"kind": "unsupported_source", "subject": "Dockerfile", "reason": "x"}]
+        why = f"{DEP} isn't in the scan, which didn't read Dockerfile"
     else:
         entry["current"] = None
         why = f"the version of {DEP} on the scanned commit isn't known"
@@ -153,6 +159,45 @@ def test_a_partial_scan_closes_nothing_and_says_why(repos, checked, partial):
         kept["reason"].startswith("whether its unit is gone isn't known: ")
         and why in kept["reason"]
     )
+    assert github.comments == {} and github.prs[1]["state"] == "open"
+
+
+def test_an_unpinned_install_doesnt_keep_a_pr_open(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    delivered(repo, fork_path, github)
+    scan = gone_scan(repo)
+    scan["inventory"] = [{"id": "other", "current": "1", "lookup": {"state": "current"}}]
+    scan["gaps"] = [{"kind": "unsupported_source", "subject": "Dockerfile:2", "reason": "x"}]
+    _, gone = run_whole(repo, fork_path, github, scan)
+    [closed] = gone["closed_prs"]
+    assert closed["reason"] == f"no longer selected: {DEP} is no longer declared on main"
+
+
+def test_a_skipped_lookup_counts_as_no_in_scope_update(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    delivered(repo, fork_path, github)
+    scan = gone_scan(repo)
+    scan["inventory"][0]["lookup"] = {"state": "skipped", "datasource": "docker"}
+    _, gone = run_whole(repo, fork_path, github, scan)
+    [closed] = gone["closed_prs"]
+    assert closed["reason"] == f"no longer selected: {DEP}: it has no in-scope update to batch"
+
+
+def test_a_run_older_than_the_branch_closes_nothing(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    older = git(repo, "rev-parse", "HEAD")
+    (repo / "README").write_text("newer\n")
+    git(repo, "add", "README")
+    git(repo, "commit", "--quiet", "-m", "newer")
+    delivered(repo, fork_path, github)
+    scan = gone_scan(repo)
+    scan["subject"]["commit"] = older
+    _, gone = run_whole(repo, fork_path, github, scan)
+    [kept] = gone["prs_not_closed"]
+    assert f"isn't the scanned commit {older} or one of its ancestors" in kept["reason"]
     assert github.comments == {} and github.prs[1]["state"] == "open"
 
 
@@ -300,12 +345,75 @@ def test_a_failed_close_is_recorded_and_tried_again(repos, checked):
     github.fail["PATCH"] = Response(500, {}, b'{"message": "oops"}')
     _, gone = run_whole(repo, fork_path, github, gone_scan(repo))
     [kept] = gone["prs_not_closed"]
-    assert kept["reason"].startswith("closing it failed: GitHub answered 500")
+    assert kept["reason"].startswith(
+        "its closing comment was posted, but closing it failed, so it is still open: "
+        "GitHub answered 500"
+    )
     assert TOKEN not in kept["reason"]
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "open"
 
+    # The next run finds the comment it posted, and only closes the PR.
     del github.fail["PATCH"]
     _, again = run_whole(repo, fork_path, github, gone_scan(repo))
     assert [c["unit"] for c in again["closed_prs"]] == [UNIT]
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "closed"
+
+
+def test_a_failed_comment_is_recorded_as_not_posted(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    delivered(repo, fork_path, github)
+    merged_upstream(repo)
+    github.fail["POST"] = Response(500, {}, b'{"message": "oops"}')
+    _, gone = run_whole(repo, fork_path, github, gone_scan(repo))
+    [kept] = gone["prs_not_closed"]
+    assert kept["reason"].startswith("closing it failed: GitHub answered 500")
+    assert github.comments == {} and github.prs[1]["state"] == "open"
+
+
+def test_another_accounts_comment_with_the_marker_doesnt_count():
+    github = FakeGitHub()
+    github.add(1, f"sdlc/{UNIT}")
+    real = github.__call__
+
+    def with_foreign_comment(method, url, token, payload=None):
+        if method == "GET" and url.split("?")[0].endswith("/issues/1/comments"):
+            body = deliver.CLOSING_MARKER + "\nfake"
+            return Response(200, {}, json.dumps([{"user": {"login": "x"}, "body": body}]).encode())
+        return real(method, url, token, payload)
+
+    close(with_foreign_comment)
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "closed"
+
+
+def close(send):
+    fork = deliver.fork_for(SUBJECT, ACCOUNT)
+    deliver.close_pr(fork, "main", 1, UNIT, "0" * 40, "gone", TOKEN, send=send)
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda pr: pr.update(state="closed"), "it isn't open"),
+        (
+            lambda pr: pr["head"]["repo"].update(full_name=f"{ACCOUNT}/other"),
+            f"its head isn't on {ACCOUNT}/demo",
+        ),
+        (lambda pr: pr.update(user="someone"), f"{ACCOUNT} didn't open it"),
+        (lambda pr: pr.update(head="sdlc/x"), "it isn't from"),
+        (lambda pr: pr["head"].update(repo=[]), "it isn't from"),
+    ],
+)
+def test_a_pr_that_isnt_ours_to_close_is_refused(change, why):
+    github = FakeGitHub()
+    github.add(1, f"sdlc/{UNIT}")
+    change(github.prs[1])
+    github.view = lambda pr: (
+        pr | ({"head": pr["head"] | {"sha": "0" * 40}} if isinstance(pr["head"], dict) else {})
+    )
+    with pytest.raises(deliver.NotOurs, match=why):
+        close(github)
+    assert github.writes() == []
 
 
 def test_a_scan_without_dependencies_closes_nothing(repos, checked):

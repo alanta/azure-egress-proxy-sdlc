@@ -60,6 +60,11 @@ CREDENTIAL_HELPER = (
 GITHUB = "https://github.com"
 # How git says a push was refused by its lease, or because the branch moved.
 _STALE = re.compile(r"\(stale info\)|\[rejected\]|\(fetch first\)|\(non-fast-forward\)")
+# The first line of every closing comment, hidden when GitHub renders it, by which a later
+# run finds the comment an earlier run posted before its close failed.
+CLOSING_MARKER = "<!-- sdlc:closing -->"
+# How many pages of a PR's comments are read before the answer counts as incomplete.
+COMMENT_PAGES = 20
 _REFSPEC = re.compile(r"^([0-9a-f]{40}):refs/heads/(sdlc/[^\s:]+)$")
 
 Send = Callable[[str, str, str, dict[str, Any] | None], Response]
@@ -79,6 +84,14 @@ class PushRefused(DeliveryError):
 
 class NotOurs(DeliveryError):
     """A PR to close isn't, or is no longer, one the system opened and may close."""
+
+
+class CloseFailed(DeliveryError):
+    """Closing a PR failed. `commented` says whether its closing comment is on it."""
+
+    def __init__(self, message: str, commented: bool) -> None:
+        super().__init__(message)
+        self.commented = commented
 
 
 class LeaseRefused(DeliveryError):
@@ -418,17 +431,25 @@ def _from(pr: Any, fork: Fork, branch: str, base_branch: str) -> bool:
     """Whether an answer's PR is from the fork's branch into the subject's base branch."""
     if not isinstance(pr, dict):
         return False
-    head, base = pr.get("head") or {}, pr.get("base") or {}
-    owner = ((head.get("repo") or {}).get("owner") or {}).get("login")
-    into = (base.get("repo") or {}).get("full_name")
+    owner = _at(pr, "head", "repo", "owner", "login")
+    into = _at(pr, "base", "repo", "full_name")
     return (
-        head.get("ref") == branch
-        and base.get("ref") == base_branch
+        _at(pr, "head", "ref") == branch
+        and _at(pr, "base", "ref") == base_branch
         and isinstance(owner, str)
         and owner.casefold() == fork.account.casefold()
         and isinstance(into, str)
         and into.casefold() == fork.subject.casefold()
     )
+
+
+def _at(value: Any, *keys: str) -> Any:
+    """The value at a path of keys in an answer, or None where the path isn't objects."""
+    for key in keys:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
 
 
 def _number(pr: Any) -> int:
@@ -451,7 +472,9 @@ def close_pr(
 ) -> None:
     """Comment on the unit's PR, then close it. Before either, GitHub must confirm that the PR
     is still open at `head`, from the unit's branch on the fork into `base`, and was opened by
-    the machine account. Raises NotOurs when it isn't, DeliveryError when a call fails."""
+    the machine account. The comment isn't posted again when the machine account's closing
+    comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
+    PR isn't closed, saying whether the closing comment is on it."""
     branch = branch_name(unit_name)
     url = f"{API}/repos/{fork.subject}/pulls/{number}"
     pr = _call(send, "GET", url, token)
@@ -459,24 +482,59 @@ def close_pr(
     if why:
         raise NotOurs(f"PR #{number} isn't closed: {why}.")
     comments = f"{API}/repos/{fork.subject}/issues/{number}/comments"
-    _call(send, "POST", comments, token, {"body": cut(comment)}, ok=(201,))
-    closed = _call(send, "PATCH", url, token, {"state": "closed"})
+    try:
+        commented = _commented(send, comments, token, fork.account)
+    except DeliveryError as error:
+        raise CloseFailed(str(error), commented=False) from error
+    if not commented:
+        body = f"{CLOSING_MARKER}\n{comment}"
+        try:
+            _call(send, "POST", comments, token, {"body": cut(body)}, ok=(201,))
+        except DeliveryError as error:
+            raise CloseFailed(str(error), commented=False) from error
+    try:
+        closed = _call(send, "PATCH", url, token, {"state": "closed"})
+    except DeliveryError as error:
+        raise CloseFailed(str(error), commented=True) from error
     if not isinstance(closed, dict) or closed.get("state") != "closed":
-        raise DeliveryError(f"GitHub didn't close PR #{number}.")
+        raise CloseFailed(f"GitHub didn't close PR #{number}.", commented=True)
+
+
+def _commented(send: Send, comments: str, token: str, account: str) -> bool:
+    """Whether the machine account's closing comment is already on the PR. Raises
+    DeliveryError when the comments can't all be read."""
+    for page in range(1, COMMENT_PAGES + 1):
+        found = _call(send, "GET", f"{comments}?per_page=100&page={page}", token)
+        if not isinstance(found, list):
+            raise DeliveryError("GitHub's answer for the PR's comments isn't a list.")
+        for each in found:
+            user = each.get("user") if isinstance(each, dict) else None
+            login = user.get("login") if isinstance(user, dict) else None
+            body = each.get("body") if isinstance(each, dict) else None
+            if (
+                isinstance(login, str)
+                and login.casefold() == account.casefold()
+                and isinstance(body, str)
+                and body.startswith(CLOSING_MARKER)
+            ):
+                return True
+        if len(found) < 100:
+            return False
+    raise DeliveryError(f"The PR has more than {COMMENT_PAGES * 100} comments to read.")
 
 
 def _not_ours(pr: Any, fork: Fork, branch: str, base: str, head: str) -> str | None:
     """Why a PR isn't one the system may close, or None when it is."""
     if not _from(pr, fork, branch, base):
         return f"it isn't from {fork.account}:{branch} into {base}"
-    opened_by = (pr.get("user") or {}).get("login")
+    opened_by = _at(pr, "user", "login")
     if not (isinstance(opened_by, str) and opened_by.casefold() == fork.account.casefold()):
         return f"{fork.account} didn't open it"
-    repo = (pr["head"].get("repo") or {}).get("full_name")
+    repo = _at(pr, "head", "repo", "full_name")
     if not (isinstance(repo, str) and repo.casefold() == fork.repository.casefold()):
         return f"its head isn't on {fork.repository}"
     if pr.get("state") != "open":
         return "it isn't open"
-    if pr["head"].get("sha") != head:
+    if _at(pr, "head", "sha") != head:
         return "its head moved since this run read it"
     return None

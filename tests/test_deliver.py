@@ -419,6 +419,11 @@ class FakeGitHub:
             number = int(path.rsplit("/", 1)[1])
             if number in self.prs:
                 return ok(self.view(self.prs[number]))
+        if method == "GET" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
+            number = int(path.split("/")[-2])
+            page = int(parse_qs(parts.query).get("page", ["1"])[0])
+            bodies = self.comments.get(number, []) if page == 1 else []
+            return ok([{"user": {"login": ACCOUNT}, "body": body} for body in bodies])
         if method == "POST" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
             number = int(path.split("/")[-2])
             self.comments.setdefault(number, []).append(payload["body"])

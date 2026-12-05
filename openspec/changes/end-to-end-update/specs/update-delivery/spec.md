@@ -48,7 +48,7 @@ A PR SHALL be closed when its unit is no longer selected, with a comment giving 
 
 #### Scenario: The scan can't tell whether the unit is gone
 
-- **WHEN** a unit isn't selected, but the open PRs couldn't all be listed, or the scan couldn't evaluate the unit's reason or look up one of its dependencies
+- **WHEN** a unit isn't selected, but the open PRs couldn't all be listed, or the scan couldn't evaluate the unit's reason, look up one of its dependencies, or parse or read a file while one of them is missing, or the unit's branch was built on a commit after the scanned one
 - **THEN** its PR is left open, and the record says why
 
 ### Requirement: Read CI results back
