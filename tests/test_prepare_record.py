@@ -56,6 +56,22 @@ def test_closing_says_why_exactly_when_it_wasnt_done(record, closing):
     assert validate_prepare_record(record) != []
 
 
+@pytest.mark.parametrize(
+    ("directive", "old", "new"),
+    [
+        ("go", "1.25.14", "1.26.0"),
+        ("go", "1.9.0", "1.10"),  # Go's order, where a string comparison says otherwise
+        ("go", "1.26", "1.26rc1"),
+        ("toolchain", None, "go1.26.0"),
+        ("toolchain", "go1.26rc2", "go1.26.0"),
+    ],
+)
+def test_a_go_directive_raise_in_gos_order_passes(record, directive, old, new):
+    raised = unit(record, "checks_failed")["check"]["directive_raises"][0]
+    raised.update(directive=directive, to=new, **{"from": old})
+    assert validate_prepare_record(record) == []
+
+
 def test_an_empty_run_passes(record):
     record.update(units=[], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
     assert validate_prepare_record(record) == []
@@ -357,6 +373,58 @@ def unit_named(record, name):
             "review mark that disagrees with its paths",
             lambda r: unit(r, "checks_pending")["check"].update(needs_review=False),
             "disagrees with review_paths",
+        ),
+        (
+            "Go directive raise without the review mark",
+            lambda r: unit(r, "checks_failed")["check"].update(needs_review=False),
+            "disagrees with review_paths and directive_raises",
+        ),
+        (
+            "Go directive raise that lowers it",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
+                {"from": "1.26.0", "to": "1.26"}
+            ),
+            "'1.26.0' to '1.26' isn't a raise",
+        ),
+        (
+            "go directive raise from no go line",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
+                {"from": None}
+            ),
+            "None is not of type 'string'",
+        ),
+        (
+            "raise of a directive Go's tooling doesn't raise",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
+                directive="godebug"
+            ),
+            "is not one of",
+        ),
+        (
+            "Go directive raise to a version Go doesn't order",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(to="1.26.x"),
+            "not a go directive's version in Go's order",
+        ),
+        (
+            "toolchain raise without go in front",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
+                directive="toolchain", to="1.26.0", **{"from": None}
+            ),
+            "not a toolchain directive's version in Go's order",
+        ),
+        (
+            "Go directive raise of a file that didn't change",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
+                file="proxy/go.mod"
+            ),
+            "isn't a changed go.mod",
+        ),
+        (
+            "Go directive raise listed twice",
+            lambda r: unit(r, "checks_failed")["check"]["directive_raises"].append(
+                dict(unit(r, "checks_failed")["check"]["directive_raises"][0])
+            ),
+            "is listed twice",
         ),
         (
             "closed PR of a selected unit",

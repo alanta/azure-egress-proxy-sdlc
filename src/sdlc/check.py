@@ -10,9 +10,15 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   as Direct, hashes included. One that appears or disappears is a change too, and so is a
   second declaration of the same name in a file. A lock file's entry for a NuGet target may
   follow it to its version, but not change how it is locked;
-- every directive of every go.mod other than its requirements (`module`, `go`, `toolchain`,
-  `replace`, `exclude`, `retract`, `godebug`, `tool`, ...) is as it was: a newer language
-  version makes the update a lifecycle move, and the others change what a build resolves;
+- every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
+  `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
+  The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
+  version order (`gover`), and only by Go's tooling: every commit of the change that moves one
+  must be an applier step, whose only edits are its targets' recorded lines, so the move is
+  what `go mod tidy` made the updated module graph need. Lowering either, removing
+  `toolchain`, or a raise by any other step fails, and a version Go's order doesn't know is
+  unknown. Each raise is listed, and marks the change "needs review": CI, the Dockerfiles' Go
+  images and developers' machines all need the newer Go;
 - no lock file locks a package older than the version declared for it, where the base didn't.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
@@ -38,7 +44,7 @@ a dependency and a version, or one the base inventory doesn't show at its curren
 
 Apart from the check, the changed paths come from git, and those that steer CI, deployment, the
 build or dependency resolution mark the change "needs review", whatever the check says: see
-`review_paths`.
+`review_paths`. A Go directive raise marks it too.
 """
 
 import json
@@ -55,7 +61,7 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import renovate
+from sdlc import branch, gover, renovate
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -79,6 +85,8 @@ TRANSITIVE_TYPES = ("Transitive", "CentralTransitive")
 LOCK_DETAILS = ("requested", "contentHash", "dependencies")
 # Renovate's gomod dependency types of go.mod's version directives, by the directive's name.
 DIRECTIVES = {"golang": "go", "toolchain": "toolchain"}
+# go.mod's version directives, which Go's tooling raises when an updated module needs a newer Go.
+VERSION_DIRECTIVES = tuple(DIRECTIVES.values())
 # A version as NuGet and Go write them: numbers, a pre-release and build metadata.
 SEMVER = re.compile(r"^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
@@ -222,6 +230,7 @@ def check(
     base_commit, head_commit = (_commit(checkout, ref) for ref in (base, head))
     paths = changed_paths(checkout, base_commit, head_commit)
     compared: list[str] = []
+    raises: list[dict[str, Any]] = []
     try:
         if not targets:
             raise Unavailable("the unit has no targets to check")
@@ -233,8 +242,9 @@ def check(
             else inventory_at(checkout, base_commit, policy)
         )
         after = inventory_at(checkout, head_commit, policy)
-        compared, failures, moved = compare(before, after, targets)
+        compared, failures, moved, raises = compare(before, after, targets)
         target_lines = _target_lines(before, targets)
+        failures += raised_by_tooling(checkout, base_commit, head_commit, raises)
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
         target_lines = {}
@@ -246,8 +256,9 @@ def check(
         "failures": failures,
         "changed_paths": paths,
         "transitive_changes": moved,
-        "needs_review": bool(review),
+        "needs_review": bool(review or raises),
         "review_paths": review,
+        "directive_raises": raises,
     }
 
 
@@ -496,10 +507,15 @@ def parse_go_mod(checkout: Path, file: str) -> GoMod:
     A requirement is marked indirect by `// indirect` (or `// indirect; ...`, as the go command
     reads it). Every other line, in a block or not, is a directive with its words, comments
     left out."""
+    return parse_go_mod_text(_read(checkout, file), file)
+
+
+def parse_go_mod_text(text: str, file: str) -> GoMod:
+    """parse_go_mod on a go.mod's text."""
     requirements = []
     directives = []
     block = None
-    for line in _read(checkout, file).splitlines():
+    for line in text.splitlines():
         code, comment = _split_comment(line)
         words = [w.strip('"`') for w in code.split()]
         if not words:
@@ -664,9 +680,10 @@ def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
 
 def compare(
     base: Inventory, branch: Inventory, targets: list[dict[str, Any]]
-) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
-    """The ids compared, every failure of the change against its base, and the transitive
-    changes it accepted."""
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The ids compared, every failure of the change against its base, the transitive changes
+    it accepted, and the raises of go.mod's version directives, which only Go's tooling may
+    make (raised_by_tooling)."""
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     for problem in sorted(branch.problems - base.problems):
@@ -706,7 +723,8 @@ def compare(
         if before.directive:
             moving.add((before.file, before.directive))
 
-    failures += _go_mods(base, branch, moving)
+    directive_failures, raises = _go_mods(base, branch, moving)
+    failures += directive_failures
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
@@ -759,13 +777,17 @@ def compare(
                 f"{found.framework}, older than the {found.declared} declared for it",
             }
         )
-    return compared, failures, moved
+    return compared, failures, moved, raises
 
 
-def _go_mods(base: Inventory, branch: Inventory, moving: set[tuple[str, str]]) -> list[dict]:
-    """Every directive of every go.mod that changed, except one a target moves; and unknown for
-    a changed go.mod Renovate read on neither side, whose requirements nobody compared."""
+def _go_mods(
+    base: Inventory, branch: Inventory, moving: set[tuple[str, str]]
+) -> tuple[list[dict], list[dict]]:
+    """Every directive of every go.mod that changed, except one a target moves and a raise of a
+    version directive, which is returned apart; and unknown for a changed go.mod Renovate read
+    on neither side, whose requirements nobody compared."""
     failures = []
+    raises = []
     for file in sorted(set(base.go_mods) | set(branch.go_mods)):
         before, after = base.go_mods.get(file), branch.go_mods.get(file)
         if before == after:
@@ -779,9 +801,99 @@ def _go_mods(base: Inventory, branch: Inventory, moving: set[tuple[str, str]]) -
         for name in sorted({d for d, _ in old} | {d for d, _ in new}):
             was = [words for d, words in old if d == name]
             now = [words for d, words in new if d == name]
-            if was != now and (file, name) not in moving:
+            if was == now or (file, name) in moving:
+                continue
+            if name not in VERSION_DIRECTIVES:
                 failures.append(_other(f"gomod:{file}:{name}", _directive(name, file, was, now)))
+                continue
+            failure, raised = _version_move(file, name, was, now)
+            failures += [failure] if failure else []
+            raises += [raised] if raised else []
+    return failures, raises
+
+
+def _version_move(
+    file: str, name: str, was: list[str], now: list[str]
+) -> tuple[dict | None, dict | None]:
+    """A `go` or `toolchain` directive that changed: a raise, as the record lists it, or the
+    failure. Only a raise in Go's version order passes, or a `toolchain` line that appears."""
+    dep_id = f"gomod:{file}:{name}"
+    detail = _directive(name, file, was, now)
+    if len(was) > 1 or len(now) > 1 or not now or (not was and name != "toolchain"):
+        return _other(dep_id, detail), None
+    old, new = (was[0] if was else None), now[0]
+    keys = {}
+    for value in (old, new):
+        if value is not None:
+            keys[value] = gover.directive_key(name, value)
+            if keys[value] is None:
+                return _unknown(
+                    f"{detail}, and {value} isn't a Go version the check can order"
+                ), None
+    if old is not None and keys[new] < keys[old]:
+        return _other(
+            dep_id, f"the {name} directive in {file} is lowered from {old} to {new}"
+        ), None
+    if old is not None and keys[new] == keys[old]:
+        return _other(dep_id, detail), None
+    return None, {"file": file, "directive": name, "from": old, "to": new}
+
+
+def raised_by_tooling(
+    checkout: Path, base: str, head: str, raises: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The failures of raises Go's tooling didn't make. Every commit between the base and the
+    change that moves a raised directive must be an applier step: the applier edits only its
+    targets' recorded lines, which a version directive isn't unless a target moves it, and
+    leaves the rest to `go mod tidy`, which raises a directive only to what the updated module
+    graph needs. The agent's step fails; a commit that isn't a step says nothing about who
+    made it, so it is unknown. Raises SubjectError when git can't read the
+    commits."""
+    if not raises:
+        return []
+    if _git("rev-list", "--merges", f"{base}..{head}", cwd=checkout).strip():
+        return [_unknown("the change has a merge commit, so who raised a Go directive is unknown")]
+    commits = _git("rev-list", "--reverse", f"{base}..{head}", cwd=checkout).split()
+    failures = []
+    for raised in raises:
+        file, name = raised["file"], raised["directive"]
+        before = _directive_at(checkout, base, file, name)
+        for commit in commits:
+            now = _directive_at(checkout, commit, file, name)
+            if now == before:
+                continue
+            before = now
+            try:
+                message = _git("log", "-1", "--format=%B", commit, cwd=checkout)
+                kind = branch.parse(message)["step"].get("kind")
+            except ValueError:
+                kind = None
+            where = f"the {name} directive in {file}"
+            if kind == "applier":
+                continue
+            if kind == "agent":
+                failures.append(
+                    _other(
+                        f"gomod:{file}:{name}",
+                        f"{where} is moved by the agent step of commit {commit[:12]}, "
+                        "not by the applier's Go tooling",
+                    )
+                )
+            else:
+                failures.append(
+                    _unknown(f"commit {commit[:12]} moves {where} and isn't a step of the change")
+                )
+            break
     return failures
+
+
+def _directive_at(checkout: Path, commit: str, file: str, name: str) -> list[str] | None:
+    """A go.mod directive's values at a commit, or None when the file isn't there."""
+    try:
+        text = _git("show", f"{commit}:{file}", cwd=checkout)
+    except SubjectError:
+        return None
+    return [words for d, words in parse_go_mod_text(text, file).directives if d == name]
 
 
 def _directive(name: str, file: str, was: list[str], now: list[str]) -> str:

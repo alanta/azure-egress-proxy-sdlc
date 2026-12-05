@@ -76,7 +76,8 @@
           }
         ],
         "needs_review": false,
-        "review_paths": []
+        "review_paths": [],
+        "directive_raises": []
       },
       "ci": {
         "state": "passed",
@@ -161,8 +162,16 @@
           "go.sum"
         ],
         "transitive_changes": [],
-        "needs_review": false,
-        "review_paths": []
+        "needs_review": true,
+        "review_paths": [],
+        "directive_raises": [
+          {
+            "file": "go.mod",
+            "directive": "go",
+            "from": "1.25.14",
+            "to": "1.26.0"
+          }
+        ]
       },
       "ci": {
         "state": "failed",
@@ -266,7 +275,8 @@
         "needs_review": true,
         "review_paths": [
           ".github/workflows/build.yml"
-        ]
+        ],
+        "directive_raises": []
       },
       "ci": {
         "state": "pending",
@@ -338,7 +348,8 @@
         ],
         "transitive_changes": [],
         "needs_review": false,
-        "review_paths": []
+        "review_paths": [],
+        "directive_raises": []
       },
       "ci": {
         "state": "unknown",
@@ -419,7 +430,8 @@
         ],
         "transitive_changes": [],
         "needs_review": false,
-        "review_paths": []
+        "review_paths": [],
+        "directive_raises": []
       }
     },
     {
@@ -495,7 +507,8 @@
         ],
         "transitive_changes": [],
         "needs_review": false,
-        "review_paths": []
+        "review_paths": [],
+        "directive_raises": []
       }
     }
   ],

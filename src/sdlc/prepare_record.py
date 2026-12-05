@@ -8,6 +8,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from sdlc import gover
+
 SCHEMA_VERSION = "1"
 
 # The diff policy: a change to a file that steers CI, deployment, the build or dependency
@@ -322,6 +324,31 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
         p in changed and (p in flagged or is_guarded(p)) for p in listed
     ):
         problems.append(f"{path}.review_paths: not the changed paths that need review")
-    if check["needs_review"] != bool(check["review_paths"]):
-        problems.append(f"{path}.needs_review: disagrees with review_paths")
+    raises = check["directive_raises"]
+    if check["needs_review"] != bool(check["review_paths"] or raises):
+        problems.append(f"{path}.needs_review: disagrees with review_paths and directive_raises")
+    seen: set[tuple[str, str]] = set()
+    for j, raised in enumerate(raises):
+        problems += _raise_problems(raised, check, seen, f"{path}.directive_raises[{j}]")
+    return problems
+
+
+def _raise_problems(
+    raised: dict[str, Any], check: dict[str, Any], seen: set[tuple[str, str]], where: str
+) -> list[str]:
+    """A raise is of a changed go.mod, listed once, and moves its directive up in Go's version
+    order."""
+    problems = []
+    file, directive = raised["file"], raised["directive"]
+    if file.rsplit("/", 1)[-1] != "go.mod" or file not in check["changed_paths"]:
+        problems.append(f"{where}.file: {file!r} isn't a changed go.mod")
+    if (file, directive) in seen:
+        problems.append(f"{where}: the {directive} directive of {file!r} is listed twice")
+    seen.add((file, directive))
+    old, new = raised["from"], raised["to"]
+    keys = {v: gover.directive_key(directive, v) for v in (old, new) if v is not None}
+    if any(k is None for k in keys.values()):
+        problems.append(f"{where}: not a {directive} directive's version in Go's order")
+    elif old is not None and not keys[old] < keys[new]:
+        problems.append(f"{where}: {old!r} to {new!r} isn't a raise")
     return problems

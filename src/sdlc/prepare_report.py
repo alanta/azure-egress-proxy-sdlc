@@ -199,9 +199,21 @@ def _check(check: dict[str, Any]) -> list[str]:
             f"  - transitive change: {text(c['name'])} {move} "
             f"({text(c['file'])}, {text(c['dependency'])})"
         )
+    for r in check["directive_raises"]:
+        lines.append(f"  - Go directive raised: {raise_text(r)}")
     if check["needs_review"]:
-        lines.append(f"  - needs review: {_paths(check['review_paths'])}")
+        why = [_paths(check["review_paths"])] if check["review_paths"] else []
+        why += ["the Go directive raise"] if check["directive_raises"] else []
+        lines.append(f"  - needs review: {'; '.join(why)}")
     return lines
+
+
+def raise_text(raised: dict[str, Any]) -> str:
+    """A raise of a go.mod version directive, as the report and the PR body say it."""
+    old = "no toolchain line" if raised["from"] is None else text(raised["from"])
+    return (
+        f"{text(raised['directive'])} in {text(raised['file'])} from {old} to {text(raised['to'])}"
+    )
 
 
 def _ci(ci: dict[str, Any]) -> list[str]:

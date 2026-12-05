@@ -112,6 +112,7 @@ def checked(monkeypatch):
             "transitive_changes": [],
             "needs_review": bool(review),
             "review_paths": review,
+            "directive_raises": [],
         }
 
     monkeypatch.setattr(prepare.check, "check", fake_check)

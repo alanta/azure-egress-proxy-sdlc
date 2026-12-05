@@ -179,6 +179,17 @@ def test_the_review_mark_names_its_paths(record):
     assert "needs review: .github/workflows/build.yml" in render(record)
 
 
+def test_a_go_directive_raise_is_listed_and_marks_review(record):
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "Go directive raised: go in go.mod from 1.25.14 to 1.26.0" in sec
+    assert "needs review: the Go directive raise" in sec
+
+    raised = record["units"][1]["check"]["directive_raises"]
+    raised.append({"file": "go.mod", "directive": "toolchain", "from": None, "to": "go1.26.1"})
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "toolchain in go.mod from no toolchain line to go1.26.1" in sec
+
+
 def test_untrusted_text_is_escaped_in_every_free_text_field(record):
     evil = "<b>x</b> *bold* [x](http://evil.example) @user"
     shown = text(evil)

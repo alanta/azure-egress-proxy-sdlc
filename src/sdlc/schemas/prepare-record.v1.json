@@ -441,6 +441,7 @@
         "changed_paths",
         "needs_review",
         "review_paths",
+        "directive_raises",
         "transitive_changes"
       ],
       "description": "The re-scan of the change compared with the scan's inventory, and the diff policy.",
@@ -594,11 +595,51 @@
         },
         "needs_review": {
           "type": "boolean",
-          "description": "Whether the change touches .github/workflows/ or infra/."
+          "description": "Whether the change needs review: it changes a path the diff policy names, or raises a go.mod version directive."
         },
         "review_paths": {
           "$ref": "#/$defs/paths",
           "description": "The changed paths that made it need review."
+        },
+        "directive_raises": {
+          "type": "array",
+          "description": "Every go or toolchain directive of a go.mod that Go's tooling raised while applying the update, in Go's version order. A toolchain line that appeared has no from.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "directive", "from", "to"],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "directive": {
+                "enum": ["go", "toolchain"]
+              },
+              "from": {
+                "type": ["string", "null"],
+                "minLength": 1
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "if": {
+              "properties": {
+                "directive": {
+                  "const": "go"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "from": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       },
       "allOf": [

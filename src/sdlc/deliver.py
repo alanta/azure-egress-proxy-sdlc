@@ -339,6 +339,13 @@ def body(unit: dict[str, Any], selected: dict[str, Any], scan: dict[str, Any]) -
         paths = unit.get("check", {}).get("review_paths", [])
         if paths:
             why.append("it changes " + ", ".join(report.text(p) for p in paths))
+        raises = unit.get("check", {}).get("directive_raises", [])
+        if raises:
+            why.append(
+                "Go's tooling raised "
+                + ", ".join(prepare_report.raise_text(r) for r in raises)
+                + ", so CI, the Dockerfiles' Go images and developers' machines need that Go"
+            )
         if any(s["kind"] == "agent" for s in unit["steps"]):
             why.append("the agent made part of it")
         lines += [f"**Needs review:** {'; '.join(why)}.", ""]

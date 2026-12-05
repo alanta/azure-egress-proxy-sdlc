@@ -688,6 +688,7 @@ def prepared(needs_review=False, agent=False):
             "transitive_changes": [],
             "needs_review": needs_review,
             "review_paths": ["Dockerfile"] if needs_review else [],
+            "directive_raises": [],
         },
     }
 
@@ -711,6 +712,25 @@ def test_the_title_carries_the_review_mark_where_it_applies(needs_review, agent,
         assert "The agent made changes: yes" in body
     else:
         assert "The agent made changes: no" in body
+
+
+def test_a_go_directive_raise_marks_the_title_and_says_why_in_the_body():
+    unit = prepared()
+    unit["check"].update(
+        needs_review=True,
+        directive_raises=[
+            {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+        ],
+    )
+    assert deliver.title(unit).startswith("[needs review] ")
+    record, selected = scan_record()
+    body = deliver.body(unit, selected, record)
+    assert (
+        "**Needs review:** Go's tooling raised go in proxy/go.mod from 1.25.14 to 1.26.0, so CI, "
+        "the Dockerfiles' Go images and developers' machines need that Go." in body
+    )
+    assert "Go directive raised: go in proxy/go.mod from 1.25.14 to 1.26.0" in body
+    assert body == deliver.body(unit, selected, record)
 
 
 def test_the_body_holds_the_reason_evidence_targets_and_check():

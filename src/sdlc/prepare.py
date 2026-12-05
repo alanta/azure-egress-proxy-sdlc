@@ -215,6 +215,7 @@ def _unknown_check(detail: str) -> dict[str, Any]:
         "transitive_changes": [],
         "needs_review": False,
         "review_paths": [],
+        "directive_raises": [],
     }
 
 
