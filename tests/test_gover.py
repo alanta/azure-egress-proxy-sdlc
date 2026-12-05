@@ -42,6 +42,9 @@ def test_versions_follow_gos_order():
         "1.26.0.1",
         "go1.26.0",
         "1.26 ",
+        "1.2\u0665",  # an Arabic-Indic digit five
+        "1.26.0\n",
+        "go1.26.0\n",
     ],
 )
 def test_a_value_that_isnt_a_go_version_has_no_place(value):
@@ -51,7 +54,15 @@ def test_a_value_that_isnt_a_go_version_has_no_place(value):
 def test_a_toolchain_is_go_and_a_version():
     assert toolchain_key("go1.26.0") == key("1.26.0")
     assert toolchain_key("go1.26rc1") == key("1.26rc1")
-    for value in ("1.26.0", "go1.26.0-custom", "go1.26.0+auto", "gccgo-go1.26.0", "default"):
+    for value in (
+        "1.26.0",
+        "go1.26.0\n",
+        "go1.2\u0665",
+        "go1.26.0-custom",
+        "go1.26.0+auto",
+        "gccgo-go1.26.0",
+        "default",
+    ):
         assert toolchain_key(value) is None
 
 
