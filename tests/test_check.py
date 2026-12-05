@@ -1639,3 +1639,11 @@ def test_go_mod_comment_markers_inside_quotes_are_not_comments(tmp_path):
     parsed = parse_go_mod(tmp_path, "go.mod")
     assert ("replace", "a => ../x//y") in parsed.directives
     assert parsed.requirements == (("a", "v1.0.0", True),)
+
+
+def test_a_target_line_change_with_a_new_mode_is_beyond(tmp_path):
+    path, base = review_repo(tmp_path, **{"Directory.Packages.props": PACKAGES})
+    lines = {"Directory.Packages.props": {2: [("1.0.0", "1.1.0")]}}
+    (path / "Directory.Packages.props").write_text(PACKAGES.replace("1.0.0", "1.1.0"))
+    (path / "Directory.Packages.props").chmod(0o755)
+    assert review(path, base, lines) == ["Directory.Packages.props"]

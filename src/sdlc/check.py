@@ -302,18 +302,12 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 def _beyond(checkout: Path, base: str, head: str, path: str, allowed: Replacements | None) -> bool:
     """Whether the file changed in any way but the targets' versions replaced on `allowed`
-    lines (base line numbers). Every changed line must equal its base line with, for each
-    target on that line, its old version, found exactly once, replaced by the new. Anything
-    git shows no hunk for, such as a change of mode, counts as beyond."""
+    lines (base line numbers): see `beyond_targets`."""
     try:
         out = _git(
             "--literal-pathspecs",
             "diff",
-            "-U0",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
+            *DIFF_OPTIONS,
             base,
             head,
             "--",
@@ -322,12 +316,39 @@ def _beyond(checkout: Path, base: str, head: str, path: str, allowed: Replacemen
         )
     except UnicodeDecodeError:
         return True
+    return beyond_targets(out, allowed)
+
+
+# How a diff of one file is asked for when its lines are compared with the targets' lines.
+DIFF_OPTIONS = ("-U0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+# Lines of a diff's header that say the file changed in a way no hunk shows.
+NOT_A_LINE_CHANGE = (
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "Binary files ",
+    "GIT binary patch",
+    "similarity index ",
+    "rename ",
+    "copy ",
+)
+
+
+def beyond_targets(diff: str, allowed: Replacements | None) -> bool:
+    """Whether a `git diff` of one file (with DIFF_OPTIONS) changes it in any way but the
+    targets' versions replaced on `allowed` lines (base line numbers). Every changed line
+    must equal its base line with, for each target on that line, its old version, found
+    exactly once, replaced by the new. A change of mode, an added or removed file, a binary
+    change, or anything else git shows no hunk for counts as beyond."""
     if not allowed:
         return True
-    lines = out.split("\n")
+    lines = diff.split("\n")
     seen = False
     at = 0
     while at < len(lines):
+        if not seen and lines[at].startswith(NOT_A_LINE_CHANGE):
+            return True
         hunk = HUNK.match(lines[at])
         at += 1
         if not hunk:
@@ -343,7 +364,7 @@ def _beyond(checkout: Path, base: str, head: str, path: str, allowed: Replacemen
             elif lines[at][:1] == "+":
                 added.append(lines[at][1:])
             at += 1
-        if old_count == 0 or old_count != new_count:
+        if old_count == 0 or old_count != new_count or len(removed) != len(added):
             return True
         for offset, (was, now) in enumerate(zip(removed, added, strict=True)):
             if _replaced(was, allowed.get(start + offset)) != now:
