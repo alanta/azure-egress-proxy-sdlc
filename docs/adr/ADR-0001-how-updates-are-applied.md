@@ -87,7 +87,7 @@ Run the pinned Renovate image with `platform=github`, the read-only token as `to
 * Clear pickup point: an agent starts from the fork branch, the unit and the failed check results.
 
 **Con:**
-* `forkToken` has to be a classic personal access token. Fine-grained tokens can't contribute to public repositories where the user isn't a member. A classic token with `public_repo` scope is broad, so it needs a dedicated machine account that owns nothing else and isn't a collaborator on the subject.
+* `forkToken` has to be a classic personal access token. Fine-grained tokens can't contribute to public repositories where the user isn't a member. A classic token that can push changes under `.github/workflows/` needs the `workflow` scope, which GitHub's form only grants with `repo`. That is broad, so it needs a dedicated machine account that owns nothing but its fork and isn't a collaborator anywhere, which leaves the fork as the only repository the token can write to.
 * Every run makes PRs on the subject. Until Dependabot is retired, the subject gets duplicate PRs alongside Dependabot's.
 * Evidence depends on GitHub Actions running. The first PR's workflows need a maintainer's approval, because the machine account is a first-time contributor.
 * The machine that holds the token becomes part of the open question of where the system runs. Until then it has to sit somewhere trusted, such as a keyring, like the scan token.
@@ -164,7 +164,7 @@ Option 1 was the best of the options that make no writes at all. It was not chos
 
 ### Consequences
 * Slice 2 no longer needs a local check runner or a path-to-check map. "Which outputs were validated" comes from the PR's check results, and the CI gaps fixed in the subject's #100 become essential.
-* A dedicated machine account with a classic `public_repo` token, its fork, and a trusted place to keep the token are needed. The runtime research change has to take this credential into account.
+* A dedicated machine account with a classic `repo` and `workflow` token, its fork, and a trusted place to keep the token are needed. The runtime research change has to take this credential into account.
 * The subject gets draft PRs from the system alongside Dependabot's. This should be measured, and should feed into when Dependabot's version updates are switched off.
 * A maintainer approves the machine account's first workflow run.
 * The system drives Renovate with a config generated for each run, as the scan already does. Our code decides which units to prepare and switches everything else off. Renovate only makes the change and opens the PR, so the decisions stay in code we test and record.

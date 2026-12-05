@@ -4,7 +4,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 
 ## 1. Prerequisites (the maintainer)
 
-- [x] 1.1 Create the machine account, and fork the subject into it. Create its classic token with only the `public_repo` scope, and store it in the GNOME keyring. Verify that the token can push to the fork, and that `GET /repos/alanta/azure-egress-proxy/collaborators/<account>` doesn't list the account.
+- [x] 1.1 Create the machine account, and fork the subject into it. Create its classic token with only the `repo` and `workflow` scopes (`workflow` to push changes under `.github/workflows/`; GitHub's form forces `repo` with it), and store it in the GNOME keyring. Verify that the token can push to the fork, and that `GET /repos/alanta/azure-egress-proxy/collaborators/<account>` doesn't list the account.
 - [x] 1.2 Run `claude setup-token` and store the token in the keyring. Add `Pull requests: read` back to the scan's read-only token. Verify with `claude -p "say ok"`, using only `CLAUDE_CODE_OAUTH_TOKEN`, and with a read of the subject's open PRs using the scan's token.
 
 ## 2. Prepare run and record

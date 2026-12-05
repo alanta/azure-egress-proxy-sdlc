@@ -45,7 +45,7 @@ None. The scan and the selection are used as they are.
 
 - **Code:** a `prepare` command, the generic applier, the agent step, the check, and delivery through the GitHub API. Also a prepare record schema and its report.
 - **Credentials:**
-  - **The machine account's classic token** (`public_repo`), kept in the keyring like the scan's token. It only pushes to the machine account's fork and opens PRs.
+  - **The machine account's classic token** (`repo` and `workflow`), kept in the keyring like the scan's token. `workflow` is needed to push changes under `.github/workflows/`, and GitHub's form forces `repo` with it. The account owns only its fork and is no collaborator anywhere, so the token can only write there; the system uses it to push to the fork and to open and close PRs.
   - **A Claude Code token** from `claude setup-token` on the maintainer's subscription, for the agent's container, kept in the keyring. It can only make model requests.
   - The scan's read-only token is unchanged, but it needs `Pull requests: read` again to read the PRs and their checks.
 - **Subject:** for the first time, the system opens PRs on the subject, always as drafts and from the fork. A maintainer approves the first CI run of the machine account.
