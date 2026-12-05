@@ -49,5 +49,5 @@ None. The scan and the selection are used as they are.
   - **A Claude Code token** from `claude setup-token` on the maintainer's subscription, for the agent's container, kept in the keyring. It can only make model requests.
   - The scan's read-only token is unchanged, but it needs `Pull requests: read` again to read the PRs and their checks.
 - **Subject:** for the first time, the system opens PRs on the subject, always as drafts and from the fork. A maintainer approves the first CI run of the machine account.
-- **Prerequisites the maintainer sets up:** the machine account, its fork and token, and the Claude Code token.
+- **Prerequisites the maintainer sets up:** the machine account, its fork with GitHub Actions disabled (so nothing pushed there runs with the fork's token), its token, and the Claude Code token.
 - **Docs:** a how-to for running a prepare and reading its report, next to [running-a-scan.md](../../../docs/running-a-scan.md).
