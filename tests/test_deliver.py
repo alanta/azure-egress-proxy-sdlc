@@ -339,6 +339,8 @@ class FakeGitHub:
             "default_branch": "main",
         }
         self.fail: dict[str, Response] = {}
+        # The fork's Actions permissions, as GitHub answers for them.
+        self.actions = {"enabled": False, "sha_pinning_required": False}
         self.comments: dict[int, list[str]] = {}
         # The head commit of a branch on the fork, where a test has a fork.
         self.head_of = lambda branch: "0" * 40
@@ -395,6 +397,8 @@ class FakeGitHub:
         path = parts.path
         if method == "GET" and path == f"/repos/{FORK}":
             return ok(self.fork)
+        if method == "GET" and path == f"/repos/{FORK}/actions/permissions":
+            return ok(self.actions)
         if method == "GET" and path == f"/repos/{SUBJECT}/pulls":
             query = parse_qs(parts.query)
             owner, branch = query["head"][0].split(":")
@@ -806,3 +810,24 @@ def test_the_body_mentions_no_one_and_links_no_issue():
     body = deliver.body(prepared(), selected, record)
     assert "@&#8203;octocat" in body and "@&#8203;y" in body and "a/b#&#8203;1" in body
     assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ({"enabled": True}, "GitHub Actions is on"),
+        ({}, "GitHub Actions is not known"),
+        ([], "GitHub Actions is not known"),
+        (None, "isn't known: GitHub answered 404"),
+    ],
+)
+def test_actions_must_be_confirmed_off_on_the_fork(answer, said):
+    github = FakeGitHub()
+    fork = verified(github)
+    deliver.actions_off(fork, TOKEN, send=github)
+    if answer is None:
+        github.fail["GET"] = Response(404, {}, b'{"message": "Not Found"}')
+    else:
+        github.actions = answer
+    with pytest.raises(deliver.DeliveryError, match=said):
+        deliver.actions_off(fork, TOKEN, send=github)

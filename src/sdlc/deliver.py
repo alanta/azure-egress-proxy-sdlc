@@ -222,6 +222,26 @@ def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     return replace(fork, default_branch=default)
 
 
+def actions_off(fork: Fork, token: str, *, send: Send = send) -> None:
+    """Confirm that GitHub Actions is disabled on the fork, so nothing pushed there runs with
+    the fork's token, agent-written code included. Raises DeliveryError when it is enabled, or
+    when GitHub's answer doesn't say."""
+    where = f"{API}/repos/{fork.repository}/actions/permissions"
+    try:
+        answer = _call(send, "GET", where, token)
+    except DeliveryError as error:
+        raise DeliveryError(
+            f"whether Actions is off on {fork.repository} isn't known: {error}"
+        ) from error
+    enabled = answer.get("enabled") if isinstance(answer, dict) else None
+    if enabled is not False:
+        said = "on" if enabled is True else "not known"
+        raise DeliveryError(
+            f"GitHub Actions is {said} on {fork.repository}; nothing is pushed until it is "
+            "disabled, so that what is pushed never runs there with the fork's token."
+        )
+
+
 def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
     """Refuse any push but one commit to sdlc/<unit> of the verified fork. Raises PushRefused."""
     owner, _, _ = fork.repository.partition("/")
@@ -403,19 +423,11 @@ def ensure_pr(
     """The unit's open PR, opened as a draft if there is none, else with its title and body
     updated where they differ; and what was done: opened, updated or unchanged.
     Raises DeliveryError, with the PR when there is one."""
-    branch = branch_name(unit_name)
-    head = f"{fork.account}:{branch}"
-    query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
-    found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
-    if not isinstance(found, list):
-        raise DeliveryError(f"GitHub's answer for the PRs from {head} isn't a list.")
-    ours = [pr for pr in found if _from(pr, fork, branch, base)]
-    if len(ours) > 1:
-        numbers = ", ".join(f"#{_number(pr)}" for pr in ours)
-        raise DeliveryError(f"{fork.subject} has more than one open PR from {head}: {numbers}.")
-    if ours:
-        link = pr_link(fork.subject, _number(ours[0]))
-        if _same(ours[0].get("title"), pr_title) and _same(ours[0].get("body"), pr_body):
+    head = f"{fork.account}:{branch_name(unit_name)}"
+    found = _open_pr(fork, base, unit_name, token, send)
+    if found is not None:
+        link = pr_link(fork.subject, _number(found))
+        if _same(found.get("title"), pr_title) and _same(found.get("body"), pr_body):
             return link, "unchanged"
         url = f"{API}/repos/{fork.subject}/pulls/{link['number']}"
         try:
@@ -432,6 +444,31 @@ def ensure_pr(
     if created.get("draft") is not True:
         raise DeliveryError(f"GitHub opened PR #{link['number']}, but not as a draft.", link)
     return link, "opened"
+
+
+def open_pr(
+    fork: Fork, base: str, unit_name: str, token: str, *, send: Send = send
+) -> dict[str, Any] | None:
+    """The unit's open PR, as a link, or None when it has none. Raises DeliveryError when
+    GitHub's answer doesn't say."""
+    found = _open_pr(fork, base, unit_name, token, send)
+    return None if found is None else pr_link(fork.subject, _number(found))
+
+
+def _open_pr(
+    fork: Fork, base: str, unit_name: str, token: str, send: Send
+) -> dict[str, Any] | None:
+    branch = branch_name(unit_name)
+    head = f"{fork.account}:{branch}"
+    query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
+    found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
+    if not isinstance(found, list):
+        raise DeliveryError(f"GitHub's answer for the PRs from {head} isn't a list.")
+    ours = [pr for pr in found if _from(pr, fork, branch, base)]
+    if len(ours) > 1:
+        numbers = ", ".join(f"#{_number(pr)}" for pr in ours)
+        raise DeliveryError(f"{fork.subject} has more than one open PR from {head}: {numbers}.")
+    return ours[0] if ours else None
 
 
 def _from(pr: Any, fork: Fork, branch: str, base_branch: str) -> bool:
