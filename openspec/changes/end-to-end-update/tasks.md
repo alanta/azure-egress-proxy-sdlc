@@ -24,7 +24,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 ## 5. Delivery and CI
 
 - [x] 5.1 Push a checked branch to the fork through the one-shot credential helper, and open or update the unit's draft PR with a body rendered from the record and a `[needs review]` title prefix where it applies. Verify against a scratch repository and fork owned by the machine account: the token is never written to disk, the PR is a draft, and an unchanged unit pushes nothing.
-- [ ] 5.2 Close the PR of a unit that's no longer selected, with a comment giving the reason, and leave batch PRs alone outside the window. Verify on the scratch repository, for a closed unit and for a batch PR outside the window.
+- [x] 5.2 Close the PR of a unit that's no longer selected, with a comment giving the reason, and leave batch PRs alone outside the window. Verify on the scratch repository, for a closed unit and for a batch PR outside the window.
 - [x] 5.3 Read the check runs of each open PR's head commit with the scan's token into the record, as passed, failed, pending or unknown. Verify with tests on recorded API responses for each state, including a failed read.
 
 ## 6. Agent
