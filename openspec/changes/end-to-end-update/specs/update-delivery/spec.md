@@ -57,9 +57,14 @@ Each run SHALL read the check results of every open PR it manages, and record ea
 
 ### Requirement: Report every unit's outcome
 
-Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed or no applier yet.
+Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet or delivery failed. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
 
 #### Scenario: A run with mixed outcomes
 
 - **WHEN** a run delivers one unit, fails the check of another, and finds no applier for a third
 - **THEN** the record and the report list all three, each with its outcome, and the delivered one with its PR link
+
+#### Scenario: The PR can't be opened
+
+- **WHEN** a unit's branch is pushed, but GitHub refuses to open its PR
+- **THEN** the record and the report give the unit as delivery failed, with GitHub's answer, and the next run tries again

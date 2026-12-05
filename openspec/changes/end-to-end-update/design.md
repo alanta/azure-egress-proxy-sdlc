@@ -75,7 +75,7 @@ The diff policy marks the change "needs review" when a changed path (both sides 
 
 The branch is pushed to the machine account's fork over HTTPS, with the token passed through a one-shot credential helper and never written to disk. The PRs are opened, updated and closed through the REST API with the same token:
 - a PR is found by its head, `<machine account>:sdlc/<unit name>`;
-- its body is rendered from the prepare record;
+- its body is rendered from the prepare record and the scan's selection, with nothing that changes between runs, so an unchanged unit leaves its PR as it is;
 - closing it adds a comment with the reason.
 
 CI results are read with the scan's read-only token, through the check runs of the PR's head commit. Both tokens come from the keyring, like the scan's token today.
@@ -87,6 +87,7 @@ CI results are read with the scan's read-only token, through the check runs of t
 - each step taken (applier or agent; for an agent step the model id, the Claude Code version, the image digest and the hash of the prompt);
 - the check result with the dependencies it compared;
 - the "needs review" mark;
+- the delivery: whether the branch was pushed or already on the fork, whether the PR was opened, updated or left as it was, and the error when either failed;
 - the CI state.
 
 The Markdown report is rendered from it, like the scan's.
