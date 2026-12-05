@@ -733,6 +733,24 @@ def test_a_go_directive_raise_marks_the_title_and_says_why_in_the_body():
     assert body == deliver.body(unit, selected, record)
 
 
+def test_a_redundant_toolchain_removal_is_said_in_the_body():
+    unit = prepared()
+    unit["check"].update(
+        needs_review=True,
+        directive_raises=[
+            {"file": "go.mod", "directive": "go", "from": "1.21.0", "to": "1.24.0"},
+            {"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None},
+        ],
+    )
+    record, selected = scan_record()
+    body = deliver.body(unit, selected, record)
+    assert (
+        "Go's tooling raised go in go.mod from 1.21.0 to 1.24.0, removed `toolchain go1.22.3` "
+        "from go.mod (redundant after raising go to 1.24.0), so CI" in body
+    )
+    assert "None" not in body
+
+
 def test_the_body_holds_the_reason_evidence_targets_and_check():
     record, selected = scan_record("GHSA-xxxx-yyyy-zzzz")
     body = deliver.body(prepared(), selected, record)

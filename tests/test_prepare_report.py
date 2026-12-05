@@ -190,6 +190,19 @@ def test_a_go_directive_raise_is_listed_and_marks_review(record):
     assert "toolchain in go.mod from no toolchain line to go1.26.1" in sec
 
 
+def test_a_redundant_toolchain_removal_says_why(record):
+    raised = record["units"][1]["check"]["directive_raises"]
+    raised[0].update({"from": "1.21.0", "to": "1.24.0"})
+    raised.append({"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None})
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "Go directive raised: go in go.mod from 1.21.0 to 1.24.0" in sec
+    assert (
+        "Go directive: removed `toolchain go1.22.3` from go.mod "
+        "(redundant after raising go to 1.24.0)"
+    ) in sec
+    assert "None" not in sec
+
+
 def test_untrusted_text_is_escaped_in_every_free_text_field(record):
     evil = "<b>x</b> *bold* [x](http://evil.example) @user"
     shown = text(evil)

@@ -603,7 +603,7 @@
         },
         "directive_raises": {
           "type": "array",
-          "description": "Every go or toolchain directive of a go.mod that Go's tooling raised while applying the update, in Go's version order. A toolchain line that appeared has no from.",
+          "description": "Every go or toolchain directive of a go.mod that Go's tooling raised while applying the update, in Go's version order. A toolchain line that appeared has no from; one Go's tooling removed, because the go directive it raised in the same file reached it, has no to.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -621,24 +621,47 @@
                 "minLength": 1
               },
               "to": {
-                "type": "string",
+                "type": ["string", "null"],
                 "minLength": 1
               }
             },
-            "if": {
-              "properties": {
-                "directive": {
-                  "const": "go"
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "directive": {
+                      "const": "go"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "to": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
-            },
-            "then": {
-              "properties": {
-                "from": {
-                  "type": "string"
-                }
-              }
-            }
+            ]
           }
         }
       },

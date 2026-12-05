@@ -1227,6 +1227,92 @@ def test_a_go_lowering_by_the_applier_fails(go_repo):
     assert result["directive_raises"] == [] and result["needs_review"] is False
 
 
+def test_an_applier_step_that_isnt_the_first_cant_raise_go(go_repo):
+    path, base = go_repo
+    step_commit(path, base, AGENT, **RAISED_A)
+    step_commit(path, base, APPLIER, **{"go.mod": RAISED_GO_MOD})
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [(OTHER_CHANGED, "gomod:go.mod:go")]
+    assert "isn't the change's first step" in result["failures"][0]["detail"]
+
+
+TOOLCHAIN_GO_MOD = GO_MOD_FILE.replace("go 1.25.0", "go 1.21.0\n\ntoolchain go1.22.3")
+
+
+def toolchain_repo(path, text=TOOLCHAIN_GO_MOD):
+    """A new base whose go.mod has a toolchain line."""
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **{"go.mod": text})
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+def test_go_mod_tidy_dropping_a_redundant_toolchain_passes(go_repo):
+    # Reproduced with golang:1.25: a dependency that needs go 1.24.0 makes go mod tidy raise
+    # go to 1.24.0 and drop the toolchain line, which go1.22.3 no longer adds to.
+    path, _ = go_repo
+    base = toolchain_repo(path)
+    raised = GO_MOD_FILE.replace("go 1.25.0", "go 1.24.0")
+    step_commit(path, base, APPLIER, **RAISED_A, **{"go.mod": raised})
+    result = check(path, base, A_TARGET, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["directive_raises"] == [
+        {"file": "go.mod", "directive": "go", "from": "1.21.0", "to": "1.24.0"},
+        {"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None},
+    ]
+    assert result["needs_review"] is True
+    assert valid(result) == []
+
+
+@pytest.mark.parametrize(
+    ("toolchain", "go", "passes"),
+    [
+        ("go1.22.3", "go 1.21.0", False),  # go isn't raised
+        ("go1.22.3", "go 1.22.0", False),  # raised, but not to the toolchain
+        ("go1.22.0", "go 1.22", False),  # the language version comes before go1.22.0
+        ("go1.22.0", "go 1.22.0", True),  # raised to the toolchain itself
+    ],
+)
+def test_a_toolchain_removal_passes_only_when_go_reaches_it(go_repo, toolchain, go, passes):
+    path, _ = go_repo
+    base = toolchain_repo(path, TOOLCHAIN_GO_MOD.replace("go1.22.3", toolchain))
+    raised = GO_MOD_FILE.replace("go 1.25.0", go)
+    step_commit(path, base, APPLIER, **RAISED_A, **{"go.mod": raised})
+    result = check(path, base, A_TARGET, None)
+    if passes:
+        assert result["result"] == "passed", result["failures"]
+        assert result["directive_raises"][-1]["to"] is None
+        assert valid(result) == []
+    else:
+        assert ids(result) == [(OTHER_CHANGED, "gomod:go.mod:toolchain")]
+        assert "toolchain directive in go.mod is gone" in result["failures"][0]["detail"]
+        assert all(r["directive"] == "go" for r in result["directive_raises"])
+
+
+def test_a_toolchain_removal_go_doesnt_order_is_unknown(go_repo):
+    path, _ = go_repo
+    base = toolchain_repo(path, TOOLCHAIN_GO_MOD.replace("go1.22.3", "go1.22.3-custom"))
+    raised = GO_MOD_FILE.replace("go 1.25.0", "go 1.24.0")
+    step_commit(path, base, APPLIER, **RAISED_A, **{"go.mod": raised})
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [(UNKNOWN, None)]
+    assert "go1.22.3-custom isn't a Go version" in result["failures"][0]["detail"]
+
+
+def test_a_toolchain_removal_by_the_agent_fails(go_repo):
+    path, _ = go_repo
+    base = toolchain_repo(path)
+    step_commit(path, base, APPLIER, **RAISED_A)
+    raised = GO_MOD_FILE.replace("go 1.25.0", "go 1.24.0")
+    step_commit(path, base, AGENT | {"role": "repair"}, **{"go.mod": raised})
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [
+        (OTHER_CHANGED, "gomod:go.mod:go"),
+        (OTHER_CHANGED, "gomod:go.mod:toolchain"),
+    ]
+    assert all("by the agent step" in f["detail"] for f in result["failures"])
+
+
 def test_a_base_inventory_made_once_is_used(repo, monkeypatch):
     path, base = repo
     made = inventory_at(path, base, None)

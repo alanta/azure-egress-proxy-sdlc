@@ -72,6 +72,63 @@ def test_a_go_directive_raise_in_gos_order_passes(record, directive, old, new):
     assert validate_prepare_record(record) == []
 
 
+def test_a_toolchain_removed_as_go_reaches_it_passes(record):
+    # The reproduced case: go mod tidy raises go to 1.24.0 and drops toolchain go1.22.3.
+    raises = unit(record, "checks_failed")["check"]["directive_raises"]
+    raises[0].update({"from": "1.21.0", "to": "1.24.0"})
+    raises.append({"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None})
+    assert validate_prepare_record(record) == []
+    # The go raise may come after the removal in the list.
+    raises.reverse()
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("removed", "go_to", "problem"),
+    [
+        (
+            {"directive": "toolchain", "from": "go1.24.1", "to": None},
+            "1.24.0",
+            "needs the go directive of 'go.mod' raised to at least the toolchain",
+        ),
+        (
+            {"directive": "toolchain", "from": "go1.24.0", "to": None},
+            "1.24",
+            "needs the go directive of 'go.mod' raised to at least the toolchain",
+        ),
+        (
+            {"directive": "toolchain", "from": "go1.24.0-custom", "to": None},
+            "1.24.0",
+            "not a toolchain directive's version in Go's order",
+        ),
+        (
+            {"directive": "toolchain", "from": None, "to": None},
+            "1.24.0",
+            "None is not of type 'string'",
+        ),
+    ],
+)
+def test_a_toolchain_removal_go_doesnt_reach_fails(record, removed, go_to, problem):
+    raises = unit(record, "checks_failed")["check"]["directive_raises"]
+    raises[0].update({"from": "1.21.0", "to": go_to})
+    raises.append({"file": "go.mod"} | removed)
+    assert any(problem in p for p in validate_prepare_record(record))
+
+
+def test_a_removal_needs_a_go_raise_in_the_same_file(record):
+    raises = unit(record, "checks_failed")["check"]["directive_raises"]
+    raises[0].update(directive="toolchain", to=None, **{"from": "go1.22.3"})
+    assert any(
+        "needs the go directive of 'go.mod' raised" in p for p in validate_prepare_record(record)
+    )
+
+
+def test_only_a_toolchain_line_may_be_removed(record):
+    raises = unit(record, "checks_failed")["check"]["directive_raises"]
+    raises[0].update(to=None)
+    assert any("None is not of type 'string'" in p for p in validate_prepare_record(record))
+
+
 def test_an_empty_run_passes(record):
     record.update(units=[], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
     assert validate_prepare_record(record) == []

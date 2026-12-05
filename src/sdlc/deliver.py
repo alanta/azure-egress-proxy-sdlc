@@ -343,7 +343,7 @@ def body(unit: dict[str, Any], selected: dict[str, Any], scan: dict[str, Any]) -
         if raises:
             why.append(
                 "Go's tooling raised "
-                + ", ".join(prepare_report.raise_text(r) for r in raises)
+                + ", ".join(prepare_report.raise_text(r, raises) for r in raises)
                 + ", so CI, the Dockerfiles' Go images and developers' machines need that Go"
             )
         if any(s["kind"] == "agent" for s in unit["steps"]):

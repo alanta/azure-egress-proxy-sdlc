@@ -14,11 +14,14 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
   version order (`gover`), and only by Go's tooling: every commit of the change that moves one
-  must be an applier step, whose only edits are its targets' recorded lines, so the move is
-  what `go mod tidy` made the updated module graph need. Lowering either, removing
-  `toolchain`, or a raise by any other step fails, and a version Go's order doesn't know is
-  unknown. Each raise is listed, and marks the change "needs review": CI, the Dockerfiles' Go
-  images and developers' machines all need the newer Go;
+  must be the applier's step, the change's first, whose only edits are its targets' recorded
+  lines, so the move is what `go mod tidy` made the updated module graph need. `toolchain` may
+  also go, as Go's tooling drops it, when it raises `go` in the same file to at least the
+  toolchain's version. Lowering either, any other removal of `toolchain`, or a move by any
+  other step fails, and a version Go's order doesn't know is unknown. A base without a `go`
+  directive that gains one fails too. Each raise or removal is listed, and marks the change
+  "needs review": CI, the Dockerfiles' Go images and developers' machines all need the newer
+  Go;
 - no lock file locks a package older than the version declared for it, where the base didn't.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
@@ -806,7 +809,10 @@ def _go_mods(
             if name not in VERSION_DIRECTIVES:
                 failures.append(_other(f"gomod:{file}:{name}", _directive(name, file, was, now)))
                 continue
-            failure, raised = _version_move(file, name, was, now)
+            if name == "toolchain" and len(was) == 1 and not now:
+                failure, raised = _toolchain_removal(file, was[0], raises)
+            else:
+                failure, raised = _version_move(file, name, was, now)
             failures += [failure] if failure else []
             raises += [raised] if raised else []
     return failures, raises
@@ -839,16 +845,35 @@ def _version_move(
     return None, {"file": file, "directive": name, "from": old, "to": new}
 
 
+def _toolchain_removal(
+    file: str, removed: str, raises: list[dict[str, Any]]
+) -> tuple[dict | None, dict | None]:
+    """A `toolchain` line that is gone. Go's tooling drops it when it is redundant: when the
+    go directive it raises in the same file is at or past the toolchain. Only then does the
+    removal pass, listed with no `to`; any other removal fails."""
+    dep_id = f"gomod:{file}:toolchain"
+    detail = _directive("toolchain", file, [removed], [])
+    old = gover.toolchain_key(removed)
+    if old is None:
+        return _unknown(f"{detail}, and {removed} isn't a Go version the check can order"), None
+    go = next((r for r in raises if r["file"] == file and r["directive"] == "go"), None)
+    if go is None or gover.key(go["to"]) < old:
+        return _other(dep_id, detail), None
+    return None, {"file": file, "directive": "toolchain", "from": removed, "to": None}
+
+
 def raised_by_tooling(
     checkout: Path, base: str, head: str, raises: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The failures of raises Go's tooling didn't make. Every commit between the base and the
-    change that moves a raised directive must be an applier step: the applier edits only its
-    targets' recorded lines, which a version directive isn't unless a target moves it, and
-    leaves the rest to `go mod tidy`, which raises a directive only to what the updated module
-    graph needs. The agent's step fails; a commit that isn't a step says nothing about who
-    made it, so it is unknown. Raises SubjectError when git can't read the
-    commits."""
+    """The failures of raises, and toolchain removals, Go's tooling didn't make. Every commit
+    between the base and the change that moves a raised directive must be the applier's step,
+    and the change's first: the applier edits only its targets' recorded lines, which a version
+    directive isn't unless a target moves it, and leaves the rest to `go mod tidy`, which raises
+    a directive only to what the updated module graph needs. Were the applier's step not the
+    first, another step could have changed the requirements its tidy follows; the step rules
+    allow no such branch, and the check doesn't rely on them. The agent's step fails; a commit
+    that isn't a step says nothing about who made it, so it is unknown. Raises SubjectError
+    when git can't read the commits."""
     if not raises:
         return []
     if _git("rev-list", "--merges", f"{base}..{head}", cwd=checkout).strip():
@@ -869,9 +894,19 @@ def raised_by_tooling(
             except ValueError:
                 kind = None
             where = f"the {name} directive in {file}"
-            if kind == "applier":
+            if kind == "applier" and commit == commits[0]:
                 continue
-            if kind == "agent":
+            if kind == "applier":
+                # The applier's step is the change's first; one after another step would
+                # attribute to Go's tooling a raise of requirements another step changed.
+                failures.append(
+                    _other(
+                        f"gomod:{file}:{name}",
+                        f"{where} is moved by the applier step of commit {commit[:12]}, "
+                        "which isn't the change's first step",
+                    )
+                )
+            elif kind == "agent":
                 failures.append(
                     _other(
                         f"gomod:{file}:{name}",

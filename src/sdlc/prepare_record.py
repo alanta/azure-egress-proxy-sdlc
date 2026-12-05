@@ -330,6 +330,8 @@ def _check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> l
     seen: set[tuple[str, str]] = set()
     for j, raised in enumerate(raises):
         problems += _raise_problems(raised, check, seen, f"{path}.directive_raises[{j}]")
+        if raised["to"] is None:
+            problems += _removal_problems(raised, raises, f"{path}.directive_raises[{j}]")
     return problems
 
 
@@ -337,7 +339,7 @@ def _raise_problems(
     raised: dict[str, Any], check: dict[str, Any], seen: set[tuple[str, str]], where: str
 ) -> list[str]:
     """A raise is of a changed go.mod, listed once, and moves its directive up in Go's version
-    order."""
+    order. A toolchain removal, with no `to`, is checked apart (_removal_problems)."""
     problems = []
     file, directive = raised["file"], raised["directive"]
     if file.rsplit("/", 1)[-1] != "go.mod" or file not in check["changed_paths"]:
@@ -349,6 +351,24 @@ def _raise_problems(
     keys = {v: gover.directive_key(directive, v) for v in (old, new) if v is not None}
     if any(k is None for k in keys.values()):
         problems.append(f"{where}: not a {directive} directive's version in Go's order")
-    elif old is not None and not keys[old] < keys[new]:
+    elif old is not None and new is not None and not keys[old] < keys[new]:
         problems.append(f"{where}: {old!r} to {new!r} isn't a raise")
     return problems
+
+
+def _removal_problems(
+    removed: dict[str, Any], raises: list[dict[str, Any]], where: str
+) -> list[str]:
+    """A toolchain line is only removed as Go's tooling removes it: when the go directive of
+    the same file is raised to at least the toolchain's version."""
+    if removed["directive"] != "toolchain" or removed["from"] is None:
+        return [f"{where}: only a toolchain line may be removed"]
+    old = gover.toolchain_key(removed["from"])
+    go = [r for r in raises if r["file"] == removed["file"] and r["directive"] == "go"]
+    new = gover.key(go[0]["to"]) if go and isinstance(go[0]["to"], str) else None
+    if old is None or new is None or new < old:
+        return [
+            f"{where}: a toolchain removal needs the go directive of {removed['file']!r} "
+            "raised to at least the toolchain"
+        ]
+    return []

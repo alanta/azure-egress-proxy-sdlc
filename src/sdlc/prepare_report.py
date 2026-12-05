@@ -200,7 +200,8 @@ def _check(check: dict[str, Any]) -> list[str]:
             f"({text(c['file'])}, {text(c['dependency'])})"
         )
     for r in check["directive_raises"]:
-        lines.append(f"  - Go directive raised: {raise_text(r)}")
+        said = "Go directive" if r["to"] is None else "Go directive raised"
+        lines.append(f"  - {said}: {raise_text(r, check['directive_raises'])}")
     if check["needs_review"]:
         why = [_paths(check["review_paths"])] if check["review_paths"] else []
         why += ["the Go directive raise"] if check["directive_raises"] else []
@@ -208,8 +209,13 @@ def _check(check: dict[str, Any]) -> list[str]:
     return lines
 
 
-def raise_text(raised: dict[str, Any]) -> str:
-    """A raise of a go.mod version directive, as the report and the PR body say it."""
+def raise_text(raised: dict[str, Any], raises: list[dict[str, Any]]) -> str:
+    """A raise of a go.mod version directive, or the toolchain line Go's tooling removed with
+    the go raise of the same file among the raises, as the report and the PR body say it."""
+    if raised["to"] is None:
+        go = [r["to"] for r in raises if r["file"] == raised["file"] and r["directive"] == "go"]
+        after = f" (redundant after raising go to {text(go[0])})" if go else ""
+        return f"removed `toolchain {text(raised['from'])}` from {text(raised['file'])}{after}"
     old = "no toolchain line" if raised["from"] is None else text(raised["from"])
     return (
         f"{text(raised['directive'])} in {text(raised['file'])} from {old} to {text(raised['to'])}"
