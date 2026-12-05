@@ -1,0 +1,553 @@
+"""The agent's step (design decision 5): Claude Code applies a breaking unit in the sandbox, and
+the host takes back only what it can vouch for, then commits it as the agent's step.
+
+The prompt is rendered from a template in `prompts/`, with the unit as JSON data between
+markers; its hash is recorded with the step. The model is pinned (`MODEL`), and so are the
+Claude Code version and the image, which the record names by digest.
+
+Everything the agent leaves behind is untrusted:
+- Its stdout and stderr are never recorded. Only its JSON result is read, against a strict
+  schema, and only the turns, the cost and the session id are taken from it, each checked for
+  type and bounds; the session id must be the one the host gave the run. Anything else is an
+  agent step whose result is an error, in the system's own words.
+- The workspace is the agent's too. After the run, once its container is gone, the host never
+  runs git in it. It takes back only the files `sandbox.regular_files` accepts, into its own
+  checkout, whose working tree it empties first, so a file the agent removed is removed there
+  too and shows as a deletion. Every file taken back, and every name, is searched for the
+  value of each token the run knows, the Claude token given to the sandbox among them, and
+  one that holds a token refuses the unit before anything is committed.
+- What `regular_files` rejects is refused, unless it is exactly as the base has it: a symlink
+  with the same target, or one of the files that steer git (`.gitattributes`, `.gitmodules`,
+  `.lfsconfig`) with the same content. So the subject's own root `.gitattributes` passes, and
+  any change to it, its removal included, refuses the unit.
+- A change under `.github/workflows/` refuses the unit, whatever else the check would say: a
+  workflow pushed to the fork runs there, with the fork's token.
+
+What is taken back is committed by the host, with the agent's step in its trailer; the check
+then gates it like any other change. The proxy's refusals are read once the proxy has stopped,
+and are kept in the record only, as host names, never in a commit or a PR.
+"""
+
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import stat
+import subprocess
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from functools import cache
+from importlib.resources import files
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from sdlc import sandbox
+from sdlc.apply import APPLY_FAILED, Stopped
+from sdlc.branch import BranchError, commit_step
+from sdlc.sandbox import GIT_STEERING, Result, SandboxError
+from sdlc.subject import SAFE, SubjectError, _git, git_env
+
+MODEL = "claude-sonnet-5-5"
+APPLY = "apply"
+# How long one run may take, and what it may spend, before Claude Code or the host stops it.
+TIMEOUT = 45 * 60
+MAX_BUDGET_USD = "5"
+WORKFLOWS = ".github/workflows/"
+# How many refusals the record lists, and how long a host name may be there.
+REFUSALS_LISTED = 200
+HOST_LENGTH = 300
+# Bounds on what is read from the agent's output.
+OUTPUT_LIMIT = 1_000_000
+CHUNK = 1 << 20
+# Git's modes of what the base tree may hold besides directories.
+SYMLINK_MODE = "120000"
+GITLINK_MODE = "160000"
+# A name that may be shown in the record as it is; any other is described, not shown.
+SHOWN_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+
+# What is read from Claude Code's JSON result. Everything else in it, such as the answer's
+# text, is ignored.
+RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["type", "subtype", "is_error", "num_turns", "total_cost_usd", "session_id"],
+    "properties": {
+        "type": {"const": "result"},
+        "subtype": {"type": "string", "maxLength": 64},
+        "is_error": {"type": "boolean"},
+        "num_turns": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "total_cost_usd": {"type": "number", "minimum": 0, "maximum": 10000},
+        "session_id": {"type": "string", "maxLength": 64},
+        "modelUsage": {"type": "object", "maxProperties": 16},
+    },
+}
+# Subtypes Claude Code reports for a run that didn't succeed, which the record may name.
+STOPPED_SUBTYPES = ("error_max_turns", "error_during_execution", "error_max_budget_usd")
+
+
+@dataclass(frozen=True)
+class Ran:
+    """What a run of the agent left, apart from its workspace.
+
+    `result` is None when the run itself failed, and `error` then says how, in the system's
+    words. `refused` is None when the proxy's refusals couldn't be read: unknown, not none.
+    """
+
+    image: str  # the agent image, pinned by digest
+    claude_code_version: str
+    result: Result | None
+    error: str | None
+    refused: list[str] | None
+
+
+# Runs a command in the agent's sandbox on a workspace, with the Claude token.
+Runner = Callable[[Path, list[str], str], Ran]
+
+
+def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
+    """Run the command in a sandbox of its own, so the proxy's log is this run's alone, and
+    read the refusals once the proxy has stopped. Raises SandboxError when the sandbox can't
+    be started or taken down."""
+    with sandbox.Sandbox() as box:
+        if box.agent is None:
+            raise SandboxError("the sandbox has no agent image")
+        result: Result | None = None
+        error: str | None = None
+        try:
+            result = box.run(workspace, command, token=token, timeout=TIMEOUT)
+        except SandboxError as failure:
+            # Its text may quote the container's output: it isn't recorded.
+            timed_out = "ran out of time" in str(failure)
+            error = (
+                f"the agent ran out of time after {TIMEOUT} seconds"
+                if timed_out
+                else "the agent's container couldn't run"
+            )
+        try:
+            refused: list[str] | None = box.refused_when_stopped()
+        except SandboxError:
+            refused = None
+        return Ran(box.agent.pinned, sandbox.CLAUDE_CODE_VERSION, result, error, refused)
+
+
+@cache
+def template(name: str) -> str:
+    return files("sdlc").joinpath(f"prompts/{name}.md").read_text()
+
+
+def template_sha256(name: str) -> str:
+    return hashlib.sha256(template(name).encode()).hexdigest()
+
+
+def prompt(name: str, unit: dict[str, Any], inventory: list[dict[str, Any]]) -> str:
+    """The prompt for a unit: the template, with the unit as JSON data between its markers.
+    The data is the unit's name, reasons, targets with the declarations the scan recorded
+    for them, and evidence; never upstream text such as release notes. `<`, `>` and `&` are
+    escaped in the JSON, so no value can close the markers."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    targets = []
+    for target in unit["targets"]:
+        location = by_id.get(target["dependency"], {}).get("location") or {}
+        declared = {k: location[k] for k in ("file", "line") if k in location}
+        targets.append(
+            {
+                "dependency": target["dependency"],
+                "current": target["current"],
+                "version": target["version"],
+                "update_type": target.get("update_type"),
+                "declared_at": declared or None,
+            }
+        )
+    data = {
+        "name": unit["name"],
+        "reasons": unit["reasons"],
+        "targets": targets,
+        "evidence": unit.get("evidence", {}),
+    }
+    text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True)
+    for raw, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
+        text = text.replace(raw, escaped)
+    return template(name).replace("{unit}", text)
+
+
+def command(text: str, session: str) -> list[str]:
+    """Claude Code's command line: headless, with the pinned model, a budget, no project
+    customizations (hooks, MCP servers, CLAUDE.md, skills), and the session id the host
+    chose. It holds no secret; the token goes by name in the environment."""
+    return [
+        "claude",
+        "-p",
+        text,
+        "--model",
+        MODEL,
+        "--output-format",
+        "json",
+        "--dangerously-skip-permissions",
+        "--safe-mode",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--max-budget-usd",
+        MAX_BUDGET_USD,
+        "--session-id",
+        session,
+    ]
+
+
+def parse_result(result: Result, session: str) -> dict[str, Any]:
+    """The step's result from the agent's output: its turns, cost and session id, or an error
+    in the system's words. Nothing the agent wrote is quoted."""
+    if result.returncode != 0:
+        return {"error": f"the agent exited with code {result.returncode}"}
+    if len(result.stdout) > OUTPUT_LIMIT:
+        return {"error": "the agent's output is too long to be its JSON result"}
+    try:
+        data = json.loads(result.stdout, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        return {"error": "the agent's output isn't a JSON result"}
+    if not _result_validator().is_valid(data):
+        return {"error": "the agent's JSON result doesn't have the expected form"}
+    subtype = data["subtype"]
+    if subtype != "success" or data["is_error"]:
+        said = subtype if subtype in STOPPED_SUBTYPES else "an error"
+        return {"error": f"the agent stopped with {said}"}
+    if data["session_id"] != session:
+        return {"error": "the agent's JSON result is of another session"}
+    if MODEL not in data.get("modelUsage", {}):
+        return {"error": f"the agent's JSON result doesn't show the pinned model {MODEL}"}
+    cost = data["total_cost_usd"]
+    if isinstance(cost, bool) or not math.isfinite(cost):
+        return {"error": "the agent's JSON result doesn't have the expected form"}
+    return {"turns": data["num_turns"], "cost_usd": round(cost, 6), "session_id": session}
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} isn't JSON")
+
+
+@cache
+def _result_validator() -> Draft202012Validator:
+    return Draft202012Validator(RESULT_SCHEMA)
+
+
+@dataclass(frozen=True)
+class Applied:
+    """The agent's change is committed; `step` is its step as the prepare record lists it."""
+
+    step: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Nothing is committed and the checkout is as it was. `step` is the agent's step, when
+    the agent ran, with no changed files: what it left wasn't taken."""
+
+    stopped: Stopped
+    step: dict[str, Any] | None
+
+
+class _Refusal(Exception):
+    """What the agent left can't be taken back."""
+
+
+def apply_unit(
+    checkout: Path,
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    base: str,
+    *,
+    token: str,
+    known_tokens: Iterable[str] = (),
+    runner: Runner = run_in_sandbox,
+) -> Applied | Refused:
+    """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
+    the checkout, which is on the unit's branch at the scanned commit `base`. Take back what
+    it left, and commit it as the agent's step.
+
+    Any error but the agent's own resets the checkout and is raised again, except a sandbox
+    that couldn't be started, which refuses the unit without a step."""
+    first = unit["targets"][0]["dependency"]
+    if not token.strip():
+        return Refused(_stopped("there is no Claude token for the agent", first), None)
+    text = prompt(APPLY, unit, inventory)
+    session = str(uuid.uuid4())
+    tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
+    try:
+        with sandbox.workspace(checkout) as work:
+            ran = runner(work, command(text, session), token)
+            step = {
+                "kind": "agent",
+                "role": "apply",
+                "model": MODEL,
+                "image": ran.image,
+                "claude_code_version": ran.claude_code_version,
+                "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "result": (
+                    parse_result(ran.result, session)
+                    if ran.result is not None
+                    else {"error": ran.error or "the agent didn't run"}
+                ),
+            }
+            refused = _listed(ran.refused)
+            seen = {"refused_hosts": refused, "changed_files": [], "this_run": True}
+            if "error" in step["result"]:
+                detail = f"the agent's run failed: {step['result']['error']}"
+                return Refused(_stopped(detail, first), step | seen)
+            try:
+                take_back(work, checkout, tokens)
+            except (SandboxError, OSError) as error:
+                _reset(checkout)
+                detail = f"refused: what the agent left can't be read: {_os_error(error)}"
+                return Refused(_stopped(detail, first), step | seen)
+            except _Refusal as refusal:
+                _reset(checkout)
+                return Refused(_stopped(f"refused: {refusal}", first), step | seen)
+            except BaseException:
+                _reset(checkout)
+                raise
+    except SandboxError as error:
+        detail = sandbox.redact(f"the agent's sandbox failed: {error}", tokens)
+        return Refused(_stopped(detail, first), None)
+
+    try:
+        committed = commit_step(
+            checkout,
+            f"Apply {unit['name']} (agent)",
+            step,
+            base,
+            unit["targets"],
+            False,
+            reasons=unit["reasons"],
+        )
+    except BranchError as error:
+        _reset(checkout)
+        return Refused(_stopped(str(error), first), step | seen)
+    except BaseException:
+        _reset(checkout)
+        raise
+    return Applied(committed | {"refused_hosts": refused})
+
+
+def _listed(refused: list[str] | None) -> list[str] | None:
+    """The refusals as the record holds them: at most REFUSALS_LISTED, each at most
+    HOST_LENGTH long, with a last entry saying how many more there were."""
+    if refused is None:
+        return None
+    listed = [h if len(h) <= HOST_LENGTH else sandbox.NOT_A_HOST for h in refused]
+    if len(listed) > REFUSALS_LISTED:
+        more = len(listed) - REFUSALS_LISTED + 1
+        listed = [*listed[: REFUSALS_LISTED - 1], f"[{more} more refusals]"]
+    return listed
+
+
+def _stopped(detail: str, dependency: str) -> Stopped:
+    return Stopped(APPLY_FAILED, {"detail": detail, "dependency": dependency})
+
+
+def take_back(work: Path, checkout: Path, tokens: list[str]) -> None:
+    """Make the checkout's working tree what the agent left in the workspace, as far as it can
+    be vouched for, and stage it. Raises _Refusal, leaving the checkout to be reset, when it
+    can't: a token in a file or a name, a file that isn't regular and isn't as the base has
+    it, a file that steers git changed, added or removed, a change under .github/workflows/,
+    or a submodule in the base, which the copy-back doesn't handle."""
+    allowed, rejected = sandbox.regular_files(work)
+    base = _base_tree(checkout)
+    if any(mode == GITLINK_MODE for mode, _ in base.values()):
+        raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")
+    needles = [t.encode() for t in tokens]
+    for path in (*allowed, *rejected):
+        if any(t in path.as_posix() for t in tokens):
+            raise _Refusal("a file's name holds the value of a token given to the sandbox")
+
+    kept = _unchanged_rejected(work, checkout, rejected, base)
+    for path in base:
+        if _steers(path) and path not in kept:
+            raise _Refusal(f"{_name(path)} steers git, and the agent changed or removed it")
+
+    _empty(checkout)
+    holding = 0
+    for relative in allowed:
+        if _copy(work / relative, checkout / relative, needles):
+            holding += 1
+    if holding:
+        files_hold = (
+            "1 file taken back holds" if holding == 1 else f"{holding} files taken back hold"
+        )
+        raise _Refusal(f"{files_hold} the value of a token given to the sandbox")
+    for path in sorted(kept):
+        mode, content = kept[path]
+        target = checkout / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == SYMLINK_MODE:
+            os.symlink(content, target)
+        else:
+            target.write_bytes(content)
+            target.chmod(0o755 if mode == "100755" else 0o644)
+
+    try:
+        _git("add", "--all", cwd=checkout)
+        out = _git("diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", cwd=checkout)
+    except SubjectError as error:
+        raise _Refusal(f"git couldn't stage what the agent left: {error}") from error
+    changed = [p for p in out.split("\0") if p]
+    workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
+    if workflows:
+        raise _Refusal(
+            "the agent changed " + ", ".join(_name(p) for p in workflows[:5]) + ", under "
+            f"{WORKFLOWS}: a workflow pushed to the fork runs there with the fork's token"
+        )
+    steering = [p for p in changed if _steers(p)]
+    if steering:
+        raise _Refusal(f"{_name(steering[0])} steers git, and the agent changed it")
+
+
+def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
+    """Every path of the checkout's HEAD, with its git mode and object id."""
+    out = _git("ls-tree", "-r", "-z", "--full-tree", "HEAD", cwd=checkout)
+    tree = {}
+    for item in out.split("\0"):
+        if item:
+            meta, _, path = item.partition("\t")
+            mode, _, oid = meta.split(" ")
+            tree[path] = (mode, oid)
+    return tree
+
+
+def _unchanged_rejected(
+    work: Path, checkout: Path, rejected: list[Path], base: dict[str, tuple[str, str]]
+) -> dict[str, tuple[str, bytes]]:
+    """Each rejected path that is exactly as the base has it, with its mode and content: a
+    symlink with the same target, or a regular file that steers git with the same content.
+    Raises _Refusal for any other."""
+    kept = {}
+    for relative in rejected:
+        path = relative.as_posix()
+        mode = os.lstat(work / relative).st_mode
+        known = base.get(path)
+        if known is None:
+            raise _Refusal(f"the agent left {_kind(mode, path)}, {_name(path)}, which isn't taken")
+        base_mode, oid = known
+        content = _blob(checkout, oid)
+        if base_mode == SYMLINK_MODE and stat.S_ISLNK(mode):
+            same = os.fsencode(os.readlink(work / relative)) == content
+        elif base_mode in ("100644", "100755") and stat.S_ISREG(mode):
+            same = _read(work / relative) == content
+        else:
+            same = False
+        if not same:
+            raise _Refusal(
+                f"the agent changed {_kind(mode, path)}, {_name(path)}, which isn't taken"
+            )
+        kept[path] = (base_mode, content)
+    return kept
+
+
+def _blob(checkout: Path, oid: str) -> bytes:
+    """A blob of the base, as bytes, read from the host's checkout: never from the workspace's
+    own .git, which is the agent's."""
+    result = subprocess.run(  # noqa: S603 - fixed git command, the object id is data
+        ["git", *SAFE, "cat-file", "blob", oid],  # noqa: S607 - git from PATH
+        cwd=checkout,
+        env=git_env(),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SubjectError(f"git cat-file failed for {oid}")
+    return result.stdout
+
+
+def _read(path: Path) -> bytes:
+    """A regular file's content, opened without following a link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Refusal("a file changed into something that isn't a regular file")
+        chunks = []
+        while chunk := os.read(fd, CHUNK):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _copy(source: Path, target: Path, needles: list[bytes]) -> bool:
+    """Copy a regular file, opened without following a link, with its executable bit, and say
+    whether it holds any of the needles. The search overlaps chunks, so a value split across
+    two of them is found."""
+    overlap = max((len(n) for n in needles), default=1) - 1
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _Refusal("a file changed into something that isn't a regular file")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = 0o755 if info.st_mode & stat.S_IXUSR else 0o644
+        found = False
+        tail = b""
+        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        try:
+            while chunk := os.read(fd, CHUNK):
+                window = tail + chunk
+                found = found or any(n in window for n in needles)
+                tail = window[-overlap:] if overlap else b""
+                os.write(out, chunk)
+        finally:
+            os.close(out)
+        os.chmod(target, mode)
+        return found
+    finally:
+        os.close(fd)
+
+
+def _empty(checkout: Path) -> None:
+    """Remove everything from the checkout's working tree but its .git."""
+    for entry in checkout.iterdir():
+        if entry.name == ".git":
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+def _reset(checkout: Path) -> None:
+    """Put the checkout back at its commit. Raises BranchError when git can't."""
+    try:
+        _git("reset", "--quiet", "--hard", cwd=checkout)
+        _git("clean", "--quiet", "-ffdx", cwd=checkout)
+    except SubjectError as error:
+        raise BranchError(f"can't reset the checkout: {error}") from error
+
+
+def _os_error(error: BaseException) -> str:
+    """An error reading the workspace, without the path in it, which is the agent's text."""
+    if isinstance(error, OSError):
+        return error.strerror or type(error).__name__
+    return str(error)
+
+
+def _kind(mode: int, path: str) -> str:
+    if stat.S_ISLNK(mode):
+        return "a symlink"
+    if stat.S_ISFIFO(mode):
+        return "a FIFO"
+    if stat.S_ISSOCK(mode):
+        return "a socket"
+    if stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+        return "a device"
+    if stat.S_ISDIR(mode):
+        return "a directory that steers git" if _steers(path) else "a directory"
+    return "a file that steers git" if _steers(path) else "a file"
+
+
+def _steers(path: str) -> bool:
+    return PurePosixPath(path).name.lower() in GIT_STEERING
+
+
+def _name(path: str) -> str:
+    """A path as the record may show it: as it is when it is plainly a path, else described."""
+    return path if SHOWN_NAME.match(path) else "a file whose name isn't shown"
