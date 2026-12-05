@@ -401,13 +401,21 @@ class Sandbox:
         self.proxy_url = f"http://{address}:{PROXY_PORT}"
         self._wait_for_proxy()
 
-    def _wait_for_proxy(self, timeout: float = 15) -> None:
+    def _wait_for_proxy(self, timeout: float = 90) -> None:
+        # A prepare run starts the sandbox after other containers' builds and restores, when
+        # the runtime can be slow: 15 seconds once wasn't enough.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if READY in self.proxy_log():
                 return
             time.sleep(0.2)
-        raise SandboxError("the proxy didn't start accepting connections")
+        state = _call(
+            self.runtime, "inspect", "--format", "{{.State.Status}}", self.proxy_name, check=False
+        ).stdout.strip()
+        raise SandboxError(
+            f"the proxy didn't start accepting connections in {timeout} seconds; "
+            f"its container is {state[:40] or 'unknown'}"
+        )
 
     def _stop(self) -> list[str]:
         problems = []
