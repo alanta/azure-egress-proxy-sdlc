@@ -75,7 +75,11 @@ The agent SHALL run in a sandbox that holds no credential for GitHub or the subj
 
 ### Requirement: Check every change deterministically
 
-Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one. A change to a language or toolchain version directive, such as `go` in `go.mod`, SHALL fail the check. A change that fails SHALL NOT be delivered, and the report SHALL say why.
+Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one.
+
+The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be a step of the deterministic applier, whose only edits are its targets' recorded lines before `go mod tidy` runs. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, removing `toolchain`, a raise by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and a raise SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
+
+A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 #### Scenario: The change reaches its targets
 
@@ -89,8 +93,23 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 #### Scenario: The update needs a newer language version
 
-- **WHEN** refreshing a Go module raises the `go` directive in `go.mod`
+- **WHEN** the applier's `go mod tidy` raises the `go` directive in `go.mod` from 1.25.14 to 1.26.0, because the updated module needs Go 1.26.0
+- **THEN** the change passes the check, the record lists the raise with the file, the directive, 1.25.14 and 1.26.0, and the change is marked "needs review", with the PR body saying why
+
+#### Scenario: A change lowers a Go directive
+
+- **WHEN** a change lowers the `go` directive in `go.mod`, such as from 1.26.0 to 1.26, which comes before 1.26.0 in Go's order
 - **THEN** the change fails the check, naming the directive
+
+#### Scenario: A change removes the toolchain line
+
+- **WHEN** a change removes the `toolchain` directive from `go.mod`
+- **THEN** the change fails the check, naming the directive
+
+#### Scenario: The agent raises a Go directive
+
+- **WHEN** a step of the agent raises the `go` directive in `go.mod`
+- **THEN** the change fails the check, naming the directive and the step
 
 #### Scenario: The agent raised another dependency
 
@@ -99,7 +118,7 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines. Until the path allowlist of issue #50 exists, a change whose branch carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too. Until the path allowlist of issue #50 exists, a change whose branch carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
 
 #### Scenario: A repair edits a workflow
 
