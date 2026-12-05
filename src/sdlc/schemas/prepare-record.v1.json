@@ -165,8 +165,7 @@
           }
         }
       }
-    }
-,
+    },
     "prs_not_closed": {
       "type": "array",
       "description": "Managed PRs whose unit isn't selected, left open because whether the unit is gone isn't known, or because closing failed.",

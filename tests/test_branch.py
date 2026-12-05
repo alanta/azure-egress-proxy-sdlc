@@ -234,6 +234,23 @@ def test_a_step_needs_a_units_reasons(origin, reasons):
             commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=reasons)
 
 
+@pytest.mark.parametrize(
+    "written",
+    [
+        '["lifecycle","security"]',
+        '["security", "lifecycle"]',
+        '["\\u0062atch"]',
+        '["batch","batch"]',
+    ],
+)
+def test_reasons_not_in_canonical_form_are_refused(written):
+    text = message("s", APPLY, "a" * 40, TARGETS, False, reasons=["security", "lifecycle"])
+    text = text.replace('Sdlc-Reasons: ["security","lifecycle"]', f"Sdlc-Reasons: {written}")
+    assert f"Sdlc-Reasons: {written}" in text
+    with pytest.raises(ValueError, match="canonical form"):
+        parse(text)
+
+
 def test_a_branch_without_reasons_is_unreadable(origin):
     def legacy(scanned):
         text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
