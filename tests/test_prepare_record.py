@@ -48,8 +48,16 @@ def test_a_record_with_each_outcome_passes(record, outcome):
     assert validate_prepare_record(record) == []
 
 
+@pytest.mark.parametrize(
+    "closing", [{"state": "not_done"}, {"state": "done", "reason": "x"}, {"state": "maybe"}]
+)
+def test_closing_says_why_exactly_when_it_wasnt_done(record, closing):
+    record.update(closing=closing, closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
+    assert validate_prepare_record(record) != []
+
+
 def test_an_empty_run_passes(record):
-    record.update(units=[], closed_prs=[], batch_prs_left_open=[])
+    record.update(units=[], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
     assert validate_prepare_record(record) == []
 
 
@@ -354,6 +362,16 @@ def unit_named(record, name):
             "closed PR of a selected unit",
             lambda r: r["closed_prs"][0].update(unit="azure-identity"),
             "is a selected unit",
+        ),
+        (
+            "PR left open of a selected unit",
+            lambda r: r["prs_not_closed"][0].update(unit="azure-identity"),
+            "is a selected unit",
+        ),
+        (
+            "PRs listed when closing wasn't done",
+            lambda r: r.update(closing={"state": "not_done", "reason": "no list"}),
+            "yet closing says it wasn't done",
         ),
     ],
 )

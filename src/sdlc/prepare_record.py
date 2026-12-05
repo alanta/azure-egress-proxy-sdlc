@@ -54,6 +54,8 @@ def is_review_path(path: str) -> bool:
 
 DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown")
 DELIVERY_FAILED = "delivery_failed"
+# The managed PRs whose unit isn't selected, by what the run did with them.
+PR_SECTIONS = ("closed_prs", "batch_prs_left_open", "prs_not_closed")
 
 # Check run conclusions of a completed run. A run that awaits approval is still to come; one
 # that is stale, or concluded in a way not listed here, says nothing about the change.
@@ -114,11 +116,16 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
 
     subject = record["subject"]["repository"]
     prs = [(f"$.units[{i}].pr", u["pr"]) for i, u in enumerate(record["units"]) if "pr" in u]
-    for section in ("closed_prs", "batch_prs_left_open"):
+    for section in PR_SECTIONS:
         prs += [(f"$.{section}[{i}].pr", entry["pr"]) for i, entry in enumerate(record[section])]
     for path, pr in prs:
         if pr["url"] != f"https://github.com/{subject}/pull/{pr['number']}":
             problems.append(f"{path}.url: not PR {pr['number']} of {subject}")
+
+    if record["closing"]["state"] == "not_done":
+        for section in PR_SECTIONS:
+            if record[section]:
+                problems.append(f"$.{section}: PRs are listed, yet closing says it wasn't done")
 
     names: set[str] = set()
     for i, unit in enumerate(record["units"]):
@@ -127,7 +134,7 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
         names.add(unit["name"])
         problems += _unit_problems(unit, f"$.units[{i}]", record["scan"]["commit"])
 
-    for section in ("closed_prs", "batch_prs_left_open"):
+    for section in PR_SECTIONS:
         for i, entry in enumerate(record[section]):
             if entry["unit"] in names:
                 problems.append(

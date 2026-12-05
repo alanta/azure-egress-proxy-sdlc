@@ -58,7 +58,14 @@ def render(record: dict[str, Any]) -> str:
     tally = Counter(u["outcome"] for u in units)
     lines += [f"- {OUTCOMES[o]}: {tally[o]}" for o in OUTCOMES if tally[o]]
     lines += [f"- PRs closed: {len(record['closed_prs'])}"]
-    lines += [f"- batch PRs left open: {len(record['batch_prs_left_open'])}", ""]
+    lines += [f"- batch PRs left open: {len(record['batch_prs_left_open'])}"]
+    lines += [f"- PRs not closed: {len(record['prs_not_closed'])}", ""]
+    if record["closing"]["state"] == "not_done":
+        lines += [
+            "Closing PRs whose unit is no longer selected wasn't done, so none was closed: "
+            f"{text(record['closing']['reason'])}",
+            "",
+        ]
     lines += ["## Units", ""]
     if not units:
         lines += ["No units were prepared.", ""]
@@ -73,6 +80,11 @@ def render(record: dict[str, Any]) -> str:
     lines += [f"- {text(b['unit'])}: {_pr(b['pr'])}" for b in record["batch_prs_left_open"]] or [
         "None."
     ]
+    lines += ["", "## PRs not closed", ""]
+    lines += [
+        f"- {text(n['unit'])}: {_pr(n['pr'])}, left open: {text(n['reason'])}"
+        for n in record["prs_not_closed"]
+    ] or ["None."]
     return "\n".join(lines) + "\n"
 
 

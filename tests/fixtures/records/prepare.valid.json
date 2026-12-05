@@ -499,6 +499,9 @@
       }
     }
   ],
+  "closing": {
+    "state": "done"
+  },
   "closed_prs": [
     {
       "unit": "golang.org-x-net",
@@ -516,6 +519,16 @@
         "number": 95,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/95"
       }
+    }
+  ],
+  "prs_not_closed": [
+    {
+      "unit": "security-go-golang.org-x-crypto",
+      "pr": {
+        "number": 96,
+        "url": "https://github.com/alanta/azure-egress-proxy/pull/96"
+      },
+      "reason": "Whether its unit is gone isn't known: the scan couldn't read the Dependabot alerts."
     }
   ]
 }

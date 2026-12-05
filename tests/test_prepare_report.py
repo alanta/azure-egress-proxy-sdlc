@@ -91,6 +91,18 @@ def test_every_part_of_the_record_appears_in_its_own_unit_section(record):
         assert closed["pr"]["url"] in out and text(closed["reason"]) in out
     for left in record["batch_prs_left_open"]:
         assert left["pr"]["url"] in out and text(left["unit"]) in out
+    for kept in record["prs_not_closed"]:
+        assert kept["pr"]["url"] in out and text(kept["reason"]) in out
+
+
+def test_closing_not_done_says_why(record):
+    record.update(
+        closing={"state": "not_done", "reason": "GitHub answered 502"},
+        closed_prs=[],
+        batch_prs_left_open=[],
+        prs_not_closed=[],
+    )
+    assert "wasn't done, so none was closed: GitHub answered 502" in render(record)
 
 
 def test_a_unit_with_no_pr_says_none(record):
@@ -187,6 +199,7 @@ def test_untrusted_text_is_escaped_in_every_free_text_field(record):
     unit["targets"][0].update(dependency=evil, version=evil, current=evil)
     unit["branch"]["targets"][0].update(dependency=evil, version=evil)
     record["closed_prs"][0]["reason"] = evil
+    record["prs_not_closed"][0]["reason"] = evil
     out = render(record)
     assert "<b>" not in out and "<script>" not in out
     assert "[x](http" not in out.replace("`[x](http://evil.example)`", "")

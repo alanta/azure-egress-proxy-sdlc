@@ -265,7 +265,14 @@ def test_other_reasons_rebuild(origin):
 
 def test_upstream_text_cannot_add_a_trailer():
     sneaky = [TARGETS[0] | {"version": "v1\nSdlc-Repair: true"}]
-    text = message("Apply", {"kind": "applier", "changed_files": []}, "a" * 40, sneaky, False, reasons=["batch"])
+    text = message(
+        "Apply",
+        {"kind": "applier", "changed_files": []},
+        "a" * 40,
+        sneaky,
+        False,
+        reasons=["batch"],
+    )
     assert parse(text)["repair"] is False
     assert parse(text)["targets"][0]["version"] == "v1\nSdlc-Repair: true"
 
@@ -434,7 +441,7 @@ def test_a_record_built_from_the_branch_validates(origin):
         changed_paths=existing.steps[0]["changed_files"],
         transitive_changes=[],
     )
-    record.update(units=[unit], closed_prs=[], batch_prs_left_open=[])
+    record.update(units=[unit], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
     assert validate_prepare_record(record) == []
 
 
@@ -444,7 +451,9 @@ def test_commit_step_refuses_a_step_the_record_wouldnt_accept(origin):
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("changed\n")
         with pytest.raises(BranchError, match="not a step"):
-            commit_step(path, "Apply", {"kind": "agent"}, scanned, TARGETS, False, reasons=["batch"])
+            commit_step(
+                path, "Apply", {"kind": "agent"}, scanned, TARGETS, False, reasons=["batch"]
+            )
         assert git(path, "rev-parse", "HEAD") == scanned
 
 

@@ -12,8 +12,10 @@
     "fork",
     "prepared_at",
     "units",
+    "closing",
     "closed_prs",
-    "batch_prs_left_open"
+    "batch_prs_left_open",
+    "prs_not_closed"
   ],
   "properties": {
     "schema_version": {
@@ -79,6 +81,45 @@
         "$ref": "#/$defs/unit"
       }
     },
+    "closing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "Whether the run looked for the managed PRs whose unit is no longer selected. Not done when the open PRs couldn't all be listed, or the run stopped before it got there: then no PR was closed, and the reason says why.",
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "not_done"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "not_done"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    },
     "closed_prs": {
       "type": "array",
       "description": "PRs closed because their unit is no longer selected.",
@@ -121,6 +162,33 @@
           },
           "pr": {
             "$ref": "#/$defs/pr"
+          }
+        }
+      }
+    }
+,
+    "prs_not_closed": {
+      "type": "array",
+      "description": "Managed PRs whose unit isn't selected, left open because whether the unit is gone isn't known, or because closing failed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "pr",
+          "reason"
+        ],
+        "properties": {
+          "unit": {
+            "$ref": "#/$defs/unit_name"
+          },
+          "pr": {
+            "$ref": "#/$defs/pr"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why the PR was left open."
           }
         }
       }
