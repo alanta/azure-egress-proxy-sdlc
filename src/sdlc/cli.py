@@ -27,7 +27,6 @@ from sdlc import (
     selection,
 )
 from sdlc import prepare as preparing
-from sdlc.branch import BranchError
 from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render as render_prepare
@@ -144,12 +143,25 @@ def prepare(
     if scanned.code or record_path is None or record is None:
         return scanned.code or 1
     name = repository.split("/")[1]
+    units: list[dict] = []
+    tokens = (os.environ[MACHINE_TOKEN_ENV].strip(), os.environ[READ_TOKEN_ENV].strip())
     try:
-        units = prepare_units(repository, ref, record, scanned.policy, fork_account)
-    except (SubjectError, BranchError) as error:
-        # Pushes and PRs made before this are on GitHub; the next run finds them there.
-        print(f"error: {error}; no prepare record written", file=sys.stderr)
-        return 1
+        unexpected = prepare_units(repository, ref, record, scanned.policy, fork_account, units)
+    except Exception as error:
+        message = deliver.redact(str(error), *tokens)
+        if not units:
+            # No unit was reached, so nothing was pushed.
+            print(f"error: {message}; no prepare record written", file=sys.stderr)
+            return 1
+        # A unit done may have pushed and opened a PR: the record says what is on GitHub.
+        print(f"error: {message}; the units not reached are recorded as stopped", file=sys.stderr)
+        done = {unit["name"] for unit in units}
+        units += [
+            preparing.stopped_by(unit, error, tokens)
+            for unit in record["selection"]["units"]
+            if unit["name"] not in done
+        ]
+        unexpected = ["the run"]
     prepared = {
         "schema_version": PREPARE_SCHEMA_VERSION,
         "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
@@ -183,6 +195,9 @@ def prepare(
         return 1
     print(f"prepare record: {json_path}")
     print(f"prepare report: {report_path}")
+    if unexpected:
+        print(f"error: an unexpected error stopped {', '.join(unexpected)}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -198,9 +213,15 @@ class Scanned:
 
 
 def prepare_units(
-    repository: str, ref: str, record: dict, policy_text: str | None, fork_account: str
-) -> list[dict]:
-    """Take each unit the scan selected through apply, check and delivery."""
+    repository: str,
+    ref: str,
+    record: dict,
+    policy_text: str | None,
+    fork_account: str,
+    entries: list[dict],
+) -> list[str]:
+    """Take each unit the scan selected through apply, check and delivery, adding its entry
+    to `entries`; return the units an unexpected error stopped."""
     if not record["selection"]["units"]:
         return []
     run = preparing.Run(
@@ -213,7 +234,8 @@ def prepare_units(
     )
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
-        return preparing.prepare_units(path, run)
+        preparing.prepare_units(path, run, entries=entries)
+    return run.unexpected
 
 
 def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:

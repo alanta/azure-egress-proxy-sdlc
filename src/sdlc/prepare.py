@@ -2,14 +2,17 @@
 
 For each routine unit, in a disposable checkout of the scanned commit:
 - read the unit's branch from the fork, and decide whether to rebuild it (design decision 2);
-- a branch that is kept is checked again as it is on the fork; one that passes is delivered
-  without a push, and one that fails is rebuilt;
+- a branch that is kept is checked again as it is on the fork. One that passes is delivered
+  without a push. One whose check can't establish what it does is left as it is, unknown, and
+  so is one that carries a repair: rebuilding it would drop the repair. Only a definite
+  failure of a branch without a repair rebuilds it;
 - a rebuild applies the unit on a fresh branch at the scanned commit and checks the result;
 - a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token.
 
 Breaking units go to the agent, which this doesn't run yet: they are "no applier yet". Every
 unit ends with an outcome; a failure to read the fork, push or open the PR is a failed delivery,
-never a success.
+never a success. So is an error nothing here expected: it is recorded for its unit, whatever
+was pushed before it, and the run goes on with the next unit.
 """
 
 from collections.abc import Callable
@@ -27,6 +30,14 @@ APPLY_FAILED = "apply_failed"
 CHECK_FAILED = "check_failed"
 DELIVERY_FAILED = "delivery_failed"
 AGENT_NOT_YET = "A breaking unit goes to the agent, which prepare doesn't run yet."
+NOT_RECHECKED = (
+    "The fork's branch couldn't be checked again, so what it does is unknown; it is left as it "
+    "is, and so is its PR."
+)
+REPAIRED_FAILED = (
+    "The fork's branch carries a repair and failed its check again. It isn't rebuilt, which "
+    "would drop the repair; it is left as it is, and so is its PR."
+)
 
 
 @dataclass
@@ -44,6 +55,11 @@ class Run:
     get: Callable = http_get
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
     _base_inventory: check.Inventory | None = field(default=None, repr=False)
+    # The units an error nothing here expected stopped, which makes the run fail.
+    unexpected: list[str] = field(default_factory=list)
+
+    def tokens(self) -> tuple[str, str]:
+        return self.machine_token, self.read_token
 
     def verified_fork(self) -> deliver.Fork:
         """The fork as GitHub confirms it, asked once per run. Raises DeliveryError."""
@@ -69,27 +85,48 @@ class Run:
         return self._base_inventory
 
 
-def prepare_units(checkout: Path, run: Run, report: Callable[[str], None] = print) -> list[dict]:
-    """The prepare record's entry for every unit of the scan's selection, in its order."""
-    entries = []
+def prepare_units(
+    checkout: Path,
+    run: Run,
+    report: Callable[[str], None] = print,
+    entries: list[dict] | None = None,
+) -> list[dict]:
+    """The prepare record's entry for every unit of the scan's selection, in its order, each
+    added to `entries` as soon as it is done, so a caller has them whatever happens next."""
+    entries = [] if entries is None else entries
     for unit in run.scan["selection"]["units"]:
-        entry = prepare_unit(checkout, run, unit)
+        try:
+            entry = prepare_unit(checkout, run, unit)
+        except Exception as error:  # recorded for the unit, and the run fails
+            run.unexpected.append(unit["name"])
+            entry = stopped_by(unit, error, run.tokens())
         report(f"{entry['name']}: {entry['outcome']}")
         entries.append(entry)
     return entries
 
 
-def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, Any]:
-    name = unit["name"]
-    scanned = run.scan["subject"]["commit"]
-    targets = [{f: t[f] for f in TARGET_FIELDS} for t in unit["targets"]]
-    entry: dict[str, Any] = {
-        "name": name,
+def _entry(unit: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": unit["name"],
         "breaking": unit["breaking"],
-        "targets": targets,
+        "targets": [{f: t[f] for f in TARGET_FIELDS} for t in unit["targets"]],
         "outcome": "",
         "steps": [],
     }
+
+
+def stopped_by(unit: dict[str, Any], error: BaseException, tokens: tuple[str, ...]) -> dict:
+    """The entry of a unit an unexpected error stopped before it pushed anything: its change
+    couldn't be made, and the fork's branch, if any, is as it was."""
+    detail = deliver.redact(f"an unexpected error stopped the unit: {error!r}", *tokens)
+    return _entry(unit) | {"outcome": APPLY_FAILED, "stopped": {"detail": detail}}
+
+
+def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, Any]:
+    name = unit["name"]
+    scanned = run.scan["subject"]["commit"]
+    entry = _entry(unit)
+    targets = entry["targets"]
     if unit["breaking"]:
         stopped = {"detail": AGENT_NOT_YET, "dependency": targets[0]["dependency"]}
         return entry | {"outcome": NO_APPLIER_YET, "stopped": stopped}
@@ -97,7 +134,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
     try:
         existing = branch.read(checkout, run.fork.url, name)
     except branch.BranchError as error:
-        return _failed(entry, "failed", "not_attempted", str(error), run)
+        return _failed(entry, "read_failed", "not_attempted", str(error), run)
     kept = existing if isinstance(existing, branch.Found) else None
 
     if not branch.decide(existing, scanned, targets).rebuild and kept is not None:
@@ -110,11 +147,16 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 head=branch.FORK_REF + name,
                 base_inventory=run.base_inventory(checkout),
             )
-        except SubjectError:
-            checked = None  # rebuilt below, where a failure is recorded
-        if checked is not None and checked["result"] == check.PASSED:
-            entry |= {"steps": kept.steps, "check": checked}
-            return _deliver(checkout, run, _kept(entry, kept), unit, kept.commit, None)
+        except SubjectError as error:
+            checked = _unknown_check(f"git couldn't read the fork's branch to check it: {error}")
+        recheck = _kept(entry | {"steps": kept.steps, "check": checked}, kept)
+        if checked["result"] == check.PASSED:
+            return _deliver(checkout, run, recheck, unit, kept.commit, None)
+        if not _definite(checked):
+            return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": NOT_RECHECKED}}
+        if kept.repair:
+            return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": REPAIRED_FAILED}}
+        # A definite failure of a branch without a repair: the change is made again.
 
     try:
         branch.start(checkout, name, scanned)
@@ -136,6 +178,24 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         return _kept(entry, kept) | {"outcome": CHECK_FAILED, "stopped": stopped}
     expected = existing.commit if existing is not None else None
     return _deliver(checkout, run, entry, unit, head, (expected, kept))
+
+
+def _definite(checked: dict[str, Any]) -> bool:
+    """Whether a failed check found something wrong, rather than only what it couldn't tell."""
+    return any(f["kind"] != check.UNKNOWN for f in checked["failures"])
+
+
+def _unknown_check(detail: str) -> dict[str, Any]:
+    """The check of a change git couldn't even read: nothing compared, nothing known."""
+    return {
+        "result": check.FAILED,
+        "compared": [],
+        "failures": [{"kind": check.UNKNOWN, "detail": detail}],
+        "changed_paths": [],
+        "transitive_changes": [],
+        "needs_review": False,
+        "review_paths": [],
+    }
 
 
 def _branch(name: str, found: branch.Found, state: str) -> dict[str, Any]:
@@ -172,6 +232,9 @@ def _deliver(
         try:
             fork = run.verified_fork()
             deliver.push(checkout, fork, name, head, expected, run.machine_token)
+        except deliver.LeaseRefused as error:
+            # The fork's branch moved since it was read: what it holds now isn't known.
+            return _failed(entry, "refused", "not_attempted", str(error), run)
         except deliver.DeliveryError as error:
             return _failed(_kept(entry, kept), "failed", "not_attempted", str(error), run)
         entry["branch"] = {
@@ -196,15 +259,23 @@ def _deliver(
     except deliver.DeliveryError as error:
         failed = _failed(entry, pushed, "failed", str(error), run)
         return failed | ({"pr": error.pr} if error.pr else {})
+    except Exception as error:  # whatever was pushed is still recorded
+        run.unexpected.append(name)
+        return _failed(entry, pushed, "failed", f"an unexpected error: {error!r}", run)
     entry["pr"] = pr
     entry["delivery"] = {"push": pushed, "pr": action}
-    entry["ci"] = ci.read_ci(run.fork.subject, head, run.read_token, get=run.get)
+    try:
+        entry["ci"] = ci.read_ci(run.fork.subject, head, run.read_token, get=run.get)
+    except Exception as error:  # the PR is there; its CI is unknown
+        run.unexpected.append(name)
+        reason = deliver.redact(f"an unexpected error: {error!r}", *run.tokens())
+        entry["ci"] = {"state": "unknown", "head": head, "check_runs": [], "reason": reason}
     entry["outcome"] = f"checks_{entry['ci']['state']}"
     return entry
 
 
 def _failed(entry: dict[str, Any], push: str, pr: str, error: str, run: Run) -> dict[str, Any]:
-    detail = deliver.redact(error, run.machine_token, run.read_token) or "unknown error"
+    detail = deliver.redact(error, *run.tokens()) or "unknown error"
     return entry | {
         "outcome": DELIVERY_FAILED,
         "stopped": {"detail": detail},

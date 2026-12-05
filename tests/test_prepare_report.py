@@ -114,6 +114,10 @@ def test_an_unchanged_branch_says_why(record):
     record["units"][1]["check"]["result"] = "failed"
     record["units"][1]["check"]["failures"] = [{"kind": "unknown", "detail": "no inventory"}]
     sec = sections(render(record))["golang.org-x-crypto"]
+    # With no step of this run, the check was of the fork's branch, which is kept.
+    assert "unchanged, the fork's branch was checked again, and isn't rebuilt" in sec
+    record["units"][1]["steps"][-1]["this_run"] = True
+    sec = sections(render(record))["golang.org-x-crypto"]
     assert "unchanged, this run's change failed its check" in sec
 
 

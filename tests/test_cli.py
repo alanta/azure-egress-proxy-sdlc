@@ -968,3 +968,43 @@ def test_wrapper_sets_the_requested_tokens_for_the_child_only(monkeypatch):
     assert env["SDLC_MACHINE_TOKEN"].endswith("machine account token")
     assert env["SDLC_CLAUDE_TOKEN"].endswith("claude token")
     assert "SDLC_MACHINE_TOKEN" not in __import__("os").environ
+
+
+def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp_path, capsys):
+    from sdlc import cli
+
+    for name in (cli.READ_TOKEN_ENV, cli.MACHINE_TOKEN_ENV, cli.CLAUDE_TOKEN_ENV):
+        monkeypatch.setenv(name, f"token-of-{name}")
+    targets = [{"dependency": "d", "current": "1", "version": "2"}]
+    units = [
+        {
+            "name": name,
+            "breaking": False,
+            "targets": [t | {"update_type": "minor"} for t in targets],
+        }
+        for name in ("first", "second")
+    ]
+    record = {"subject": {"commit": "c" * 40}, "selection": {"units": units}}
+    record_path = tmp_path / "record.json"
+    monkeypatch.setattr(cli, "run_scan", lambda *args: cli.Scanned(0, record_path, record, None))
+
+    def stops_after_the_first(repository, ref, scan, policy, account, entries):
+        entries.append(
+            {
+                "name": "first",
+                "breaking": False,
+                "targets": targets,
+                "outcome": "apply_failed",
+                "steps": [],
+                "stopped": {"detail": "x"},
+            }
+        )
+        raise RuntimeError(f"broken with token-of-{cli.MACHINE_TOKEN_ENV}")
+
+    monkeypatch.setattr(cli, "prepare_units", stops_after_the_first)
+    assert cli.prepare("alanta/demo", "main", None, tmp_path, "alanta-factory") == 1
+    written = json.loads((tmp_path / "prepare.json").read_text())
+    assert [u["name"] for u in written["units"]] == ["first", "second"]
+    assert written["units"][1]["outcome"] == "apply_failed"
+    assert "RuntimeError" in written["units"][1]["stopped"]["detail"]
+    assert "token-of-" not in (tmp_path / "prepare.json").read_text() + capsys.readouterr().err

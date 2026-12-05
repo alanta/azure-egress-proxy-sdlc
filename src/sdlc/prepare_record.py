@@ -152,8 +152,20 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         problems.append(f"{path}.stopped.dependency: not a target of the unit")
 
     problems += step_problems(steps, f"{path}.steps")
-    if unit["outcome"] == "check_failed" and not this_run:
-        problems.append(f"{path}: its check failed, yet this run made no change")
+    # A check that failed is of this run's change, or of the fork's branch checked again as
+    # it is, which is then kept: built on the scanned commit for the unit's targets.
+    if (
+        unit["outcome"] == "check_failed"
+        and not this_run
+        and not (
+            branch is not None
+            and branch["state"] == "unchanged"
+            and steps
+            and branch["base"] == scanned
+            and canonical_targets(branch["targets"]) == canonical_targets(unit["targets"])
+        )
+    ):
+        problems.append(f"{path}: its check failed, yet this run made no change and kept no branch")
     if unit["outcome"] == "no_applier_yet" and this_run:
         problems.append(f"{path}: it has no applier, yet this run took a step")
 
@@ -175,10 +187,8 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
             problems.append(f"{path}: its branch is unchanged, yet this run's change passed")
         if delivered and branch["repair"] != any(s.get("role") == "repair" for s in steps):
             problems.append(f"{path}.branch.repair: disagrees with the steps")
-        if unit["outcome"] == "checks_failed" and not pushed and not branch["repair"]:
-            problems.append(
-                f"{path}: its CI failed without a repair, yet this run didn't repair it"
-            )
+        # 6.3: a rule comes back for a unit whose CI failed without a repair: a repair was
+        # attempted this run, successful or not. Until repairs exist, it is delivered as it is.
 
     if "delivery" in unit:
         problems += _delivery_problems(unit, f"{path}.delivery")

@@ -242,7 +242,7 @@
             "pushed",
             "unchanged"
           ],
-          "description": "Pushed when this run's change passed its check; unchanged when the fork keeps what it had, because nothing changed or because this run's change failed."
+          "description": "Pushed when this run's change passed its check; unchanged when the fork keeps what it had: because nothing changed, because this run's change failed, or because the fork's branch failed its check again and wasn't rebuilt."
         }
       }
     },
@@ -945,7 +945,11 @@
                   {
                     "properties": {
                       "push": {
-                        "const": "failed"
+                        "enum": [
+                          "failed",
+                          "read_failed",
+                          "refused"
+                        ]
                       }
                     }
                   },
@@ -1008,9 +1012,11 @@
           "enum": [
             "pushed",
             "not_needed",
-            "failed"
+            "failed",
+            "read_failed",
+            "refused"
           ],
-          "description": "Pushed: this run's change went to the fork. Not needed: the fork already has the branch at the head that was checked. Failed: the branch couldn't be read from or pushed to the fork, and the error says why."
+          "description": "Pushed: this run's change went to the fork. Not needed: the fork already has the branch at the head that was checked. Failed: the branch couldn't be pushed to the fork, and the error says why. Read failed: the fork's branch couldn't be read, so nothing was built or pushed. Refused: the fork's branch moved after this run read it, so git refused to replace it; what the fork holds now isn't known."
         },
         "pr": {
           "enum": [
@@ -1020,7 +1026,7 @@
             "failed",
             "not_attempted"
           ],
-          "description": "Opened as a draft, updated (its title or body), unchanged (its title and body were already right), failed (the error says why), or not attempted because the push failed."
+          "description": "Opened as a draft, updated (its title or body), unchanged (its title and body were already right), failed (the error says why), or not attempted because the branch wasn't read or pushed."
         },
         "error": {
           "type": "string",
@@ -1033,7 +1039,11 @@
           "if": {
             "properties": {
               "push": {
-                "const": "failed"
+                "enum": [
+                  "failed",
+                  "read_failed",
+                  "refused"
+                ]
               }
             }
           },
@@ -1060,7 +1070,11 @@
               {
                 "properties": {
                   "push": {
-                    "const": "failed"
+                    "enum": [
+                      "failed",
+                      "read_failed",
+                      "refused"
+                    ]
                   }
                 }
               },

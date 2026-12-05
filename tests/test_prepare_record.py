@@ -305,14 +305,6 @@ def unit_named(record, name):
             "branch.repair: disagrees with the steps",
         ),
         (
-            "failed CI left unrepaired",
-            lambda r: (
-                unit(r, "checks_failed")["branch"].update(repair=False),
-                unit(r, "checks_failed")["steps"].pop(),
-            ),
-            "yet this run didn't repair it",
-        ),
-        (
             "check failed with no change made this run",
             lambda r: unit(r, "check_failed")["steps"][0].update(this_run=False),
             "yet this run made no change",
@@ -671,3 +663,47 @@ def test_a_failed_push_keeps_the_forks_branch_unchanged(record):
     assert validate_prepare_record(record) == []
     failed.pop("branch")
     assert validate_prepare_record(record) == []
+
+
+def test_failed_ci_without_a_repair_is_delivered_until_repairs_exist(record):
+    def unrepaired(r):
+        failed = unit(r, "checks_failed")
+        failed["branch"]["repair"] = False
+        failed["steps"].pop()
+
+    assert broken(record, unrepaired) == []
+
+
+def kept_and_failed(r, **branch):
+    """The checks_failed unit's branch, checked again this run and failed."""
+    kept = unit(r, "checks_failed")
+    kept["outcome"] = "check_failed"
+    kept["stopped"] = {"detail": "the fork's branch carries a repair and failed its check"}
+    kept["check"] |= {
+        "result": "failed",
+        "failures": [{"kind": "unknown", "detail": "no inventory"}],
+    }
+    kept["branch"] |= branch
+    for key in ("pr", "ci", "delivery"):
+        del kept[key]
+
+
+def test_a_kept_branch_that_fails_its_check_again_is_recorded_as_kept(record):
+    assert broken(record, kept_and_failed) == []
+    problems = broken(record, lambda r: kept_and_failed(r, base="0" * 40))
+    assert any("yet this run made no change and kept no branch" in p for p in problems)
+
+
+@pytest.mark.parametrize("push", ["read_failed", "refused"])
+def test_a_branch_not_read_or_refused_is_a_failed_delivery_without_a_pr(record, push):
+    def failed(r):
+        u = unit(r, "delivery_failed")
+        del u["branch"]
+        u["delivery"] = {"push": push, "pr": "not_attempted", "error": "the fork said no"}
+
+    assert broken(record, failed) == []
+    problems = broken(
+        record,
+        lambda r: (failed(r), unit(r, "delivery_failed")["delivery"].update(pr="opened")),
+    )
+    assert problems

@@ -24,6 +24,8 @@ PUSHES = {
     "pushed": "pushed to the fork",
     "not_needed": "not needed, the fork has the checked head",
     "failed": "failed",
+    "read_failed": "not made, the fork's branch couldn't be read",
+    "refused": "refused, the fork's branch moved since this run read it",
 }
 PRS = {
     "opened": "opened as a draft",
@@ -130,8 +132,12 @@ def _unit(unit: dict[str, Any]) -> list[str]:
 
 def _kept(unit: dict[str, Any]) -> str:
     """Why the fork keeps the branch it had."""
+    if unit["outcome"] == "check_failed" and not any(s["this_run"] for s in unit["steps"]):
+        return "the fork's branch was checked again, and isn't rebuilt"
     if unit["outcome"] == "check_failed" or unit.get("check", {}).get("result") == "failed":
         return "this run's change failed its check"
+    if unit["outcome"] == "apply_failed":
+        return "this run's change couldn't be made"
     return "nothing changed since the last run"
 
 

@@ -11,7 +11,7 @@ import pytest
 from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
-from sdlc import check, deliver, prepare, subject
+from sdlc import branch, check, deliver, prepare, subject
 from sdlc.dependabot import Response
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
@@ -78,7 +78,13 @@ def scan_of(repo, *, breaking=False, name=UNIT):
 @pytest.fixture
 def checked(monkeypatch):
     """The fake check, and how it judges: `passes` and `needs_review` can be changed."""
-    verdict = {"passes": True, "needs_review": False, "heads": []}
+    verdict = {
+        "passes": True,
+        "needs_review": False,
+        "heads": [],
+        "unknown": False,  # a failure is one the check couldn't establish
+        "fail_heads": set(),  # heads that fail whatever `passes` says
+    }
 
     def fake_check(checkout_path, base, targets, policy, *, head="HEAD", base_inventory=None):
         assert base_inventory == "base inventory"
@@ -86,13 +92,15 @@ def checked(monkeypatch):
         head_commit = git(checkout_path, "rev-parse", head)
         paths = check.changed_paths(checkout_path, base, head_commit)
         review = paths if verdict["needs_review"] else []
-        failures = (
-            []
-            if verdict["passes"]
-            else [{"kind": "target_not_reached", "dependency": DEP, "detail": "no"}]
+        passes = verdict["passes"] and head not in verdict["fail_heads"]
+        failure = (
+            {"kind": "unknown", "detail": "no inventory"}
+            if verdict["unknown"]
+            else {"kind": "target_not_reached", "dependency": DEP, "detail": "no"}
         )
+        failures = [] if passes else [failure]
         return {
-            "result": "passed" if verdict["passes"] else "failed",
+            "result": "passed" if passes else "failed",
             "compared": [DEP],
             "failures": failures,
             "changed_paths": paths,
@@ -295,3 +303,211 @@ def test_subprocess_is_the_one_the_subject_module_runs():
     # The `calls` fixture patches subject.subprocess; delivery's git must go through it.
     assert deliver._git is subject._git
     assert subject.subprocess is subprocess
+
+
+SECRETS = {
+    "SDLC_GITHUB_TOKEN": READ_TOKEN,
+    "SDLC_MACHINE_TOKEN": TOKEN,
+    "SDLC_CLAUDE_TOKEN": "sk-ant-oat01-claude-token-for-tests",
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-oauth-token-for-tests",
+}
+
+
+def test_no_process_but_the_push_gets_a_token(repos, checked, monkeypatch):
+    for name, value in SECRETS.items():
+        monkeypatch.setenv(name, value)
+    seen = []
+    real = subprocess.run
+
+    def recording(args, **kwargs):
+        seen.append((list(args), kwargs.get("env")))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording)
+    repo, fork_path = repos
+    github = FakeGitHub()
+    run_once(repo, fork_path, github)
+    run_once(repo, fork_path, github)
+    # The tests' own git, which builds the repositories, is left out.
+    ours = [(args, env) for args, env in seen if args[:3] != ["git", "-c", "user.name=t"]]
+    assert len([args for args, _ in ours if "push" in args]) == 1
+    for args, env in ours:
+        # Without an env of its own, a process would inherit every token.
+        assert env is not None, args
+        given = {name for name in SECRETS if name in env} | {
+            name for name, value in env.items() if value in SECRETS.values()
+        }
+        assert given == ({"SDLC_MACHINE_TOKEN"} if "push" in args else set()), args
+
+
+def test_a_kept_branch_whose_check_is_unknown_is_left_as_it_is(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    run_once(repo, fork_path, github)
+    head, writes = on_fork(fork_path), len(github.writes())
+    checked["passes"] = False
+    checked["unknown"] = True
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["outcome"] == "check_failed"
+    assert unit["stopped"] == {"detail": prepare.NOT_RECHECKED}
+    assert unit["check"]["failures"][0]["kind"] == "unknown"
+    assert unit["branch"]["state"] == "unchanged"
+    assert [s["this_run"] for s in unit["steps"]] == [False]
+    assert "delivery" not in unit and "pr" not in unit
+    assert on_fork(fork_path) == head and len(github.writes()) == writes
+    # The kept branch was checked, and nothing was rebuilt.
+    assert checked["heads"][-1] == f"refs/sdlc-fork/{UNIT}"
+
+
+def test_a_kept_branch_git_cant_read_is_left_as_it_is(repos, checked, monkeypatch):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    run_once(repo, fork_path, github)
+    head, writes = on_fork(fork_path), len(github.writes())
+
+    def unreadable(*args, **kwargs):
+        raise subject.SubjectError("git rev-parse failed: bad object")
+
+    monkeypatch.setattr(prepare.check, "check", unreadable)
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["outcome"] == "check_failed"
+    assert unit["stopped"] == {"detail": prepare.NOT_RECHECKED}
+    assert "bad object" in unit["check"]["failures"][0]["detail"]
+    assert on_fork(fork_path) == head and len(github.writes()) == writes
+
+
+def test_a_kept_branch_that_definitely_fails_is_rebuilt(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    run_once(repo, fork_path, github)
+    head = on_fork(fork_path)
+    # The kept branch fails; the rebuilt change passes.
+    checked["fail_heads"] = {f"refs/sdlc-fork/{UNIT}"}
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["delivery"]["push"] == "pushed"
+    assert [s["this_run"] for s in unit["steps"]] == [True]
+    # The kept branch was checked, then the rebuilt change; the rebuild may be the same commit.
+    assert checked["heads"][-2:] == [f"refs/sdlc-fork/{UNIT}", "HEAD"]
+    assert on_fork(fork_path) == unit["ci"]["head"] and head is not None
+
+
+def repaired_on_fork(repo, fork_path, scan):
+    """Add a repair step to the unit's branch on the fork."""
+    scanned = scan["subject"]["commit"]
+    targets = [{f: t[f] for f in ("dependency", "current", "version")} for t in scan_targets(scan)]
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        git(path, "fetch", "--quiet", str(fork_path), f"refs/heads/sdlc/{UNIT}")
+        branch.start(path, UNIT, git(path, "rev-parse", "FETCH_HEAD"))
+        (path / "fix.txt").write_text("fixed\n")
+        branch.commit_step(path, "Repair", REPAIR, scanned, targets, True)
+        git(path, "push", "--quiet", str(fork_path), f"HEAD:refs/heads/sdlc/{UNIT}")
+
+
+def scan_targets(scan):
+    return scan["selection"]["units"][0]["targets"]
+
+
+REPAIR = {
+    "kind": "agent",
+    "role": "repair",
+    "model": "claude-sonnet-5-5",
+    "image": "sdlc-agent@sha256:" + "0" * 64,
+    "claude_code_version": "2.0.0",
+    "prompt_sha256": "1" * 64,
+    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
+}
+
+
+def test_a_repaired_branch_that_fails_its_check_is_never_rebuilt(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = scan_of(repo)
+    run_once(repo, fork_path, github, scan)
+    repaired_on_fork(repo, fork_path, scan)
+    head, writes = on_fork(fork_path), len(github.writes())
+    checked["passes"] = False
+    [unit] = run_once(repo, fork_path, github, scan)
+    assert unit["outcome"] == "check_failed"
+    assert unit["stopped"] == {"detail": prepare.REPAIRED_FAILED}
+    assert unit["branch"]["repair"] is True and unit["branch"]["state"] == "unchanged"
+    assert [s.get("role", "apply") for s in unit["steps"]] == ["apply", "repair"]
+    assert on_fork(fork_path) == head and len(github.writes()) == writes
+
+
+def test_a_fork_that_cant_be_read_is_a_failed_read_not_a_failed_push(repos, checked, tmp_path):
+    repo, _ = repos
+    github = FakeGitHub()
+    [unit] = run_once(repo, tmp_path / "missing.git", github)
+    assert unit["outcome"] == "delivery_failed"
+    assert unit["delivery"]["push"] == "read_failed"
+    assert unit["delivery"]["pr"] == "not_attempted"
+    assert "can't read sdlc/" in unit["delivery"]["error"]
+    assert github.calls == []
+
+
+def test_a_branch_that_moved_since_it_was_read_is_a_refused_push(repos, checked, monkeypatch):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    run_once(repo, fork_path, github)
+    (repo / "README").write_text("moved\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "moved")
+    real = branch.read
+
+    def read_then_moved(checkout_path, url, name):
+        found = real(checkout_path, url, name)
+        # Someone pushes to the fork's branch after this run read it.
+        git(repo, "push", "--quiet", "--force", str(fork_path), f"HEAD:refs/heads/sdlc/{UNIT}")
+        return found
+
+    monkeypatch.setattr(prepare.branch, "read", read_then_moved)
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["outcome"] == "delivery_failed"
+    assert unit["delivery"]["push"] == "refused"
+    assert "branch" not in unit
+    assert on_fork(fork_path) == git(repo, "rev-parse", "HEAD")
+
+
+def test_an_unexpected_error_after_the_push_is_still_recorded(repos, checked, monkeypatch):
+    repo, fork_path = repos
+    github = FakeGitHub()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(f"broken with {TOKEN}")
+
+    monkeypatch.setattr(prepare.deliver, "ensure_pr", broken)
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["outcome"] == "delivery_failed"
+    assert unit["delivery"]["push"] == "pushed" and unit["delivery"]["pr"] == "failed"
+    assert "RuntimeError" in unit["delivery"]["error"] and TOKEN not in unit["delivery"]["error"]
+    assert unit["branch"]["state"] == "pushed" and on_fork(fork_path) is not None
+
+
+def test_an_unexpected_error_reading_ci_leaves_ci_unknown(repos, checked, monkeypatch):
+    repo, fork_path = repos
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(prepare.ci, "read_ci", broken)
+    [unit] = run_once(repo, fork_path, FakeGitHub())
+    assert unit["outcome"] == "checks_unknown"
+    assert "RuntimeError" in unit["ci"]["reason"]
+
+
+def test_an_unexpected_error_before_a_push_stops_only_its_unit(repos, checked, monkeypatch):
+    repo, fork_path = repos
+    scan = scan_of(repo)
+    other = copy.deepcopy(scan["selection"]["units"][0]) | {"name": "docker-other"}
+    scan["selection"]["units"].append(other)
+    real = prepare.apply_unit
+
+    def broken_once(checkout_path, unit, *args):
+        if unit["name"] == UNIT:
+            raise RuntimeError("broken")
+        return real(checkout_path, unit, *args)
+
+    monkeypatch.setattr(prepare, "apply_unit", broken_once)
+    units = run_once(repo, fork_path, FakeGitHub(), scan)
+    assert [u["outcome"] for u in units] == ["apply_failed", "checks_unknown"]
+    assert "RuntimeError" in units[0]["stopped"]["detail"]
