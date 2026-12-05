@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import threading
@@ -61,6 +62,7 @@ def args(podman=True, **overrides):
         "network": "sdlc-sandbox-test",
         "proxy_url": "http://10.0.0.2:8888",
         "workspace": Path("/work-on-host/ws"),
+        "hosts": Path("/sandbox-hosts/hosts"),
         "command": ["claude", "-p", "say ok"],
         "uid": 1000,
         "gid": 1000,
@@ -94,8 +96,12 @@ def test_the_container_is_locked_down(podman):
     assert options(argv, "--security-opt") == ["no-new-privileges"]
     assert "--read-only" in argv
     assert options(argv, "--user") == ["1000:1000"]
-    # The workspace is the only host path mounted; the home directory is a fresh volume.
-    assert options(argv, "--volume") == ["/work-on-host/ws:/work:Z"]
+    # The workspace and the fixed hosts file are the only host paths mounted; the home
+    # directory is a fresh volume.
+    assert options(argv, "--volume") == [
+        "/work-on-host/ws:/work:Z",
+        "/sandbox-hosts/hosts:/etc/hosts:ro,Z",
+    ]
     assert options(argv, "--mount") == ["type=volume,destination=/home/agent"]
     assert not [a for a in argv if "docker.sock" in a or a.startswith("--privileged")]
     # The image and the command come last.
@@ -106,7 +112,7 @@ def test_podman_passes_nothing_of_the_host_on():
     argv = args(podman=True)
     assert {"--userns=keep-id", "--env-host=false", "--http-proxy=false"} <= set(argv)
     assert "--no-hosts" in argv
-    # Docker has neither option; its /etc/hosts names no host address unless asked to.
+    # Docker has neither option; the mounted hosts file replaces its own /etc/hosts.
     assert not {"--userns=keep-id", "--no-hosts"} & set(args(podman=False))
 
 
@@ -156,6 +162,7 @@ def started(monkeypatch, calls, stdout="out", stderr=""):
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
     box.proxy_url = "http://10.0.0.2:8888"
+    box._hosts_dir = Path("/sandbox-hosts")
     return box
 
 
@@ -191,12 +198,15 @@ def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
     def slow(argv, **kwargs):
         calls.append(argv[1:])
         if argv[1] == "run":
-            raise subprocess.TimeoutExpired(argv, 5)
+            raise subprocess.TimeoutExpired(argv, 5, output=TOKEN, stderr=TOKEN)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(sandbox.subprocess, "run", slow)
-    with pytest.raises(SandboxError, match="ran out of time"):
+    with pytest.raises(SandboxError, match="ran out of time") as raised:
         box.run(tmp_path, ["sleep", "60"], token=TOKEN, timeout=5)
+    # The timeout's output isn't redacted, so the error doesn't lead to it.
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
     name = calls[0][calls[0].index("--name") + 1]
     assert calls[1] == ["rm", "--force", "--volumes", name]
     # Leaving the sandbox tries again, in case the container outlived the first removal.
@@ -215,6 +225,8 @@ def test_a_failed_start_takes_down_what_it_started(monkeypatch):
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
     box = Sandbox()
+    hosts = []
+    monkeypatch.setattr(box, "_wait_for_proxy", lambda: hosts.append(box.hosts))
     with pytest.raises(SandboxError, match="refused"), box:
         pass
     assert calls[-3:] == [
@@ -222,6 +234,25 @@ def test_a_failed_start_takes_down_what_it_started(monkeypatch):
         ["network", "rm", box.egress],
         ["network", "rm", box.internal],
     ]
+    assert box._hosts_dir is None
+
+
+def test_the_hosts_file_names_only_localhost_and_goes_with_the_sandbox(monkeypatch):
+    monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
+    monkeypatch.setattr(sandbox, "ensure_image", lambda runtime, name: Image(name, "2" * 64))
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "10.0.0.2\n", ""),
+    )
+    monkeypatch.setattr(Sandbox, "_wait_for_proxy", lambda self: None)
+    with Sandbox() as box:
+        hosts = box.hosts
+        assert hosts.read_text() == "127.0.0.1 localhost\n::1 localhost\n"
+        assert stat.S_IMODE(hosts.stat().st_mode) == 0o644
+    assert not hosts.parent.exists()
+    with pytest.raises(SandboxError, match="isn't started"):
+        _ = box.hosts
 
 
 # What the agent controls: its output, the proxy's log and the workspace
@@ -235,6 +266,10 @@ def test_redact_replaces_every_value():
 
 def refusal(target):
     return f'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "{target}"\n'
+
+
+def request(line):
+    return f"CONNECT   Dec 05 10:00:00.000 [7]: Request (file descriptor 4): {line}\n"
 
 
 def test_refused_reports_host_names_only():
@@ -259,11 +294,55 @@ def test_refused_reports_host_names_only():
     )
     assert refused_hosts(log, {TOKEN, hostname_token}) == [
         "example.com:443",
+        "[not a host name]",
         "[redacted]:443",
         "x.[redacted].evil.test:443",
         "api.nuget.org:80",
         "example.com:8080",
     ]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "[::1]:443",
+        "http://[::1]/x",
+        ":443",
+        'evil.test"x:443',  # a quote in the target: not cut short at it
+        "a\ufffdb.example:443",  # a byte that wasn't UTF-8, decoded
+        "bad host:443",
+        "",
+    ],
+)
+def test_a_target_that_isnt_a_host_name_is_reported_as_unknown(target):
+    assert refused_hosts(refusal(target), set()) == ["[not a host name]"]
+
+
+def test_a_refusal_cut_short_is_reported_as_unknown():
+    # tinyproxy cuts a log line at about 800 bytes, so the closing quote is gone.
+    line = 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "'
+    log = line + "x" * 763 + "\n" + line + "example.com:44\n"
+    assert refused_hosts(log, set()) == ["[not a host name]"]
+
+
+def test_a_connect_refused_for_its_port_is_reported_without_a_host():
+    log = (
+        request("CONNECT example.com:22 HTTP/1.1")
+        + "INFO      Dec 05 10:00:00.000 [7]: Refused CONNECT method on port 22\n"
+        + "INFO      Dec 05 10:00:00.000 [7]: Refused CONNECT method on port 99999\n"
+        + refusal("example.com:443")
+    )
+    assert refused_hosts(log, set()) == [
+        "[unknown host]:22",
+        "[not a host name]",
+        "example.com:443",
+    ]
+
+
+def test_a_request_line_cant_pose_as_a_refusal():
+    log = request('GET / HTTP/1.1 Proxying refused on filtered url "fake.example:443"')
+    log += request("GET / HTTP/1.1 Refused CONNECT method on port 22")
+    assert refused_hosts(log, set()) == []
 
 
 def test_a_run_redacts_the_token_in_its_output(monkeypatch, tmp_path):
@@ -282,6 +361,30 @@ def test_the_proxy_log_and_refusals_are_redacted(monkeypatch, tmp_path):
     assert box.refused() == ["[redacted]:443"]
 
 
+def fake_runtime(tmp_path, script):
+    """An executable that stands in for the container runtime, running the shell script."""
+    path = tmp_path / "fake-runtime"
+    path.write_text(f"#!/bin/sh\n{script}\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_output_that_isnt_utf8_is_decoded_not_fatal(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+    monkeypatch.undo()  # the real subprocess.run, on a runtime that writes stray bytes
+    box.runtime = fake_runtime(
+        tmp_path,
+        r"""printf 'a\377b\n'; printf 'c\376\n' >&2
+printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "x\377.example:443"\n'
+printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "ok.example:443"\n'""",
+    )
+    result = box.run(tmp_path, ["true"], token=TOKEN)
+    assert result.stdout.startswith("a\ufffdb\n")
+    assert result.stderr == "c\ufffd\n"
+    assert "x\ufffd.example:443" in box.proxy_log()
+    assert box.refused() == ["[not a host name]", "ok.example:443"]
+
+
 def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
     monkeypatch.setattr(
@@ -292,6 +395,7 @@ def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
     box.proxy_url = "http://10.0.0.2:8888"
+    box._hosts_dir = tmp_path
     with pytest.raises(SandboxError) as raised:
         box.run(tmp_path, ["true"], token=TOKEN)
     assert TOKEN not in str(raised.value)
@@ -317,6 +421,26 @@ def test_only_regular_files_outside_git_go_back(tmp_path):
     assert rejected == [Path("dirlink"), Path("link"), Path("src/fifo")]
 
 
+def test_the_files_that_steer_git_dont_go_back(tmp_path):
+    (tmp_path / "src" / "deep").mkdir(parents=True)
+    (tmp_path / "src" / "a.go").write_text("a")
+    (tmp_path / ".gitattributes").write_text("* filter=lfs\n")
+    (tmp_path / ".gitmodules").write_text('[submodule "x"]\n')
+    (tmp_path / "src" / "deep" / ".lfsconfig").write_text("[lfs]\n")
+    (tmp_path / "src" / ".GitAttributes").write_text("* diff=x\n")
+    (tmp_path / "src" / ".gitmodules").mkdir()
+    (tmp_path / "src" / ".gitmodules" / "inside").write_text("x")
+    allowed, rejected = regular_files(tmp_path)
+    assert allowed == [Path("src/a.go")]
+    assert rejected == [
+        Path(".gitattributes"),
+        Path(".gitmodules"),
+        Path("src/.GitAttributes"),
+        Path("src/.gitmodules"),
+        Path("src/deep/.lfsconfig"),
+    ]
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
 def test_an_unreadable_directory_is_an_error_not_a_gap(tmp_path):
     (tmp_path / "closed").mkdir()
@@ -327,6 +451,19 @@ def test_an_unreadable_directory_is_an_error_not_a_gap(tmp_path):
             regular_files(tmp_path)
     finally:
         (tmp_path / "closed").chmod(stat.S_IRWXU)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+def test_a_directory_that_cant_be_searched_is_an_error_not_a_gap(tmp_path):
+    # Readable, so its names are listed, but not searchable, so they can't be looked at.
+    (tmp_path / "listed").mkdir()
+    (tmp_path / "listed" / "file").write_text("x")
+    (tmp_path / "listed").chmod(stat.S_IRUSR)
+    try:
+        with pytest.raises(SandboxError, match="can't read the workspace"):
+            regular_files(tmp_path)
+    finally:
+        (tmp_path / "listed").chmod(stat.S_IRWXU)
 
 
 # The workspace
@@ -448,6 +585,32 @@ def test_claude_code_answers(box, run):
 
 
 @live
+def test_only_localhost_resolves_from_the_hosts_file(run):
+    script = """cat /etc/hosts; echo hosts=$?
+getent hosts localhost >/dev/null; echo getent=$?
+mkdir -p /tmp/lookup && cd /tmp/lookup && cat > main.go <<'EOF'
+package main
+
+import ("fmt"; "net")
+
+func main() { a, err := net.LookupHost("localhost"); fmt.Println("go", a, err) }
+EOF
+GODEBUG=netdns=go go run main.go"""
+    result = run(script)
+    hosts, _, rest = result.stdout.partition("hosts=0\n")
+    assert hosts == "127.0.0.1 localhost\n::1 localhost\n"
+    assert "getent=0" in rest
+    # Go's own resolver, which reads /etc/hosts itself.
+    assert re.search(r"^go \[127\.0\.0\.1 ::1\] <nil>$", rest, re.MULTILINE), rest
+    # No name or address of the host's /etc/hosts, compared without showing them.
+    host = {socket.gethostname()}
+    for line in Path("/etc/hosts").read_text().splitlines():
+        host.update(line.split("#")[0].split())
+    leaked = bool((host - {"localhost", "127.0.0.1", "::1"}) & set(hosts.split()))
+    assert not leaked, "a name of the host's /etc/hosts reached the container"
+
+
+@live
 def test_the_environment_holds_only_the_claude_token(run):
     # Names only: the token's value must not end up in the test's output.
     result = run("env | cut -d= -f1 | sort")
@@ -520,19 +683,25 @@ def test_a_run_out_of_time_leaves_no_volume(box, repository):
                 volumes.extend(mounts.stdout.split())
             time.sleep(0.2)
 
-    finder = threading.Thread(target=find_volume)
+    finder = threading.Thread(target=find_volume, daemon=True)
     finder.start()
-    with workspace(repository) as path, pytest.raises(SandboxError, match="ran out of time"):
-        box.run(
-            path,
-            ["sh", "-c", "echo x > /home/agent/written && sleep 600"],
-            token=os.environ["SDLC_CLAUDE_TOKEN"],
-            timeout=20,
-        )
-    finder.join()
-    [volume] = volumes
-    gone = subprocess.run([box.runtime, "volume", "inspect", volume], capture_output=True)
-    assert gone.returncode != 0
+    try:
+        with workspace(repository) as path, pytest.raises(SandboxError, match="ran out of time"):
+            box.run(
+                path,
+                ["sh", "-c", "echo x > /home/agent/written && sleep 600"],
+                token=os.environ["SDLC_CLAUDE_TOKEN"],
+                timeout=20,
+            )
+        finder.join()
+        [volume] = volumes
+        gone = subprocess.run([box.runtime, "volume", "inspect", volume], capture_output=True)
+        assert gone.returncode != 0
+    finally:
+        # Whatever the outcome, nothing of this run outlives the test.
+        subprocess.run([box.runtime, "rm", "--force", "--volumes", name], capture_output=True)
+        for volume in volumes:
+            subprocess.run([box.runtime, "volume", "rm", "--force", volume], capture_output=True)
 
 
 @live

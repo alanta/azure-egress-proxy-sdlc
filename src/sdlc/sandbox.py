@@ -13,18 +13,25 @@ The agent's container gets the proxy in every proxy variable, and one credential
 token, as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name so its value is never on a command line.
 Nothing else of the host's environment, no GitHub token and no `ANTHROPIC_API_KEY` reach it.
 It resolves no names: the internal network's DNS server doesn't forward, and the proxy
-resolves the allowlisted hosts. Its only mount is the workspace: a copy of the checkout
-without git remotes.
+resolves the allowlisted hosts. Its /etc/hosts is a fixed file that names only localhost, so
+nothing of the host's own /etc/hosts reaches it. Its only other mount is the workspace: a
+copy of the checkout without git remotes.
 
 Everything the agent leaves behind is its own text and its own files, and is untrusted:
 - Its stdout and stderr, and what the proxy logged for it, are never recorded verbatim. The
   value of every token given to the sandbox is replaced by `[redacted]` in them, and
-  `refused` reports only host names.
+  `refused` reports only host names, with a placeholder for any other target. Redaction is
+  a last line of defence, not a guarantee: the agent can encode or split a token, for
+  example as host labels, or past the point where tinyproxy cuts a long log line.
 - The workspace's `.git` and every file that isn't a regular one are the agent's too: git
   config such as `core.fsmonitor` or `core.hooksPath`, hooks, symlinks, FIFOs, devices. So
   after a run the host never runs git in the workspace and never clones or fetches from it.
   It copies back only the files `regular_files` lists, once the agent's container is gone:
-  regular files by `lstat`, none under a `.git`, opening each without following links.
+  regular files by `lstat`, none under a `.git`, none of the files that steer git
+  (`.gitattributes`, `.gitmodules`, `.lfsconfig`), opening each without following links.
+- The agent can write a token's value into any file of the workspace, and a copied-back
+  file ends up in a public draft PR. So whoever copies files back must search each of them
+  for every token's value, and refuse the unit if one holds it.
 """
 
 import hashlib
@@ -77,8 +84,22 @@ WITHHELD = re.compile(
     r"^(ANTHROPIC_|CLAUDE|GITHUB_|GH_|SDLC_.*TOKEN)|TOKEN|SECRET|PASSWORD|API_KEY", re.IGNORECASE
 )
 READY = "Accepting connections"
-REFUSED = re.compile(r'Proxying refused on filtered url "([^"]*)"')
+# tinyproxy's own log lines of a refusal: the target refused by the allowlist, or the port of
+# a CONNECT refused by `ConnectPort`. Anchored to the line's level and time, so a request
+# line that quotes this text isn't one. A target can't hold a line break, but it can hold a
+# quote, and tinyproxy cuts a line at about 800 bytes, dropping the closing quote.
+REFUSAL = re.compile(
+    r'^(?:NOTICE +[^\]\n]*\]: Proxying refused on filtered url "(?P<target>.*)'
+    r"|INFO +[^\]\n]*\]: Refused CONNECT method on port (?P<port>.*))$",
+    re.MULTILINE,
+)
 REDACTED = "[redacted]"
+# What `refused` reports for a refusal it can't name a host for: unknown, never left out.
+NOT_A_HOST = "[not a host name]"
+UNKNOWN_HOST = "[unknown host]"
+# Files that steer the host's git when copied into a checkout: never copied back.
+GIT_STEERING = frozenset({".gitattributes", ".gitmodules", ".lfsconfig"})
+HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
 # A host name or IPv4 address, optionally with a port: what `refused` may report.
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
@@ -126,28 +147,46 @@ def refused_hosts(log: str, values: Iterable[str]) -> list[str]:
     """The targets the proxy refused, each once, in order, as `host` or `host:port`.
 
     The target is whatever the agent asked for. A plain HTTP URL is reduced to its host and
-    port; anything else that isn't a host name is left out, and a token's value in a host
-    name is replaced by `[redacted]`.
+    port, and a token's value in a host name is replaced by `[redacted]`. Every other refusal
+    is still reported: a target that isn't a host name, such as an IPv6 address, or one cut
+    short in the log, as `[not a host name]`; a CONNECT refused for its port, whose log line
+    names no host, as `[unknown host]:<port>`.
     """
     hosts = []
-    for target in REFUSED.findall(log):
-        url = URL.match(target)
-        if url:
-            target = url.group(1) if ":" in url.group(1) else f"{url.group(1)}:80"
-        if len(target) <= 260 and HOST.fullmatch(target):
-            port = target.rpartition(":")[2] if ":" in target else ""
-            if not port or 0 < int(port) < 65536:
-                hosts.append(redact(target, values))
+    for refusal in REFUSAL.finditer(log):
+        if refusal["port"] is not None:
+            port = refusal["port"]
+            valid = re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) < 65536
+            hosts.append(f"{UNKNOWN_HOST}:{port}" if valid else NOT_A_HOST)
+        else:
+            host = _host(refusal["target"])
+            hosts.append(redact(host, values) if host else NOT_A_HOST)
     return list(dict.fromkeys(hosts))
+
+
+def _host(logged: str) -> str | None:
+    """The host, or host and port, of a refused target as logged, if it names one."""
+    if not logged.endswith('"'):
+        return None  # cut short: the rest of the target is unknown
+    target = logged[:-1]
+    url = URL.match(target)
+    if url:
+        target = url.group(1) if ":" in url.group(1) else f"{url.group(1)}:80"
+    if len(target) > 260 or not HOST.fullmatch(target):
+        return None
+    port = target.rpartition(":")[2] if ":" in target else ""
+    return target if not port or 0 < int(port) < 65536 else None
 
 
 def regular_files(workspace: Path) -> tuple[list[Path], list[Path]]:
     """The workspace's files that may be copied back, and the ones that may not, relative.
 
     Copied back are regular files by `lstat`, outside any `.git`. Refused are symlinks,
-    FIFOs, sockets and devices; a symlink to a directory is refused, not followed. Anything
-    under a `.git` is neither. The names are the agent's, so they are untrusted text too.
-    A directory that can't be read is a SandboxError, not a gap in the list.
+    FIFOs, sockets and devices, and the files that steer git (`.gitattributes`,
+    `.gitmodules`, `.lfsconfig`) in any directory; a symlink to a directory is refused, not
+    followed. Anything under a `.git` is neither. The names are the agent's, so they are
+    untrusted text too. A directory that can't be read or searched is a SandboxError, not a
+    gap in the list.
     """
     allowed: list[Path] = []
     rejected: list[Path] = []
@@ -157,16 +196,24 @@ def regular_files(workspace: Path) -> tuple[list[Path], list[Path]]:
             path = here / directory
             if directory.lower() == ".git":
                 directories.remove(directory)
-            elif not stat.S_ISDIR(path.lstat().st_mode):
+            elif directory.lower() in GIT_STEERING or not stat.S_ISDIR(_lstat(path)):
                 directories.remove(directory)
                 rejected.append(path.relative_to(workspace))
         for name in names:
             path = here / name
             if name.lower() == ".git":
                 continue  # a gitdir link, as in a submodule
-            mode = path.lstat().st_mode
-            (allowed if stat.S_ISREG(mode) else rejected).append(path.relative_to(workspace))
+            regular = name.lower() not in GIT_STEERING and stat.S_ISREG(_lstat(path))
+            (allowed if regular else rejected).append(path.relative_to(workspace))
     return sorted(allowed), sorted(rejected)
+
+
+def _lstat(path: Path) -> int:
+    """The mode of the path itself, not of what it links to."""
+    try:
+        return path.lstat().st_mode
+    except OSError as error:
+        raise SandboxError(f"can't read the workspace: {error.strerror}") from error
 
 
 def build_dir(name: str) -> Path:
@@ -219,13 +266,15 @@ def run_args(
     network: str,
     proxy_url: str,
     workspace: Path,
+    hosts: Path,
     command: list[str],
     uid: int,
     gid: int,
 ) -> list[str]:
     """The command line that runs a command in the agent's container.
 
-    It holds no secret: the token goes by name, from the runtime's environment.
+    It holds no secret: the token goes by name, from the runtime's environment. `hosts` is
+    the file that becomes the container's /etc/hosts.
     """
     args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
     # The internal network's DNS server doesn't forward: podman's aardvark serves only the
@@ -238,7 +287,8 @@ def run_args(
         # keep-id maps our user to the same id inside; the host's environment and proxy
         # settings are not passed in, whatever containers.conf says.
         args += ["--userns=keep-id", "--env-host=false", "--http-proxy=false"]
-        # No /etc/hosts entries of podman's own, such as host.containers.internal.
+        # No /etc/hosts entries of podman's own, such as host.containers.internal, and none
+        # of the host's: without a hosts file, podman starts from a copy of the host's.
         args += ["--no-hosts"]
     args += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "4096"]
     # A read-only root; the home directory, which holds every cache, is a fresh volume that
@@ -246,6 +296,10 @@ def run_args(
     args += ["--read-only", "--tmpfs", f"{CONTAINER_TMP}:rw,exec,nosuid,nodev,mode=1777"]
     args += ["--mount", f"type=volume,destination={HOME}"]
     args += ["--volume", f"{workspace}:{WORK}:Z", "--workdir", WORK]
+    # The image's /etc/hosts is empty, and then not even localhost resolves for Go. A fixed
+    # file names only localhost. Both runtimes leave a mounted /etc/hosts alone: podman
+    # doesn't write into it, and docker doesn't mount its own file over it.
+    args += ["--volume", f"{hosts}:/etc/hosts:ro,Z"]
     for variable in PROXY_VARIABLES:
         args += ["--env", f"{variable}={proxy_url}"]
     args += ["--env", f"NO_PROXY={NO_PROXY}", "--env", f"no_proxy={NO_PROXY}"]
@@ -281,6 +335,7 @@ class Sandbox:
         self._runs = 0
         self._created: list[tuple[str, str]] = []  # (kind, name), in creation order
         self._secrets: set[str] = set()  # every token given to a run, to redact
+        self._hosts_dir: Path | None = None
         self.agent: Image | None = None
         self.proxy: Image | None = None
         self.proxy_url = ""
@@ -303,7 +358,16 @@ class Sandbox:
         if problems and kind is None:
             raise SandboxError("couldn't take the sandbox down: " + "; ".join(problems))
 
+    @property
+    def hosts(self) -> Path:
+        if self._hosts_dir is None:
+            raise SandboxError("the sandbox isn't started")
+        return self._hosts_dir / "hosts"
+
     def _start(self) -> None:
+        self._hosts_dir = Path(tempfile.mkdtemp(prefix="sdlc-sandbox-"))
+        self.hosts.write_text(HOSTS)
+        self.hosts.chmod(0o644)
         self.agent = ensure_image(self.runtime, AGENT)
         self.proxy = ensure_image(self.runtime, PROXY)
         labels = ["--label", LABEL]
@@ -358,6 +422,9 @@ class Sandbox:
             if result.returncode != 0 and not _absent(result.stderr):
                 problems.append(f"{kind} {name}: {_last_line(result.stderr)}")
         self._created.clear()
+        if self._hosts_dir is not None:
+            shutil.rmtree(self._hosts_dir, ignore_errors=True)
+            self._hosts_dir = None
         return problems
 
     def run(
@@ -366,7 +433,7 @@ class Sandbox:
         """Run a command in a fresh agent container on the workspace, and return what it did.
 
         A non-zero exit is a result, not an error; a container that couldn't run or ran out
-        of time is a SandboxError.
+        of time is a SandboxError, which carries none of the container's output.
         """
         if self.agent is None or not self.proxy_url:
             raise SandboxError("the sandbox isn't started")
@@ -383,6 +450,7 @@ class Sandbox:
             network=self.internal,
             proxy_url=self.proxy_url,
             workspace=workspace,
+            hosts=self.hosts,
             command=command,
             uid=os.getuid(),
             gid=os.getgid(),
@@ -393,15 +461,18 @@ class Sandbox:
                 args,
                 env=runtime_env(dict(os.environ), token),
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=timeout,
             )
-        except subprocess.TimeoutExpired as error:
-            _call(self.runtime, *_remove(name), check=False)
-            raise SandboxError(f"the sandbox ran out of time after {timeout} seconds") from error
+        except subprocess.TimeoutExpired:
+            result = None  # its output isn't redacted: raised outside, it isn't the context
         except OSError as error:
             raise SandboxError(f"the container runtime couldn't start: {error}") from error
+        if result is None:
+            _call(self.runtime, *_remove(name), check=False)
+            raise SandboxError(f"the sandbox ran out of time after {timeout} seconds")
         # The container removed itself. One that may still run, after a timeout or an
         # interruption, stays on the list, so leaving the sandbox removes it.
         self._created.remove(("container", name))
@@ -414,13 +485,15 @@ class Sandbox:
 
     def proxy_log(self) -> str:
         """The proxy's log, redacted. The requests in it are the agent's: untrusted text."""
-        result = _call(self.runtime, "logs", self.proxy_name, check=False)
-        return redact(result.stdout + result.stderr, self._secrets)
+        return redact(self._proxy_output(), self._secrets)
 
     def refused(self) -> list[str]:
         """The hosts the proxy refused so far, each once, in order (see `refused_hosts`)."""
+        return refused_hosts(self._proxy_output(), self._secrets)
+
+    def _proxy_output(self) -> str:
         result = _call(self.runtime, "logs", self.proxy_name, check=False)
-        return refused_hosts(result.stdout + result.stderr, self._secrets)
+        return result.stdout + "\n" + result.stderr
 
     def tools(self) -> list[dict[str, str]]:
         if self.agent is None or self.proxy is None:
@@ -439,7 +512,7 @@ def _call(
     """Run the container runtime; with `check`, a failure is a SandboxError."""
     try:
         result = subprocess.run(  # noqa: S603 - the configured container runtime
-            [runtime, *args], capture_output=True, text=True, check=False
+            [runtime, *args], capture_output=True, encoding="utf-8", errors="replace", check=False
         )
     except OSError as error:
         raise SandboxError(f"the container runtime couldn't start: {error}") from error
