@@ -486,8 +486,20 @@ class Sandbox:
         """The hosts the proxy refused so far, each once, in order (see `refused_hosts`)."""
         return refused_hosts(self._proxy_output(), self._secrets)
 
-    def _proxy_output(self) -> str:
-        result = _call(self.runtime, "logs", self.proxy_name, check=False)
+    def refused_when_stopped(self) -> list[str]:
+        """The hosts the proxy refused, read once the proxy has stopped, so its log is flushed
+        and complete. After this the sandbox runs nothing more. Raises SandboxError when the
+        proxy can't be stopped or its log read: what it refused is then unknown, never none."""
+        if not self.proxy_url:
+            raise SandboxError("the sandbox isn't started")
+        _call(self.runtime, "stop", "--time", "10", self.proxy_name, what="stop the proxy")
+        self.proxy_url = ""
+        return refused_hosts(self._proxy_output(check=True), self._secrets)
+
+    def _proxy_output(self, *, check: bool = False) -> str:
+        result = _call(
+            self.runtime, "logs", self.proxy_name, check=check, what="read the proxy log"
+        )
         return result.stdout + "\n" + result.stderr
 
     def tools(self) -> list[dict[str, str]]:

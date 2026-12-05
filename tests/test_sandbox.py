@@ -361,6 +361,32 @@ def test_the_proxy_log_and_refusals_are_redacted(monkeypatch, tmp_path):
     assert box.refused() == ["[redacted]:443"]
 
 
+def test_refusals_are_read_once_the_proxy_has_stopped(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls, stdout=refusal(f"{TOKEN}.example:443"))
+    box.run(tmp_path, ["true"], token=TOKEN)
+    assert box.refused_when_stopped() == ["[redacted].example:443"]
+    commands = [argv[1:3] for argv, _ in calls[1:]]
+    assert commands == [["stop", "--time"], ["logs", box.proxy_name]]
+    # Nothing runs once the proxy is gone.
+    with pytest.raises(SandboxError, match="isn't started"):
+        box.run(tmp_path, ["true"], token=TOKEN)
+
+
+def test_a_proxy_log_that_cant_be_read_is_an_error_not_no_refusals(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls)
+
+    def failing(argv, **kwargs):
+        calls.append((argv, kwargs))
+        code = 1 if argv[1] == "logs" else 0
+        return subprocess.CompletedProcess(argv, code, "", "no such container")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", failing)
+    with pytest.raises(SandboxError, match="read the proxy log"):
+        box.refused_when_stopped()
+
+
 def fake_runtime(tmp_path, script):
     """An executable that stands in for the container runtime, running the shell script."""
     path = tmp_path / "fake-runtime"
