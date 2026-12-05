@@ -40,7 +40,7 @@ REPAIR = {
     "image": "sdlc-agent@sha256:" + "0" * 64,
     "claude_code_version": "2.0.0",
     "prompt_sha256": "1" * 64,
-    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
+    "result": {"turns": 3, "cost_usd": 0.1, "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"},
 }
 PREPARE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
 

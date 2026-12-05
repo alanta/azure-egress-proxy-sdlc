@@ -404,7 +404,8 @@
                     },
                     "session_id": {
                       "type": "string",
-                      "minLength": 1
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "description": "The session id the system gave the run, which the result confirmed."
                     }
                   }
                 },
@@ -418,9 +419,27 @@
                     "error": {
                       "type": "string",
                       "minLength": 1,
-                      "description": "Why there is no JSON result, such as a crash or unparsable output."
+                      "maxLength": 500,
+                      "description": "Why there is no usable JSON result, such as a crash, unparsable output or a result that fails its checks, in the system's own words: never the agent's text."
                     }
                   }
+                }
+              ]
+            },
+            "refused_hosts": {
+              "description": "What the sandbox's proxy refused the agent, read once the proxy had stopped: host names, or a placeholder for a refusal that names none; null when the proxy's log couldn't be read. Only for a step this run took: the branch's trailers don't hold it, and neither does a PR body.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "maxItems": 200,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                {
+                  "type": "null"
                 }
               ]
             },

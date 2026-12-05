@@ -161,6 +161,12 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         problems.append(f"{path}.stopped.dependency: not a target of the unit")
 
     problems += step_problems(steps, f"{path}.steps")
+    for j, step in enumerate(steps):
+        # What the proxy refused is known for this run's agent steps only.
+        if step["kind"] == "agent" and step["this_run"] != ("refused_hosts" in step):
+            problems.append(
+                f"{path}.steps[{j}].refused_hosts: only and always on an agent step of this run"
+            )
     # A check that failed is of this run's change, or of the fork's branch checked again as
     # it is, which is then kept: built on the scanned commit for the unit's targets.
     if (

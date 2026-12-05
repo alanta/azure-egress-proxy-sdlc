@@ -254,6 +254,7 @@
             "cost_usd": 0.84,
             "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
           },
+          "refused_hosts": [],
           "changed_files": [
             ".github/workflows/build.yml"
           ]
@@ -405,6 +406,10 @@
             "cost_usd": 0.84,
             "session_id": "0c3e1a52-1b2c-4d5e-8f90-123456789abc"
           },
+          "refused_hosts": [
+            "example.com:443",
+            "[unknown host]:25"
+          ],
           "changed_files": [
             "Directory.Packages.props",
             "src/Proxy/packages.lock.json"

@@ -35,9 +35,10 @@ REPAIR = "Sdlc-Repair"
 STEP = "Sdlc-Step"
 KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 
-# Step fields the trailer doesn't hold: whether this run took it, and the files it changed,
-# which come from the commit itself.
-DERIVED = ("this_run", "changed_files")
+# Step fields the trailer doesn't hold: whether this run took it, the files it changed, which
+# come from the commit itself, and what the sandbox's proxy refused the agent, which is the
+# agent's text and stays in the run's record.
+DERIVED = ("this_run", "changed_files", "refused_hosts")
 
 # The system's own commit identity: no person's name or address.
 IDENTITY = ("sdlc", "sdlc@noreply.invalid")
