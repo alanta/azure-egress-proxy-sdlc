@@ -13,6 +13,11 @@ Delivery SHALL push only to a fork of the subject owned by the system's machine 
 - **WHEN** a unit's change is identical to the branch already on the fork
 - **THEN** nothing is pushed, and the PR's CI isn't started again
 
+#### Scenario: The kept branch can't be vouched for
+
+- **WHEN** a unit's branch on the fork has the scanned base and targets, and checking it again can't tell what it does, or it fails and the branch carries a repair
+- **THEN** nothing is pushed, the branch and its PR are left as they are, and the unit is recorded as check failed with the reason
+
 ### Requirement: Keep one draft PR per unit
 
 Each delivered unit SHALL have exactly one PR on the subject, from its branch on the fork, opened as a draft. Its body SHALL come from the record: the unit's reason and evidence, its targets, the check result, whether the agent made changes, and the "needs review" mark when it applies. Delivery SHALL NOT mark a PR ready, approve or merge it.
@@ -43,7 +48,7 @@ A PR SHALL be closed when its unit is no longer selected, with a comment giving 
 
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of every open PR it manages, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
+Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 

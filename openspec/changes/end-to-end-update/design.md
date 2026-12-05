@@ -29,7 +29,7 @@ The guiding rule is the planning principle in AGENTS.md: every part is the simpl
 ### 2. A unit's change is identified by its base commit and targets
 
 Each unit's branch is `sdlc/<unit name>`. A trailer in the branch's last commit records the scanned commit it was built on, the targets, and whether a repair has been made (`Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Repair`). On each run:
-- **Same base and targets:** the change is not rebuilt. The run only reads CI, and repairs once if CI failed and no repair has been made yet.
+- **Same base and targets:** the branch on the fork is checked again as it is. If it passes, it isn't rebuilt: the run only reads CI, and repairs once if CI failed and no repair has been made yet. If the check finds something definitely wrong and the branch carries no repair, the change is rebuilt. If the check can't tell, or the branch carries a repair, the branch and its PR are left as they are; the unit is recorded as check failed with the reason, and its PR's CI isn't read.
 - **Anything else:** the change is rebuilt from the new scanned commit, and the repair count starts again.
 
 This keeps the system stateless: the state is the branch on the fork, which anyone can inspect. It also gives "push only when the content changed" without comparing trees.
@@ -73,7 +73,15 @@ The diff policy marks the change "needs review" when a changed path (both sides 
 
 ### 6. Delivery through git and the GitHub REST API, with the machine account's token
 
-The branch is pushed to the machine account's fork over HTTPS, with the token passed through a one-shot credential helper and never written to disk. The PRs are opened, updated and closed through the REST API with the same token:
+The branch is pushed to the machine account's fork over HTTPS, and the token is never written to disk. The push doesn't run in the checkout, whose git config a tool run on it could have written:
+- it runs in a fresh bare repository the host creates, and the unit's commit is fetched into it by local path;
+- git runs with system and global config off, hooks and fsmonitor disabled, and redirects off;
+- the credential helper is scoped to `https://github.com` and reads the machine token from the environment of the push alone;
+- `guard()` checks the URL git will really use, not the one asked for;
+- native containers mount `.git` read-only;
+- no child process inherits a credential.
+
+The PRs are opened, updated and closed through the REST API with the same token:
 - a PR is found by its head, `<machine account>:sdlc/<unit name>`;
 - its body is rendered from the prepare record and the scan's selection, with nothing that changes between runs, so an unchanged unit leaves its PR as it is;
 - closing it adds a comment with the reason.
