@@ -95,7 +95,9 @@ def test_a_push_replaces_only_the_head_it_read(origin):
         deliver.push(path, fork, "docker-minor-patch", first, None, TOKEN)
         second = built(path, scanned, "3.14")
         # The branch is there now, so a push that expects none is refused by the lease.
-        with pytest.raises(deliver.DeliveryError, match=r"stale info|rejected"):
+        with pytest.raises(
+            deliver.DeliveryError, match=r"(?s)^git push failed: .*(stale info|rejected)"
+        ):
             deliver.push(path, fork, "docker-minor-patch", second, None, TOKEN)
         with pytest.raises(deliver.DeliveryError):
             deliver.push(path, fork, "docker-minor-patch", second, "f" * 40, TOKEN)

@@ -56,7 +56,11 @@ def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None)
         check=False,
     )
     if result.returncode != 0:
-        raise SubjectError(f"git {args[0]} failed: {result.stderr.strip()}")
+        # The command, after any `-c name=value` options.
+        command = next(
+            (a for i, a in enumerate(args) if a != "-c" and args[i - 1 : i] != ("-c",)), ""
+        )
+        raise SubjectError(f"git {command} failed: {result.stderr.strip()}")
     return result.stdout
 
 

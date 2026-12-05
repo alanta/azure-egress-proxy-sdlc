@@ -77,7 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
         "prepare",
         help="Scan, then prepare the selected updates as draft PRs from the machine account.",
         description=(
-            "Run the scan exactly as `sdlc scan` does, then prepare the units it selected. "
+            "Run the scan exactly as `sdlc scan` does, then prepare the units it selected: "
+            "apply and check each routine unit, push its branch sdlc/<unit> to the machine "
+            "account's fork, and open or update its draft PR on the subject. "
             "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
             f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
             f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
