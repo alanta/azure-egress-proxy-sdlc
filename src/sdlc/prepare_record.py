@@ -187,8 +187,8 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
             problems.append(f"{path}: its branch is unchanged, yet this run's change passed")
         if delivered and branch["repair"] != any(s.get("role") == "repair" for s in steps):
             problems.append(f"{path}.branch.repair: disagrees with the steps")
-        # 6.3: a rule comes back for a unit whose CI failed without a repair: a repair was
-        # attempted this run, successful or not. Until repairs exist, it is delivered as it is.
+        # A rule returns once repairs exist: for a unit whose CI failed without a repair, a
+        # repair was attempted this run, successful or not. Until then it is delivered as it is.
 
     if "delivery" in unit:
         problems += _delivery_problems(unit, f"{path}.delivery")

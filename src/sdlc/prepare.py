@@ -57,6 +57,9 @@ class Run:
     _base_inventory: check.Inventory | None = field(default=None, repr=False)
     # The units an error nothing here expected stopped, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
+    # Units whose fork branch may have been pushed to, or read for a check, when an error
+    # that wasn't a DeliveryError escaped: whether anything was pushed isn't known.
+    pushing: set[str] = field(default_factory=set)
 
     def tokens(self) -> tuple[str, str]:
         return self.machine_token, self.read_token
@@ -99,7 +102,7 @@ def prepare_units(
             entry = prepare_unit(checkout, run, unit)
         except Exception as error:  # recorded for the unit, and the run fails
             run.unexpected.append(unit["name"])
-            entry = stopped_by(unit, error, run.tokens())
+            entry = stopped_by(unit, error, run.tokens(), push_unknown=unit["name"] in run.pushing)
         report(f"{entry['name']}: {entry['outcome']}")
         entries.append(entry)
     return entries
@@ -115,10 +118,24 @@ def _entry(unit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def stopped_by(unit: dict[str, Any], error: BaseException, tokens: tuple[str, ...]) -> dict:
-    """The entry of a unit an unexpected error stopped before it pushed anything: its change
-    couldn't be made, and the fork's branch, if any, is as it was."""
+def stopped_by(
+    unit: dict[str, Any],
+    error: BaseException,
+    tokens: tuple[str, ...],
+    *,
+    push_unknown: bool = False,
+) -> dict:
+    """The entry of a unit an unexpected error stopped. Before any push, its change couldn't
+    be made and the fork's branch is as it was. If git may have pushed, or the kept branch
+    was being checked, it is a failed delivery whose push state is unknown."""
     detail = deliver.redact(f"an unexpected error stopped the unit: {error!r}", *tokens)
+    if push_unknown:
+        detail += "; whether anything was pushed to the fork isn't known"
+        return _entry(unit) | {
+            "outcome": DELIVERY_FAILED,
+            "stopped": {"detail": detail},
+            "delivery": {"push": "failed", "pr": "not_attempted", "error": detail},
+        }
     return _entry(unit) | {"outcome": APPLY_FAILED, "stopped": {"detail": detail}}
 
 
@@ -149,6 +166,9 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
             )
         except SubjectError as error:
             checked = _unknown_check(f"git couldn't read the fork's branch to check it: {error}")
+        except Exception:
+            run.pushing.add(name)  # the kept branch's state, and so the push's, is unknown
+            raise
         recheck = _kept(entry | {"steps": kept.steps, "check": checked}, kept)
         if checked["result"] == check.PASSED:
             return _deliver(checkout, run, recheck, unit, kept.commit, None)
@@ -231,7 +251,12 @@ def _deliver(
         expected, kept = push
         try:
             fork = run.verified_fork()
+            run.pushing.add(name)
             deliver.push(checkout, fork, name, head, expected, run.machine_token)
+        except deliver.PushRefused as error:
+            # The guard refused what the system itself built: a bug, so the run fails.
+            run.unexpected.append(name)
+            return _failed(_kept(entry, kept), "failed", "not_attempted", str(error), run)
         except deliver.LeaseRefused as error:
             # The fork's branch moved since it was read: what it holds now isn't known.
             return _failed(entry, "refused", "not_attempted", str(error), run)

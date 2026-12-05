@@ -119,7 +119,7 @@ def no_check_runs(url, token):
     return Response(200, {}, b'{"total_count": 0, "check_runs": []}')
 
 
-def run_once(repo, fork_path, github, scan=None):
+def run_once(repo, fork_path, github, scan=None, runs=None):
     scan = scan or scan_of(repo)
     run = prepare.Run(
         scan=scan,
@@ -131,6 +131,8 @@ def run_once(repo, fork_path, github, scan=None):
         send=github,
         get=no_check_runs,
     )
+    if runs is not None:
+        runs.append(run)
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
     with checkout(revision, url=str(repo), history=True) as path:
         units = prepare.prepare_units(path, run, report=lambda line: None)
@@ -511,3 +513,49 @@ def test_an_unexpected_error_before_a_push_stops_only_its_unit(repos, checked, m
     units = run_once(repo, fork_path, FakeGitHub(), scan)
     assert [u["outcome"] for u in units] == ["apply_failed", "checks_unknown"]
     assert "RuntimeError" in units[0]["stopped"]["detail"]
+
+
+def test_a_guard_refusal_is_a_failed_delivery_and_fails_the_run(repos, checked, monkeypatch):
+    repo, fork_path = repos
+
+    def refused(*args, **kwargs):
+        raise prepare.deliver.PushRefused("a push to somewhere else")
+
+    monkeypatch.setattr(prepare.deliver, "push", refused)
+    runs = []
+    [unit] = run_once(repo, fork_path, FakeGitHub(), runs=runs)
+    assert unit["outcome"] == "delivery_failed"
+    assert "somewhere else" in unit["delivery"]["error"]
+    assert runs[0].unexpected == [UNIT]
+
+
+def test_an_unexpected_error_in_the_push_says_the_push_state_is_unknown(
+    repos, checked, monkeypatch
+):
+    repo, fork_path = repos
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(f"broken with {TOKEN}")
+
+    monkeypatch.setattr(prepare.deliver, "push", broken)
+    runs = []
+    [unit] = run_once(repo, fork_path, FakeGitHub(), runs=runs)
+    assert unit["outcome"] == "delivery_failed"
+    assert unit["delivery"]["push"] == "failed"
+    assert "isn't known" in unit["stopped"]["detail"] and TOKEN not in unit["stopped"]["detail"]
+    assert runs[0].unexpected == [UNIT]
+
+
+def test_an_unexpected_error_checking_a_kept_branch_says_the_push_state_is_unknown(
+    repos, checked, monkeypatch
+):
+    repo, fork_path = repos
+    run_once(repo, fork_path, FakeGitHub())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(prepare.check, "check", broken)
+    [unit] = run_once(repo, fork_path, FakeGitHub())
+    assert unit["outcome"] == "delivery_failed"
+    assert "isn't known" in unit["stopped"]["detail"]
