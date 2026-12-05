@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from sdlc.prepare_record import validate_prepare_record
-from sdlc.prepare_report import OUTCOMES, render
+from sdlc.prepare_report import OUTCOMES, PRS, PUSHES, render
 from sdlc.report import text
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -40,6 +40,13 @@ def test_every_part_of_the_record_appears_in_its_own_unit_section(record):
             assert unit["pr"]["url"] in sec
         else:
             assert "- PR:" not in sec
+        if "delivery" in unit:
+            delivery = unit["delivery"]
+            assert f"- Delivery: push {PUSHES[delivery['push']]}, PR {PRS[delivery['pr']]}" in sec
+            if "error" in delivery:
+                assert f"error: {text(delivery['error'])}" in sec
+        else:
+            assert "- Delivery:" not in sec
         for t in unit["targets"]:
             assert text(t["dependency"]) in sec and text(t["version"]) in sec
         if "stopped" in unit:

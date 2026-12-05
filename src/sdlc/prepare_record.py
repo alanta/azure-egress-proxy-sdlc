@@ -53,6 +53,7 @@ def is_review_path(path: str) -> bool:
 
 
 DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown")
+DELIVERY_FAILED = "delivery_failed"
 
 # Check run conclusions of a completed run. A run that awaits approval is still to come; one
 # that is stale, or concluded in a way not listed here, says nothing about the change.
@@ -166,7 +167,7 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
                 problems.append(f"{path}.branch.base: not the scanned commit")
             if canonical_targets(branch["targets"]) != canonical_targets(unit["targets"]):
                 problems.append(f"{path}.branch.targets: not the unit's targets")
-        if pushed and not delivered:
+        if pushed and not delivered and unit["outcome"] != DELIVERY_FAILED:
             problems.append(f"{path}: its branch was pushed, yet it wasn't delivered")
         if pushed and not this_run:
             problems.append(f"{path}: its branch was pushed, yet this run made no change")
@@ -179,10 +180,29 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
                 f"{path}: its CI failed without a repair, yet this run didn't repair it"
             )
 
+    if "delivery" in unit:
+        problems += _delivery_problems(unit, f"{path}.delivery")
     if check is not None:
         problems += _check_problems(unit, check, f"{path}.check")
     if "ci" in unit:
         problems += _ci_problems(unit["ci"], f"{path}.ci")
+    return problems
+
+
+def _delivery_problems(unit: dict[str, Any], path: str) -> list[str]:
+    """The delivery agrees with the branch: a push is a pushed branch, and a push that wasn't
+    needed keeps the fork's branch as this run found and checked it."""
+    problems = []
+    delivery = unit["delivery"]
+    branch = unit.get("branch")
+    pushed = branch is not None and branch["state"] == "pushed"
+    if (delivery["push"] == "pushed") != pushed:
+        problems.append(f"{path}.push: {delivery['push']!r}, but the branch says otherwise")
+    if delivery["push"] == "not_needed":
+        if branch is None:
+            problems.append(f"{path}.push: no push was needed, yet the unit has no branch")
+        if any(s["this_run"] for s in unit["steps"]):
+            problems.append(f"{path}.push: no push was needed, yet this run made a change")
     return problems
 
 

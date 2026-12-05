@@ -690,7 +690,8 @@
             "checks_unknown",
             "apply_failed",
             "check_failed",
-            "no_applier_yet"
+            "no_applier_yet",
+            "delivery_failed"
           ]
         },
         "stopped": {
@@ -702,6 +703,10 @@
         "pr": {
           "$ref": "#/$defs/pr",
           "description": "The unit's PR, whenever it has one."
+        },
+        "delivery": {
+          "$ref": "#/$defs/delivery",
+          "description": "The push and the PR, for a unit whose change passed its check."
         },
         "steps": {
           "type": "array",
@@ -734,12 +739,13 @@
             }
           },
           "then": {
-            "description": "A delivered unit has its branch, its check, its PR and the PR's CI state.",
+            "description": "A delivered unit has its branch, its check, its delivery, its PR and the PR's CI state.",
             "required": [
               "branch",
               "pr",
               "ci",
-              "check"
+              "check",
+              "delivery"
             ],
             "not": {
               "required": [
@@ -751,6 +757,23 @@
                 "properties": {
                   "result": {
                     "const": "passed"
+                  }
+                }
+              },
+              "delivery": {
+                "properties": {
+                  "push": {
+                    "enum": [
+                      "pushed",
+                      "not_needed"
+                    ]
+                  },
+                  "pr": {
+                    "enum": [
+                      "opened",
+                      "updated",
+                      "unchanged"
+                    ]
                   }
                 }
               }
@@ -902,6 +925,68 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "delivery_failed"
+              }
+            }
+          },
+          "then": {
+            "description": "A unit whose push or PR failed says what failed; any check it has passed.",
+            "required": [
+              "delivery"
+            ],
+            "properties": {
+              "delivery": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "push": {
+                        "const": "failed"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "pr": {
+                        "const": "failed"
+                      }
+                    }
+                  }
+                ]
+              },
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "apply_failed",
+                  "check_failed",
+                  "no_applier_yet"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "delivery"
+              ]
+            }
+          }
         }
       ],
       "dependentRequired": {
@@ -909,6 +994,99 @@
           "pr"
         ]
       }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "push",
+        "pr"
+      ],
+      "description": "What this run did to bring the checked change to the subject: the push of its branch to the fork, and its draft PR.",
+      "properties": {
+        "push": {
+          "enum": [
+            "pushed",
+            "not_needed",
+            "failed"
+          ],
+          "description": "Pushed: this run's change went to the fork. Not needed: the fork already has the branch at the head that was checked. Failed: the branch couldn't be read from or pushed to the fork, and the error says why."
+        },
+        "pr": {
+          "enum": [
+            "opened",
+            "updated",
+            "unchanged",
+            "failed",
+            "not_attempted"
+          ],
+          "description": "Opened as a draft, updated (its title or body), unchanged (its title and body were already right), failed (the error says why), or not attempted because the push failed."
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the push or the PR failed, with any token's value removed."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "push": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pr": {
+                "const": "not_attempted"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "pr": {
+                "not": {
+                  "const": "not_attempted"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "push": {
+                    "const": "failed"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "pr": {
+                    "const": "failed"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        }
+      ]
     }
   }
 }

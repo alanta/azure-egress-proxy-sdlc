@@ -379,6 +379,7 @@ def test_a_record_built_from_the_branch_validates(origin):
             "repair": existing.repair,
             "state": "unchanged",
         },
+        delivery={"push": "not_needed", "pr": "unchanged"},
     )
     unit["check"].update(
         compared=sorted(t["dependency"] for t in unit_targets),

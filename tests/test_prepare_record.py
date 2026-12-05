@@ -15,6 +15,7 @@ OUTCOMES = [
     "apply_failed",
     "check_failed",
     "no_applier_yet",
+    "delivery_failed",
 ]
 
 
@@ -406,6 +407,7 @@ def test_a_failed_repair_leaves_the_branch_and_keeps_the_pr(record):
     )
     failed["branch"]["repair"] = False
     failed.pop("ci")
+    failed.pop("delivery")
     assert validate_prepare_record(record) == []
 
 
@@ -548,4 +550,124 @@ def test_transitive_changes_are_checked(record, description, change, expected):
 
 def test_a_transitive_package_that_appeared_has_no_from(record):
     moved(record)[0]["from"] = None
+    assert validate_prepare_record(record) == []
+
+
+def delivered(record):
+    return unit(record, "checks_passed")
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a delivered unit without its delivery",
+            lambda r: delivered(r).pop("delivery"),
+            "'delivery' is a required property",
+        ),
+        (
+            "a delivered unit whose push failed",
+            lambda r: delivered(r).update(
+                delivery={"push": "failed", "pr": "not_attempted", "error": "refused"}
+            ),
+            "'failed' is not one of",
+        ),
+        (
+            "a delivered unit whose PR failed",
+            lambda r: delivered(r).update(
+                delivery={"push": "pushed", "pr": "failed", "error": "refused"}
+            ),
+            "is not one of",
+        ),
+        (
+            "a failed delivery without its error",
+            lambda r: unit(r, "delivery_failed")["delivery"].pop("error"),
+            "'error' is a required property",
+        ),
+        (
+            "an error on a delivery that didn't fail",
+            lambda r: delivered(r)["delivery"].update(error="nothing went wrong"),
+            "should not be valid",
+        ),
+        (
+            "a PR after a failed push",
+            lambda r: unit(r, "delivery_failed").update(
+                delivery={"push": "failed", "pr": "opened", "error": "refused"}
+            ),
+            "'not_attempted' was expected",
+        ),
+        (
+            "no PR attempted after a push that worked",
+            lambda r: unit(r, "delivery_failed").update(
+                delivery={"push": "pushed", "pr": "not_attempted"}
+            ),
+            "should not be valid",
+        ),
+        (
+            "a failed delivery where nothing failed",
+            lambda r: unit(r, "delivery_failed").update(
+                delivery={"push": "pushed", "pr": "opened"}
+            ),
+            "is not valid under any of the given schemas",
+        ),
+        (
+            "a delivery for a unit whose check failed",
+            lambda r: unit(r, "check_failed").update(delivery={"push": "pushed", "pr": "opened"}),
+            "should not be valid",
+        ),
+        (
+            "an unknown push state",
+            lambda r: delivered(r)["delivery"].update(push="forced"),
+            "is not one of",
+        ),
+    ],
+)
+def test_schema_rejects_a_delivery(record, description, change, expected):
+    problems = broken(record, change)
+    assert any(expected in p for p in problems), (description, problems)
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a push the branch doesn't show",
+            lambda r: delivered(r)["branch"].update(state="unchanged"),
+            "delivery.push: 'pushed', but the branch says otherwise",
+        ),
+        (
+            "an unneeded push of a branch this run pushed",
+            lambda r: delivered(r)["delivery"].update(push="not_needed"),
+            "delivery.push: 'not_needed', but the branch says otherwise",
+        ),
+        (
+            "an unneeded push after a change this run made",
+            lambda r: unit(r, "checks_failed")["steps"][1].update(this_run=True),
+            "no push was needed, yet this run made a change",
+        ),
+    ],
+)
+def test_consistency_rejects_a_delivery(record, description, change, expected):
+    problems = broken(record, change)
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_pushed_branch_whose_pr_failed_is_a_failed_delivery(record):
+    failed = unit(record, "delivery_failed")
+    assert failed["branch"]["state"] == "pushed"
+    assert failed["delivery"] == {
+        "push": "pushed",
+        "pr": "failed",
+        "error": failed["stopped"]["detail"],
+    }
+    assert validate_prepare_record(record) == []
+
+
+def test_a_failed_push_keeps_the_forks_branch_unchanged(record):
+    failed = unit(record, "delivery_failed")
+    failed["delivery"] = {"push": "failed", "pr": "not_attempted", "error": "refused"}
+    assert any("but the branch says otherwise" in p for p in validate_prepare_record(record))
+    failed["branch"]["state"] = "unchanged"
+    assert validate_prepare_record(record) == []
+    failed.pop("branch")
     assert validate_prepare_record(record) == []

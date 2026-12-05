@@ -41,6 +41,10 @@
         "number": 101,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/101"
       },
+      "delivery": {
+        "push": "pushed",
+        "pr": "opened"
+      },
       "steps": [
         {
           "kind": "applier",
@@ -113,6 +117,10 @@
       "pr": {
         "number": 102,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/102"
+      },
+      "delivery": {
+        "push": "not_needed",
+        "pr": "unchanged"
       },
       "steps": [
         {
@@ -200,6 +208,10 @@
       "pr": {
         "number": 103,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/103"
+      },
+      "delivery": {
+        "push": "pushed",
+        "pr": "updated"
       },
       "steps": [
         {
@@ -300,6 +312,10 @@
       "pr": {
         "number": 104,
         "url": "https://github.com/alanta/azure-egress-proxy/pull/104"
+      },
+      "delivery": {
+        "push": "pushed",
+        "pr": "opened"
       },
       "steps": [
         {
@@ -424,6 +440,63 @@
         "line": 15
       },
       "steps": []
+    },
+    {
+      "name": "azure-core",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "nuget:Azure.Core",
+          "current": "1.44.1",
+          "version": "1.45.0"
+        }
+      ],
+      "outcome": "delivery_failed",
+      "stopped": {
+        "detail": "GitHub refused the PR: 422 Validation Failed"
+      },
+      "branch": {
+        "name": "sdlc/azure-core",
+        "base": "064aa09c0ffee0000000000000000000000000aa",
+        "targets": [
+          {
+            "dependency": "nuget:Azure.Core",
+            "current": "1.44.1",
+            "version": "1.45.0"
+          }
+        ],
+        "repair": false,
+        "state": "pushed"
+      },
+      "delivery": {
+        "push": "pushed",
+        "pr": "failed",
+        "error": "GitHub refused the PR: 422 Validation Failed"
+      },
+      "steps": [
+        {
+          "kind": "applier",
+          "this_run": true,
+          "changed_files": [
+            "Directory.Packages.props",
+            "src/Proxy/packages.lock.json"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "nuget:Azure.Core"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "Directory.Packages.props",
+          "src/Proxy/packages.lock.json"
+        ],
+        "transitive_changes": [],
+        "needs_review": false,
+        "review_paths": []
+      }
     }
   ],
   "closed_prs": [

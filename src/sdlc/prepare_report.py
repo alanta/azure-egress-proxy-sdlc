@@ -18,6 +18,19 @@ OUTCOMES = {
     "apply_failed": "apply failed",
     "check_failed": "check failed",
     "no_applier_yet": "no applier yet",
+    "delivery_failed": "delivery failed",
+}
+PUSHES = {
+    "pushed": "pushed to the fork",
+    "not_needed": "not needed, the fork has the checked head",
+    "failed": "failed",
+}
+PRS = {
+    "opened": "opened as a draft",
+    "updated": "title or body updated",
+    "unchanged": "unchanged",
+    "failed": "failed",
+    "not_attempted": "not attempted",
 }
 FAILURES = {
     "target_not_reached": "target not reached",
@@ -78,6 +91,10 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     lines = [f"### {text(unit['name'])}{breaking}", "", f"- Outcome: {OUTCOMES[unit['outcome']]}"]
     if "pr" in unit:
         lines.append(f"- PR: {_pr(unit['pr'])}")
+    if "delivery" in unit:
+        d = unit["delivery"]
+        error = f"; error: {text(d['error'])}" if "error" in d else ""
+        lines.append(f"- Delivery: push {PUSHES[d['push']]}, PR {PRS[d['pr']]}{error}")
     for t in unit["targets"]:
         lines.append(
             f"- Target: {text(t['dependency'])} {_version(t['current'])} to {text(t['version'])}"
