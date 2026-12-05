@@ -401,7 +401,7 @@ def repaired_on_fork(repo, fork_path, scan):
         git(path, "fetch", "--quiet", str(fork_path), f"refs/heads/sdlc/{UNIT}")
         branch.start(path, UNIT, git(path, "rev-parse", "FETCH_HEAD"))
         (path / "fix.txt").write_text("fixed\n")
-        branch.commit_step(path, "Repair", REPAIR, scanned, targets, True)
+        branch.commit_step(path, "Repair", REPAIR, scanned, targets, True, reasons=["batch"])
         git(path, "push", "--quiet", str(fork_path), f"HEAD:refs/heads/sdlc/{UNIT}")
 
 

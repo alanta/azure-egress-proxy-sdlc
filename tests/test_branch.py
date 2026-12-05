@@ -77,7 +77,7 @@ def build_and_push(origin, unit, targets=TARGETS, repair=False):
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         start(path, unit, scanned)
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
-        step = commit_step(path, "Apply", APPLY, scanned, targets, repair)
+        step = commit_step(path, "Apply", APPLY, scanned, targets, repair, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), f"HEAD:refs/heads/{branch_name(unit)}")
     return scanned, step
 
@@ -86,7 +86,7 @@ def read_and_decide(origin, unit, targets=TARGETS):
     scanned = head(origin)
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         existing = read(path, str(origin), unit)
-        return existing, decide(existing, scanned, targets)
+        return existing, decide(existing, scanned, targets, ["batch"])
 
 
 def test_unchanged_main_and_targets_skip_the_rebuild(origin):
@@ -153,7 +153,7 @@ def test_a_branch_whose_earlier_step_is_garbled_rebuilds(origin):
         (path / "go.mod").write_text("hand edit\n")
         git(path, "commit", "--quiet", "-am", "a commit without trailers")
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
-        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
     existing, decision = read_and_decide(origin, "batch-go")
     assert isinstance(existing, Unreadable)
@@ -166,7 +166,7 @@ def test_a_repair_is_read_back_after_the_apply(origin):
         existing = read(path, str(origin), "batch-go")
         start(path, "batch-go", existing.commit)
         (path / "fix.txt").write_text("fixed\n")
-        commit_step(path, "Repair", REPAIR, scanned, TARGETS, True)
+        commit_step(path, "Repair", REPAIR, scanned, TARGETS, True, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
     existing, decision = read_and_decide(origin, "batch-go")
     assert not decision.rebuild
@@ -187,14 +187,14 @@ def test_steps_commit_with_the_system_identity(origin):
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("changed\n")
-        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         assert git(path, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
             "{0} <{1}>|{0} <{1}>".format(*IDENTITY)
         )
         assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "sdlc/batch-go"
         assert git(path, "rev-parse", "HEAD~1") == scanned
         with pytest.raises(BranchError, match="changed nothing"):
-            commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+            commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
 
 
 def test_a_moved_file_lists_its_old_and_new_paths(origin):
@@ -203,23 +203,69 @@ def test_a_moved_file_lists_its_old_and_new_paths(origin):
         start(path, "batch-go", scanned)
         (path / "infra").mkdir()
         git(path, "mv", "go.mod", "infra/go.mod")
-        step = commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        step = commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         assert step["changed_files"] == ["go.mod", "infra/go.mod"]
 
 
 def test_trailers_round_trip():
     step = {"kind": "applier", "changed_files": ["go.mod"], "this_run": True}
-    text = message("Apply", step, "a" * 40, TARGETS, True)
+    text = message("Apply", step, "a" * 40, TARGETS, True, reasons=["batch"])
     parsed = parse(text)
     assert parsed["base"] == "a" * 40
     assert parsed["repair"] is True
     assert canonical_targets(parsed["targets"]) == canonical_targets(TARGETS)
     assert parsed["step"] == {"kind": "applier"}
+    assert parsed["reasons"] == ["batch"]
+
+
+def test_reasons_are_kept_in_the_selections_order():
+    text = message("s", APPLY, "a" * 40, TARGETS, False, reasons=["lifecycle", "security"])
+    assert 'Sdlc-Reasons: ["security","lifecycle"]' in text
+    assert parse(text)["reasons"] == ["security", "lifecycle"]
+
+
+@pytest.mark.parametrize("reasons", [[], ["urgent"], ["batch", 1]])
+def test_a_step_needs_a_units_reasons(origin, reasons):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
+        with pytest.raises(BranchError):
+            commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=reasons)
+
+
+def test_a_branch_without_reasons_is_unreadable(origin):
+    def legacy(scanned):
+        text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
+        return "\n".join(line for line in text.split("\n") if not line.startswith("Sdlc-Reasons"))
+
+    forge(origin, [legacy])
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "Sdlc-Reasons" in existing.why
+    assert decision.rebuild
+
+
+def test_reasons_differing_between_commits_are_unreadable(origin):
+    forge(origin, [step_message(APPLY), step_message(REPAIR, TARGETS, True, reasons=["security"])])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "other reasons" in existing.why
+
+
+def test_other_reasons_rebuild(origin):
+    build_and_push(origin, "batch-go")
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        existing = read(path, str(origin), "batch-go")
+    assert existing.reasons == ["batch"]
+    assert decide(existing, scanned, TARGETS, ["batch"]).rebuild is False
+    assert decide(existing, scanned, TARGETS, ["security"]).rebuild is True
 
 
 def test_upstream_text_cannot_add_a_trailer():
     sneaky = [TARGETS[0] | {"version": "v1\nSdlc-Repair: true"}]
-    text = message("Apply", {"kind": "applier", "changed_files": []}, "a" * 40, sneaky, False)
+    text = message("Apply", {"kind": "applier", "changed_files": []}, "a" * 40, sneaky, False, reasons=["batch"])
     assert parse(text)["repair"] is False
     assert parse(text)["targets"][0]["version"] == "v1\nSdlc-Repair: true"
 
@@ -258,8 +304,10 @@ def forge(origin, commits, base=None, unit="batch-go", start_at=None):
     return scanned
 
 
-def step_message(step, targets=TARGETS, repair=False, base=None):
-    return lambda scanned: message("s", step, base or scanned, targets, repair)
+def step_message(step, targets=TARGETS, repair=False, base=None, reasons=("batch",)):
+    return lambda scanned: message(
+        "s", step, base or scanned, targets, repair, reasons=list(reasons)
+    )
 
 
 def test_targets_differing_between_commits_are_unreadable(origin):
@@ -317,13 +365,13 @@ def test_a_merge_commit_is_unreadable(origin):
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         start(path, "batch-go", scanned)
         (path / "a.txt").write_text("a\n")
-        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "checkout", "--quiet", "-b", "side", scanned)
         (path / "b.txt").write_text("b\n")
         git(path, "add", ".")
         git(path, "commit", "--quiet", "-m", "side")
         git(path, "checkout", "--quiet", "sdlc/batch-go")
-        text = message("merge", APPLY, scanned, TARGETS, False)
+        text = message("merge", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "merge", "--quiet", "--no-ff", "--cleanup=verbatim", "-m", text, "side")
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
     existing, _ = read_and_decide(origin, "batch-go")
@@ -340,7 +388,7 @@ def test_a_forged_step_trailer_is_unreadable(origin):
 
 def test_changed_files_come_from_the_commit_not_the_trailer(origin):
     def claims(scanned):
-        text = message("s", APPLY, scanned, TARGETS, False)
+        text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
         return text.replace('{"kind":"applier"}', '{"changed_files":["go.mod"],"kind":"applier"}')
 
     forge(origin, [claims])
@@ -396,7 +444,7 @@ def test_commit_step_refuses_a_step_the_record_wouldnt_accept(origin):
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("changed\n")
         with pytest.raises(BranchError, match="not a step"):
-            commit_step(path, "Apply", {"kind": "agent"}, scanned, TARGETS, False)
+            commit_step(path, "Apply", {"kind": "agent"}, scanned, TARGETS, False, reasons=["batch"])
         assert git(path, "rev-parse", "HEAD") == scanned
 
 
@@ -414,7 +462,7 @@ def test_git_ignores_the_callers_git_environment(origin, monkeypatch, tmp_path):
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("changed\n")
-        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         monkeypatch.delenv("GIT_DIR")
         assert git(path, "log", "-1", "--format=%an") == IDENTITY[0]
 
@@ -438,6 +486,6 @@ def test_git_runs_no_fsmonitor_or_hook_the_checkouts_config_names(origin, tmp_pa
         git(path, "config", "core.fsmonitor", str(monitor))
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
-        commit_step(path, "Apply", APPLY, scanned, TARGETS, False)
+        commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         read(path, str(origin), "batch-go")
     assert not ran.exists()

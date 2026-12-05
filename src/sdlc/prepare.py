@@ -154,7 +154,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         return _failed(entry, "read_failed", "not_attempted", str(error), run)
     kept = existing if isinstance(existing, branch.Found) else None
 
-    if not branch.decide(existing, scanned, targets).rebuild and kept is not None:
+    if not branch.decide(existing, scanned, targets, unit["reasons"]).rebuild and kept is not None:
         try:
             checked = check.check(
                 checkout,

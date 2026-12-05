@@ -54,7 +54,7 @@ def fork_of(fork_path, default_branch="main"):
 def built(path, scanned, version="3.15"):
     start(path, "docker-minor-patch", scanned)
     (path / "Dockerfile").write_text(f"FROM python:{version}\n")
-    commit_step(path, "Apply", {"kind": "applier"}, scanned, TARGETS, False)
+    commit_step(path, "Apply", {"kind": "applier"}, scanned, TARGETS, False, reasons=["batch"])
     return git(path, "rev-parse", "HEAD")
 
 

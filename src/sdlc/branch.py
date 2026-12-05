@@ -2,8 +2,9 @@
 commit each step of a change with the trailers that record it.
 
 The branch is the state (design decision 2). Every step commit carries an `Sdlc-Step`
-trailer describing that step, and the `Sdlc-Base`, `Sdlc-Targets` and `Sdlc-Repair` trailers
-of the change as it stands after it. Each value is one line of JSON with only ASCII, so text
+trailer describing that step, and the `Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Reasons` and
+`Sdlc-Repair` trailers of the change as it stands after it. The reasons let a later run tell a
+batch unit's branch from another's once the unit is no longer selected. Each value is one line of JSON with only ASCII, so text
 from upstream, such as a version string, can't add a line or a trailer of its own. The files
 a step changed are read from its commit, never from its trailer.
 
@@ -23,13 +24,15 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from sdlc.prepare_record import TARGET_FIELDS, canonical_targets, schema, step_problems
+from sdlc.selection import REASONS as REASON_VALUES
 from sdlc.subject import COMMIT, SubjectError, _git
 
 BASE = "Sdlc-Base"
 TARGETS = "Sdlc-Targets"
+REASONS = "Sdlc-Reasons"
 REPAIR = "Sdlc-Repair"
 STEP = "Sdlc-Step"
-KEYS = (BASE, TARGETS, REPAIR, STEP)
+KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 
 # Step fields the trailer doesn't hold: whether this run took it, and the files it changed,
 # which come from the commit itself.
@@ -53,6 +56,7 @@ class Found:
     commit: str
     base: str
     targets: list[dict[str, Any]]
+    reasons: list[str]  # the unit's reasons, in the selection's order
     repair: bool
     steps: list[dict[str, Any]]  # oldest first, as record steps with this_run false
 
@@ -82,14 +86,28 @@ def _line(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+def canonical_reasons(reasons: list[str]) -> list[str]:
+    """The reasons in the selection's order, each once. Raises ValueError on any other."""
+    if not reasons or any(r not in REASON_VALUES for r in reasons):
+        raise ValueError(f"not a unit's reasons: {reasons!r}")
+    return [r for r in REASON_VALUES if r in reasons]
+
+
 def message(
-    subject: str, step: dict[str, Any], base: str, targets: list[dict[str, Any]], repair: bool
+    subject: str,
+    step: dict[str, Any],
+    base: str,
+    targets: list[dict[str, Any]],
+    repair: bool,
+    *,
+    reasons: list[str],
 ) -> str:
     """A step commit's message: a subject line, then the trailers."""
     recorded = {k: v for k, v in step.items() if k not in DERIVED}
     trailers = [
         f"{BASE}: {base}",
         f"{TARGETS}: {canonical_targets(targets)}",
+        f"{REASONS}: {_line(canonical_reasons(reasons))}",
         f"{REPAIR}: {'true' if repair else 'false'}",
         f"{STEP}: {_line(recorded)}",
     ]
@@ -124,12 +142,20 @@ def parse(text: str) -> dict[str, Any]:
         raise ValueError(f"{TARGETS} doesn't hold targets")
     if canonical_targets(targets) != values[TARGETS]:
         raise ValueError(f"{TARGETS} isn't in canonical form")
+    reasons = _json(values[REASONS], REASONS)
+    if (
+        not isinstance(reasons, list)
+        or not all(isinstance(r, str) for r in reasons)
+        or _line(canonical_reasons(reasons)) != values[REASONS]
+    ):
+        raise ValueError(f"{REASONS} doesn't hold a unit's reasons in canonical form")
     step = _json(values[STEP], STEP)
     if not isinstance(step, dict) or any(k in step for k in DERIVED):
         raise ValueError(f"{STEP} doesn't hold a step")
     return {
         "base": values[BASE],
         "targets": targets,
+        "reasons": reasons,
         "repair": values[REPAIR] == "true",
         "step": step,
     }
@@ -200,6 +226,8 @@ def _found(checkout: Path, tip: str) -> Found:
             raise ValueError(f"commit {short} names another base")
         if canonical_targets(parsed["targets"]) != targets:
             raise ValueError(f"commit {short} names other targets")
+        if parsed["reasons"] != last["reasons"]:
+            raise ValueError(f"commit {short} names other reasons")
         step = parsed["step"] | {"this_run": False, "changed_files": _changed(checkout, commit)}
         if not _valid(step, "step"):
             raise ValueError(f"commit {short} doesn't hold a step")
@@ -211,7 +239,7 @@ def _found(checkout: Path, tip: str) -> Found:
     problems = step_problems(steps, "steps")
     if problems:
         raise ValueError("; ".join(problems))
-    return Found(tip, base, last["targets"], last["repair"], steps)
+    return Found(tip, base, last["targets"], last["reasons"], last["repair"], steps)
 
 
 def _message(checkout: Path, commit: str) -> str:
@@ -234,9 +262,13 @@ def _ok(checkout: Path, *args: str) -> bool:
 
 
 def decide(
-    existing: Found | Unreadable | None, scanned: str, targets: list[dict[str, Any]]
+    existing: Found | Unreadable | None,
+    scanned: str,
+    targets: list[dict[str, Any]],
+    reasons: list[str],
 ) -> Decision:
-    """Keep the branch only when it was built on the scanned commit for the same targets."""
+    """Keep the branch only when it was built on the scanned commit for the same targets and
+    reasons."""
     if existing is None:
         return Decision(True, "the fork has no branch for the unit")
     if isinstance(existing, Unreadable):
@@ -245,6 +277,8 @@ def decide(
         return Decision(True, f"the branch was built on {existing.base}, not {scanned}")
     if canonical_targets(existing.targets) != canonical_targets(targets):
         return Decision(True, "the branch has other targets")
+    if existing.reasons != canonical_reasons(reasons):
+        return Decision(True, "the branch records other reasons")
     return Decision(False, "the branch was built on the scanned commit for the same targets")
 
 
@@ -262,11 +296,17 @@ def commit_step(
     base: str,
     targets: list[dict[str, Any]],
     repair: bool,
+    *,
+    reasons: list[str],
 ) -> dict[str, Any]:
     """Commit every change in the checkout as one step, and return the step as the record
     lists it: with the files it changed, taken this run. Raises BranchError when nothing
     changed or the step isn't one the record accepts."""
     kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
+    try:
+        canonical_reasons(reasons)
+    except ValueError as error:
+        raise BranchError(str(error)) from error
     if not COMMIT.match(base) or not _valid(kept, "targets"):
         raise BranchError("the step needs a commit as its base and the unit's targets")
     try:
@@ -292,7 +332,7 @@ def commit_step(
             "--no-verify",
             "--cleanup=verbatim",
             "-m",
-            message(subject, full, base, targets, repair),
+            message(subject, full, base, targets, repair, reasons=reasons),
             cwd=checkout,
             env={
                 "GIT_AUTHOR_NAME": name,

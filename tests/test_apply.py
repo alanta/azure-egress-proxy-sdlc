@@ -89,7 +89,7 @@ DOCKERFILE_TAG = target(GOLANG_IMAGE, "1.25-alpine", "1.27-alpine")
 
 
 def unit(*targets):
-    return {"name": "unit", "breaking": False, "targets": list(targets)}
+    return {"name": "unit", "reasons": ["batch"], "breaking": False, "targets": list(targets)}
 
 
 def changed_lines(path, base):

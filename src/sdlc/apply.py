@@ -115,7 +115,13 @@ def apply_unit(
         _edit(checkout, edits)
         _refresh(checkout, edits)
         step = commit_step(
-            checkout, f"Apply {unit['name']}", {"kind": "applier"}, base, targets, False
+            checkout,
+            f"Apply {unit['name']}",
+            {"kind": "applier"},
+            base,
+            targets,
+            False,
+            reasons=unit["reasons"],
         )
     except _Stop as stop:
         _reset(checkout)
