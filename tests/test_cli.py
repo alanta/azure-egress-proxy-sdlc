@@ -988,7 +988,7 @@ def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp
     record_path = tmp_path / "record.json"
     monkeypatch.setattr(cli, "run_scan", lambda *args: cli.Scanned(0, record_path, record, None))
 
-    def stops_after_the_first(repository, ref, scan, policy, account, entries):
+    def stops_after_the_first(repository, ref, scan, policy, account, entries, gone):
         entries.append(
             {
                 "name": "first",
@@ -1008,3 +1008,9 @@ def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp
     assert written["units"][1]["outcome"] == "apply_failed"
     assert "RuntimeError" in written["units"][1]["stopped"]["detail"]
     assert "token-of-" not in (tmp_path / "prepare.json").read_text() + capsys.readouterr().err
+    # No PR was closed, and the record says why.
+    assert written["closing"] == {
+        "state": "not_done",
+        "reason": "the run stopped before it got there",
+    }
+    assert written["closed_prs"] == written["prs_not_closed"] == []

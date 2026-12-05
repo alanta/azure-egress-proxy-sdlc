@@ -175,6 +175,7 @@ def test_managed_prs_are_the_forks_sdlc_branches():
         (4, "sdlc/nuget-otel", "d" * 40),
     ]
     assert prs[0]["url"].endswith("/pull/1")
+    assert [p["base"] for p in prs] == ["main", "release"]
 
 
 def test_managed_prs_unreadable_raises():
@@ -216,6 +217,7 @@ def _pr(**head):
         "number": 9,
         "html_url": "https://github.com/x/y/pull/9",
         "head": {"ref": "sdlc/a", "sha": "e" * 40, "repo": {"owner": {"login": "f"}}} | head,
+        "base": {"ref": "main"},
     }
 
 
@@ -228,7 +230,9 @@ def test_pr_with_deleted_fork_is_skipped():
     assert got == []
 
 
-@pytest.mark.parametrize("entry", ["x", None, {"head": None}, _pr(sha="nope")])
+@pytest.mark.parametrize(
+    "entry", ["x", None, {"head": None}, _pr(sha="nope"), _pr() | {"base": None}]
+)
 def test_malformed_pr_entries(entry):
     get = serving({PULLS: _pulls(entry)})
     if isinstance(entry, dict) and entry.get("head", 1) is not None:

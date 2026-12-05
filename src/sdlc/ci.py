@@ -61,7 +61,8 @@ def _pages(
 def managed_prs(
     repository: str, fork_owner: str, token: str | None, *, get: Get = http_get
 ) -> list[dict[str, Any]]:
-    """The open PRs from `<fork_owner>:sdlc/<unit>`: number, url, unit branch and head SHA.
+    """The open PRs from `<fork_owner>:sdlc/<unit>`: number, url, unit branch, head SHA and
+    base branch.
 
     Raises Unavailable when the PRs can't be read."""
     if not token:
@@ -77,6 +78,8 @@ def managed_prs(
             (head or {}).get("sha"),
             pr.get("number") if isinstance(pr, dict) else None,
         )
+        base = pr.get("base") if isinstance(pr, dict) else None
+        into = base.get("ref") if isinstance(base, dict) else None
         if (
             not isinstance(owner, str)
             or owner.casefold() != fork_owner.casefold()
@@ -91,9 +94,17 @@ def managed_prs(
             and isinstance(number, int)
             and not isinstance(number, bool)
             and isinstance(pr.get("html_url"), str)
+            and isinstance(into, str)
+            and into
         ):
             raise Unavailable(f"GitHub's answer for the PR from {owner}:{ref} is malformed.")
-        found[number] = {"number": number, "url": pr["html_url"], "branch": ref, "head": sha}
+        found[number] = {
+            "number": number,
+            "url": pr["html_url"],
+            "branch": ref,
+            "head": sha,
+            "base": into,
+        }
     return sorted(found.values(), key=lambda p: p["number"])
 
 

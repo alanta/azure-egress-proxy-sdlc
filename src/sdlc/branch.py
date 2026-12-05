@@ -4,9 +4,10 @@ commit each step of a change with the trailers that record it.
 The branch is the state (design decision 2). Every step commit carries an `Sdlc-Step`
 trailer describing that step, and the `Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Reasons` and
 `Sdlc-Repair` trailers of the change as it stands after it. The reasons let a later run tell a
-batch unit's branch from another's once the unit is no longer selected. Each value is one line of JSON with only ASCII, so text
-from upstream, such as a version string, can't add a line or a trailer of its own. The files
-a step changed are read from its commit, never from its trailer.
+batch unit's branch from another's once the unit is no longer selected. Each value is one line
+of JSON with only ASCII, so text from upstream, such as a version string, can't add a line or
+a trailer of its own. The files a step changed are read from its commit, never from its
+trailer.
 
 A branch is only trusted when it is exactly what commit_step builds: a line of step commits
 on its base, all naming the same base and targets, with steps that follow the record's rules.

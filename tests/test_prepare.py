@@ -11,7 +11,7 @@ import pytest
 from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
-from sdlc import branch, check, deliver, prepare, subject
+from sdlc import branch, check, closing, deliver, prepare, subject
 from sdlc.dependabot import Response
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
@@ -35,11 +35,12 @@ def repos(tmp_path):
     return repo, fork
 
 
-def scan_of(repo, *, breaking=False, name=UNIT):
+def scan_of(repo, *, breaking=False, name=UNIT, reasons=("batch",), chosen=True):
     commit = git(repo, "rev-parse", "HEAD")
+    current = git(repo, "show", "HEAD:Dockerfile").split()[1].removeprefix("python:")
     selected = {
         "name": name,
-        "reasons": ["batch"],
+        "reasons": list(reasons),
         "subject": {"group": "docker"},
         "breaking": breaking,
         "targets": [
@@ -63,7 +64,7 @@ def scan_of(repo, *, breaking=False, name=UNIT):
                 "id": DEP,
                 "ecosystem": "docker",
                 "name": "python",
-                "current": "3.12-alpine",
+                "current": current,
                 "origin": "declared",
                 "location": {"file": "Dockerfile", "line": 1},
                 "lookup": {"state": "outdated", "datasource": "docker", "looked_up_at": AT},
@@ -71,7 +72,11 @@ def scan_of(repo, *, breaking=False, name=UNIT):
         ],
         "candidates": [],
         "gaps": [],
-        "selection": {"units": [selected]},
+        "selection": {
+            "units": [selected] if chosen else [],
+            "not_prepared": [],
+            "batch_window": {"open": True, "next_opens": "2027-01-01"},
+        },
     }
 
 
@@ -120,7 +125,18 @@ def no_check_runs(url, token):
 
 
 def run_once(repo, fork_path, github, scan=None, runs=None):
+    return run_whole(repo, fork_path, github, scan, runs)[0]
+
+
+def run_whole(repo, fork_path, github, scan=None, runs=None):
+    """A run's units, and what it did with the PRs of units that are gone."""
     scan = scan or scan_of(repo)
+    github.head_of = lambda branch: on_fork(fork_path, branch.removeprefix("sdlc/"))
+    reading = github.listing(READ_TOKEN)
+
+    def get(url, token):
+        return reading(url, token) if "/pulls?" in url else no_check_runs(url, token)
+
     run = prepare.Run(
         scan=scan,
         policy=None,
@@ -129,13 +145,14 @@ def run_once(repo, fork_path, github, scan=None, runs=None):
         machine_token=TOKEN,
         read_token=READ_TOKEN,
         send=github,
-        get=no_check_runs,
+        get=get,
     )
     if runs is not None:
         runs.append(run)
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
     with checkout(revision, url=str(repo), history=True) as path:
         units = prepare.prepare_units(path, run, report=lambda line: None)
+        gone = closing.close_gone(path, run)
     record = {
         "schema_version": "1",
         "scan": {"path": "record.json", "commit": scan["subject"]["commit"]},
@@ -143,15 +160,14 @@ def run_once(repo, fork_path, github, scan=None, runs=None):
         "fork": {"account": ACCOUNT, "repository": f"{ACCOUNT}/demo"},
         "prepared_at": AT,
         "units": units,
-        "closed_prs": [],
-        "batch_prs_left_open": [],
+        **gone,
     }
     assert validate_prepare_record(record) == []
-    return units
+    return units, gone
 
 
-def on_fork(fork_path):
-    listing = git(fork_path, "ls-remote", str(fork_path), f"refs/heads/sdlc/{UNIT}")
+def on_fork(fork_path, unit=UNIT):
+    listing = git(fork_path, "ls-remote", str(fork_path), f"refs/heads/sdlc/{unit}")
     return listing.split("\t")[0] if listing else None
 
 

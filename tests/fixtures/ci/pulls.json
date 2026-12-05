@@ -10,6 +10,9 @@
      "login": "fork-acct"
     }
    }
+  },
+  "base": {
+   "ref": "main"
   }
  },
  {
@@ -23,6 +26,9 @@
      "login": "someone"
     }
    }
+  },
+  "base": {
+   "ref": "main"
   }
  },
  {
@@ -36,6 +42,9 @@
      "login": "fork-acct"
     }
    }
+  },
+  "base": {
+   "ref": "main"
   }
  },
  {
@@ -49,6 +58,9 @@
      "login": "fork-acct"
     }
    }
+  },
+  "base": {
+   "ref": "release"
   }
  }
 ]

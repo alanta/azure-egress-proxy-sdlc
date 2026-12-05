@@ -15,9 +15,11 @@ left alone and the push fails.
 
 PRs are opened on the subject from `<account>:sdlc/<unit>`, always as drafts. An open PR is
 found by that head, and only its title and body are ever changed: delivery never reopens,
-un-drafts, approves or merges a PR. The body is rendered from the records with the reports'
-escaping, since names, versions and advisories come from upstream, and is cut to stay under
-GitHub's size limit.
+un-drafts, approves or merges a PR. It closes one only after GitHub confirms that the machine
+account opened it, from the unit's branch on its fork, into the base branch, and that it is
+still open at the head the run read (`close_pr`). The body is rendered from the records with
+the reports' escaping, since names, versions and advisories come from upstream, and is cut to
+stay under GitHub's size limit.
 """
 
 import http.client
@@ -73,6 +75,10 @@ class DeliveryError(Exception):
 
 class PushRefused(DeliveryError):
     """A push that isn't one of the system's own was refused before git ran."""
+
+
+class NotOurs(DeliveryError):
+    """A PR to close isn't, or is no longer, one the system opened and may close."""
 
 
 class LeaseRefused(DeliveryError):
@@ -430,3 +436,47 @@ def _number(pr: Any) -> int:
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         raise DeliveryError("GitHub's answer has a PR without a number.")
     return number
+
+
+def close_pr(
+    fork: Fork,
+    base: str,
+    number: int,
+    unit_name: str,
+    head: str,
+    comment: str,
+    token: str,
+    *,
+    send: Send = send,
+) -> None:
+    """Comment on the unit's PR, then close it. Before either, GitHub must confirm that the PR
+    is still open at `head`, from the unit's branch on the fork into `base`, and was opened by
+    the machine account. Raises NotOurs when it isn't, DeliveryError when a call fails."""
+    branch = branch_name(unit_name)
+    url = f"{API}/repos/{fork.subject}/pulls/{number}"
+    pr = _call(send, "GET", url, token)
+    why = _not_ours(pr, fork, branch, base, head)
+    if why:
+        raise NotOurs(f"PR #{number} isn't closed: {why}.")
+    comments = f"{API}/repos/{fork.subject}/issues/{number}/comments"
+    _call(send, "POST", comments, token, {"body": cut(comment)}, ok=(201,))
+    closed = _call(send, "PATCH", url, token, {"state": "closed"})
+    if not isinstance(closed, dict) or closed.get("state") != "closed":
+        raise DeliveryError(f"GitHub didn't close PR #{number}.")
+
+
+def _not_ours(pr: Any, fork: Fork, branch: str, base: str, head: str) -> str | None:
+    """Why a PR isn't one the system may close, or None when it is."""
+    if not _from(pr, fork, branch, base):
+        return f"it isn't from {fork.account}:{branch} into {base}"
+    opened_by = (pr.get("user") or {}).get("login")
+    if not (isinstance(opened_by, str) and opened_by.casefold() == fork.account.casefold()):
+        return f"{fork.account} didn't open it"
+    repo = (pr["head"].get("repo") or {}).get("full_name")
+    if not (isinstance(repo, str) and repo.casefold() == fork.repository.casefold()):
+        return f"its head isn't on {fork.repository}"
+    if pr.get("state") != "open":
+        return "it isn't open"
+    if pr["head"].get("sha") != head:
+        return "its head moved since this run read it"
+    return None

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sdlc import (
+    closing,
     consistency,
     coverage,
     deliver,
@@ -145,8 +146,16 @@ def prepare(
     name = repository.split("/")[1]
     units: list[dict] = []
     tokens = (os.environ[MACHINE_TOKEN_ENV].strip(), os.environ[READ_TOKEN_ENV].strip())
+    gone: dict = {
+        "closing": {"state": "not_done", "reason": "the run stopped before it got there"},
+        "closed_prs": [],
+        "batch_prs_left_open": [],
+        "prs_not_closed": [],
+    }
     try:
-        unexpected = prepare_units(repository, ref, record, scanned.policy, fork_account, units)
+        unexpected = prepare_units(
+            repository, ref, record, scanned.policy, fork_account, units, gone
+        )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
         if not units:
@@ -169,8 +178,7 @@ def prepare(
         "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
         "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "units": units,
-        "closed_prs": [],
-        "batch_prs_left_open": [],
+        **gone,
     }
     problems = validate_prepare_record(prepared)
     if problems:
@@ -219,11 +227,11 @@ def prepare_units(
     policy_text: str | None,
     fork_account: str,
     entries: list[dict],
+    gone: dict,
 ) -> list[str]:
     """Take each unit the scan selected through apply, check and delivery, adding its entry
-    to `entries`; return the units an unexpected error stopped."""
-    if not record["selection"]["units"]:
-        return []
+    to `entries`, then close the PRs of units that are gone, updating `gone`; return the
+    units and PRs an unexpected error stopped."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -235,6 +243,14 @@ def prepare_units(
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
         preparing.prepare_units(path, run, entries=entries)
+        gone.update(closing.close_gone(path, run))
+    for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):
+        for pr in gone[entries_of]:
+            print(f"PR #{pr['pr']['number']} of {pr['unit']}: {kind}, {pr['reason']}")
+    for pr in gone["batch_prs_left_open"]:
+        print(f"PR #{pr['pr']['number']} of {pr['unit']}: left open, the batch window is closed")
+    if gone["closing"]["state"] == "not_done":
+        print(f"no PR was closed: {gone['closing']['reason']}")
     return run.unexpected
 
 

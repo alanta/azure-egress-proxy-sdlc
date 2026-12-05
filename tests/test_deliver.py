@@ -339,17 +339,52 @@ class FakeGitHub:
             "default_branch": "main",
         }
         self.fail: dict[str, Response] = {}
+        self.comments: dict[int, list[str]] = {}
+        # The head commit of a branch on the fork, where a test has a fork.
+        self.head_of = lambda branch: "0" * 40
+        self.pinned_head = None  # a head GitHub reports whatever the fork has
 
-    def add(self, number, branch, owner=ACCOUNT, title="t", body="b", state="open", base="main"):
+    def add(
+        self,
+        number,
+        branch,
+        owner=ACCOUNT,
+        title="t",
+        body="b",
+        state="open",
+        base="main",
+        user=None,
+    ):
         self.prs[number] = {
             "number": number,
+            "html_url": f"https://github.com/{SUBJECT}/pull/{number}",
             "title": title,
             "body": body,
             "state": state,
             "draft": True,
-            "head": {"ref": branch, "repo": {"owner": {"login": owner}}},
+            "user": {"login": user or owner},
+            "head": {
+                "ref": branch,
+                "repo": {"owner": {"login": owner}, "full_name": f"{owner}/demo"},
+            },
             "base": {"ref": base, "repo": {"full_name": SUBJECT}},
         }
+
+    def view(self, pr):
+        """A PR as GitHub shows it, with its head commit."""
+        sha = self.pinned_head or self.head_of(pr["head"]["ref"])
+        return pr | {"head": pr["head"] | {"sha": sha}}
+
+    def listing(self, read_token):
+        """GitHub's list of open PRs, read with the scan's token."""
+
+        def get(url, token):
+            assert token == read_token
+            assert urlsplit(url).path == f"/repos/{SUBJECT}/pulls"
+            prs = [self.view(pr) for pr in self.prs.values() if pr["state"] == "open"]
+            return ok(prs)
+
+        return get
 
     def __call__(self, method, url, token, payload=None):
         assert token == TOKEN
@@ -380,6 +415,14 @@ class FakeGitHub:
             self.add(number, branch, owner, payload["title"], payload["body"], base=payload["base"])
             self.prs[number]["draft"] = payload.get("draft") is True and self.draft
             return Response(201, {}, json.dumps(self.prs[number]).encode())
+        if method == "GET" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
+            number = int(path.rsplit("/", 1)[1])
+            if number in self.prs:
+                return ok(self.view(self.prs[number]))
+        if method == "POST" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
+            number = int(path.split("/")[-2])
+            self.comments.setdefault(number, []).append(payload["body"])
+            return Response(201, {}, b"{}")
         if method == "PATCH" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
             pr = self.prs[int(path.rsplit("/", 1)[1])]
             pr.update(payload)
