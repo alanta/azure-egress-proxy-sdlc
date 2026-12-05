@@ -77,7 +77,7 @@ The agent SHALL run in a sandbox that holds no credential for GitHub or the subj
 
 Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one.
 
-The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be a step of the deterministic applier, whose only edits are its targets' recorded lines before `go mod tidy` runs. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, removing `toolchain`, a raise by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and a raise SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
+The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be the deterministic applier's step, whose only edits are its targets' recorded lines before `go mod tidy` runs, and that step SHALL be the change's first. Who made a step SHALL be read from its commit's trailers, which only the host writes: the agent's files are taken back without `.git`, and the host commits them. The `toolchain` directive MAY also be removed, as Go's tooling removes it once it is redundant: only when the same applier step raises `go` in the same file to at least the toolchain's version. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), or an order stricter than it that never takes a lowering for a raise, and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, any other removal of `toolchain`, adding a `go` directive the base didn't have, a move by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and every removal with no new version; a raise or removal SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
 
 A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
@@ -101,10 +101,20 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 - **WHEN** a change lowers the `go` directive in `go.mod`, such as from 1.26.0 to 1.26, which comes before 1.26.0 in Go's order
 - **THEN** the change fails the check, naming the directive
 
-#### Scenario: A change removes the toolchain line
+#### Scenario: Go's tooling drops a redundant toolchain line
 
-- **WHEN** a change removes the `toolchain` directive from `go.mod`
+- **WHEN** the base's `go.mod` has `go 1.21.0` and `toolchain go1.22.3`, and the applier's `go mod tidy` raises `go` to 1.24.0 and drops the toolchain line
+- **THEN** the change passes the check, the record lists the `go` raise and the toolchain's removal from `go1.22.3`, and the report and PR body say the toolchain line was removed as redundant after raising `go` to 1.24.0
+
+#### Scenario: A change removes the toolchain line otherwise
+
+- **WHEN** a change removes the `toolchain` directive from `go.mod`, and `go` in that file isn't raised to at least the toolchain's version
 - **THEN** the change fails the check, naming the directive
+
+#### Scenario: An applier step after another step raises a Go directive
+
+- **WHEN** an applier step that isn't the change's first raises the `go` directive in `go.mod`
+- **THEN** the change fails the check, naming the directive and the step
 
 #### Scenario: The agent raises a Go directive
 
