@@ -28,6 +28,7 @@ from sdlc import (
     selection,
 )
 from sdlc import prepare as preparing
+from sdlc.prepare import MAX_AGENT_UNITS
 from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render as render_prepare
@@ -104,7 +105,21 @@ def build_parser() -> argparse.ArgumentParser:
         "Other breaking units that need one are reported as no applier yet. Without it, the "
         "agent gets every breaking unit.",
     )
+    prepare.add_argument(
+        "--max-agent-units",
+        type=_count,
+        default=MAX_AGENT_UNITS,
+        metavar="N",
+        help="Give the agent at most N breaking units in this run, in the selection's order "
+        f"(default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a later run.",
+    )
     return parser
+
+
+def _count(value: str) -> int:
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a count of units")
+    return int(value)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,7 +129,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "prepare":
         agent_units = frozenset(args.agent_unit) if args.agent_unit is not None else None
         return prepare(
-            args.repo, args.ref, args.trial_policy, args.out, args.fork_account, agent_units
+            args.repo,
+            args.ref,
+            args.trial_policy,
+            args.out,
+            args.fork_account,
+            agent_units,
+            args.max_agent_units,
         )
     return 2
 
@@ -132,6 +153,7 @@ def prepare(
     out: Path,
     fork_account: str,
     agent_units: frozenset[str] | None = None,
+    max_agent_units: int = MAX_AGENT_UNITS,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -169,7 +191,15 @@ def prepare(
     }
     try:
         unexpected = prepare_units(
-            repository, ref, record, scanned.policy, fork_account, units, gone, agent_units
+            repository,
+            ref,
+            record,
+            scanned.policy,
+            fork_account,
+            units,
+            gone,
+            agent_units,
+            max_agent_units,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
@@ -244,6 +274,7 @@ def prepare_units(
     entries: list[dict],
     gone: dict,
     agent_units: frozenset[str] | None = None,
+    max_agent_units: int = MAX_AGENT_UNITS,
 ) -> list[str]:
     """Take each unit the scan selected through apply, check and delivery, adding its entry
     to `entries`, then close the PRs of units that are gone, updating `gone`; return the
@@ -257,6 +288,7 @@ def prepare_units(
         read_token=os.environ[READ_TOKEN_ENV].strip(),
         claude_token=os.environ[CLAUDE_TOKEN_ENV].strip(),
         agent_units=agent_units,
+        max_agent_units=max_agent_units,
     )
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:

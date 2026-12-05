@@ -12,6 +12,7 @@ from sdlc.branch import (
     Unreadable,
     branch_name,
     canonical_targets,
+    commit_marker,
     commit_step,
     decide,
     message,
@@ -517,3 +518,99 @@ def test_git_runs_no_fsmonitor_or_hook_the_checkouts_config_names(origin, tmp_pa
         commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         read(path, str(origin), "batch-go")
     assert not ran.exists()
+
+
+FAILED_APPLY = REPAIR | {"role": "apply", "failed": "check_failed"}
+
+
+def push_marker(origin, unit="batch-go", step=FAILED_APPLY):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, unit, scanned)
+        (path / "left-behind.txt").write_text("an unchecked change\n")
+        marker = commit_marker(path, "Record", step, scanned, TARGETS, False, reasons=["batch"])
+        git(path, "push", "--quiet", "--force", str(origin), f"HEAD:refs/heads/sdlc/{unit}")
+    return scanned, marker
+
+
+def test_a_marker_is_an_empty_commit_read_back_as_the_failed_attempt(origin):
+    scanned, marker = push_marker(origin)
+    assert git(origin, "rev-parse", f"{marker}^") == scanned
+    assert git(origin, "rev-parse", f"{marker}^{{tree}}") == git(
+        origin, "rev-parse", f"{scanned}^{{tree}}"
+    )
+    trailer = git(origin, "log", "-1", "--format=%B", marker).splitlines()[-1]
+    assert trailer == "Sdlc-Step: " + json.dumps(
+        FAILED_APPLY, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Found) and not decision.rebuild
+    assert existing.failed == "check_failed"
+    assert existing.steps == [FAILED_APPLY | {"this_run": False, "changed_files": []}]
+
+
+def test_a_marker_needs_a_failed_attempt(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        for step in (REPAIR | {"role": "apply"}, APPLY, FAILED_APPLY | {"failed": "maybe"}):
+            with pytest.raises(BranchError):
+                commit_marker(path, "Record", step, scanned, TARGETS, False, reasons=["batch"])
+
+
+def test_a_marker_that_changes_files_is_unreadable(origin):
+    forge(origin, [step_message(FAILED_APPLY)])
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable) and decision.rebuild
+    assert "is a marker, yet it changes files" in existing.why
+
+
+def test_a_marker_before_another_step_is_unreadable(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        commit_marker(path, "Record", FAILED_APPLY, scanned, TARGETS, False, reasons=["batch"])
+        (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
+        commit_step(path, "Repair", REPAIR, scanned, TARGETS, True, reasons=["batch"])
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "not the branch's last" in existing.why
+
+
+def test_an_empty_step_that_isnt_a_marker_is_unreadable(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
+        git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "changes nothing, yet it isn't a marker" in existing.why
+
+
+def test_a_failed_repair_marker_sits_on_the_change_it_tried_to_repair(origin):
+    """Task 6.3 reuses the marker: a failed repair is an empty commit on the delivered change,
+    with Sdlc-Repair true, so no further repair is attempted."""
+    scanned, _ = build_and_push(origin, "batch-go")
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        git(path, "fetch", "--quiet", str(origin), "sdlc/batch-go")
+        start(path, "batch-go", "FETCH_HEAD")
+        failed = REPAIR | {"failed": "agent_error"}
+        commit_marker(path, "Record", failed, scanned, TARGETS, True, reasons=["batch"])
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Found) and existing.repair and existing.failed == "agent_error"
+    assert [s.get("role", "apply") for s in existing.steps] == ["apply", "repair"]
+
+
+def test_a_step_trailer_not_in_canonical_form_is_unreadable(origin):
+    def spaced(scanned):
+        text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
+        return text.replace('Sdlc-Step: {"kind":"applier"}', 'Sdlc-Step: {"kind": "applier"}')
+
+    forge(origin, [spaced])
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
+    assert "Sdlc-Step isn't in canonical form" in existing.why

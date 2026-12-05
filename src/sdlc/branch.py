@@ -9,11 +9,18 @@ of JSON with only ASCII, so text from upstream, such as a version string, can't 
 a trailer of its own. The files a step changed are read from its commit, never from its
 trailer.
 
-A branch is only trusted when it is exactly what commit_step builds: a line of step commits
-on its base, all naming the same base and targets, with steps that follow the record's rules.
-Anything else is unreadable and rebuilt. A fork that can't be reached is an error, never "no
-branch", so a repair already made is never forgotten silently. Nothing here pushes; the
-work happens in a disposable checkout of the scanned commit.
+A step whose `failed` is set is a marker (`commit_marker`): an empty commit that remembers an
+agent attempt that failed, in the system's own words, so a later run with the same base and
+targets doesn't attempt it again. Its tree is its parent's, so nothing unchecked is ever
+pushed, and it is the branch's last commit: a failed apply is the branch's only step, and a
+failed repair (task 6.3) sits on the change it tried to repair.
+
+A branch is only trusted when it is exactly what commit_step and commit_marker build: a line
+of step commits on its base, all naming the same base and targets, with steps that follow the
+record's rules, each trailer in its canonical form. Anything else is unreadable and rebuilt.
+A fork that can't be reached is an error, never "no branch", so a repair already made, or an
+attempt that failed, is never forgotten silently. Nothing here pushes; the work happens in a
+disposable checkout of the scanned commit.
 """
 
 import json
@@ -61,6 +68,11 @@ class Found:
     reasons: list[str]  # the unit's reasons, in the selection's order
     repair: bool
     steps: list[dict[str, Any]]  # oldest first, as record steps with this_run false
+
+    @property
+    def failed(self) -> str | None:
+        """How the attempt its marker remembers failed, when its last commit is a marker."""
+        return self.steps[-1].get("failed")
 
 
 @dataclass(frozen=True)
@@ -154,6 +166,8 @@ def parse(text: str) -> dict[str, Any]:
     step = _json(values[STEP], STEP)
     if not isinstance(step, dict) or any(k in step for k in DERIVED):
         raise ValueError(f"{STEP} doesn't hold a step")
+    if _line(step) != values[STEP]:
+        raise ValueError(f"{STEP} isn't in canonical form")
     return {
         "base": values[BASE],
         "targets": targets,
@@ -233,6 +247,13 @@ def _found(checkout: Path, tip: str) -> Found:
         step = parsed["step"] | {"this_run": False, "changed_files": _changed(checkout, commit)}
         if not _valid(step, "step"):
             raise ValueError(f"commit {short} doesn't hold a step")
+        if "failed" in step:
+            if commit != tip:
+                raise ValueError(f"commit {short} is a marker, yet not the branch's last")
+            if _tree(checkout, commit) != _tree(checkout, f"{commit}^"):
+                raise ValueError(f"commit {short} is a marker, yet it changes files")
+        elif not step["changed_files"]:
+            raise ValueError(f"commit {short} changes nothing, yet it isn't a marker")
         steps.append(step)
         if parsed["repair"] != any(s.get("role") == "repair" for s in steps):
             raise ValueError(f"commit {short}: {REPAIR} disagrees with its steps")
@@ -242,6 +263,10 @@ def _found(checkout: Path, tip: str) -> Found:
     if problems:
         raise ValueError("; ".join(problems))
     return Found(tip, base, last["targets"], last["reasons"], last["repair"], steps)
+
+
+def _tree(checkout: Path, commit: str) -> str:
+    return _git("rev-parse", f"{commit}^{{tree}}", cwd=checkout).strip()
 
 
 def _message(checkout: Path, commit: str) -> str:
@@ -346,3 +371,63 @@ def commit_step(
     except SubjectError as error:
         raise BranchError(f"can't commit the step: {error}") from error
     return full
+
+
+def commit_marker(
+    checkout: Path,
+    subject: str,
+    step: dict[str, Any],
+    base: str,
+    targets: list[dict[str, Any]],
+    repair: bool,
+    *,
+    reasons: list[str],
+) -> str:
+    """Commit a marker on the checkout's HEAD: an empty commit whose trailers remember an
+    agent attempt that failed (`step`, with `failed` set), and return it. The working tree is
+    put back at HEAD first, so the marker's tree is HEAD's. Raises BranchError when the step
+    isn't a failed attempt the record accepts, or git can't commit it."""
+    try:
+        canonical_reasons(reasons)
+    except ValueError as error:
+        raise BranchError(str(error)) from error
+    kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
+    if not COMMIT.match(base) or not _valid(kept, "targets"):
+        raise BranchError("the marker needs a commit as its base and the unit's targets")
+    recorded = {k: v for k, v in step.items() if k not in DERIVED}
+    if "failed" not in recorded or not _valid(
+        recorded | {"this_run": True, "changed_files": []}, "step"
+    ):
+        raise BranchError("not a failed attempt the prepare record accepts")
+    name, email = IDENTITY
+    try:
+        _git("reset", "--quiet", "--hard", cwd=checkout)
+        _git("clean", "--quiet", "-ffdx", cwd=checkout)
+        parent = _git("rev-parse", "HEAD", cwd=checkout).strip()
+        _git(
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--allow-empty",
+            "--cleanup=verbatim",
+            "-m",
+            message(subject, recorded, base, targets, repair, reasons=reasons),
+            cwd=checkout,
+            env={
+                "GIT_AUTHOR_NAME": name,
+                "GIT_AUTHOR_EMAIL": email,
+                "GIT_COMMITTER_NAME": name,
+                "GIT_COMMITTER_EMAIL": email,
+            },
+        )
+        marker = _git("rev-parse", "HEAD", cwd=checkout).strip()
+        same = _tree(checkout, marker) == _tree(checkout, parent)
+    except SubjectError as error:
+        raise BranchError("can't commit the marker") from error
+    if not same:
+        raise BranchError("the marker's tree isn't its parent's")
+    return marker

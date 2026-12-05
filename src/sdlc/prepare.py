@@ -11,11 +11,18 @@ For each unit, in a disposable checkout of the scanned commit:
   check gates both. A kept branch isn't rebuilt, so the agent doesn't run again for it;
 - a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token.
 
-A run may give the agent only the breaking units it names (`agent_units`), to limit what it
-spends; any other breaking unit that needs a rebuild is "no applier yet" for this run. Every
-unit ends with an outcome; a failure to read the fork, push or open the PR is a failed delivery,
-never a success. So is an error nothing here expected: it is recorded for its unit, whatever
-was pushed before it, and the run goes on with the next unit.
+The agent gets a breaking unit only when it needs a rebuild: at most `max_agent_units` of them
+per run, in the selection's order, and only those `agent_units` names when it is set. Any other
+is deferred to a later run, with the reason. An agent attempt that fails, by an error, a
+refusal or a failed check, is remembered on the fork by a marker commit (`branch.commit_marker`)
+on `sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. A later run that
+finds the marker, with the same base and targets, doesn't give the unit to the agent again: it
+records the unit as already attempted, with the earlier outcome.
+
+Nothing is pushed until GitHub confirms that Actions is off on the fork (`deliver.actions_off`).
+Every unit ends with an outcome; a failure to read the fork, push or open the PR is a failed
+delivery, never a success. So is an error nothing here expected: it is recorded for its unit,
+by its type only, whatever was pushed before it, and the run goes on with the next unit.
 """
 
 from collections.abc import Callable
@@ -24,16 +31,33 @@ from pathlib import Path
 from typing import Any
 
 from sdlc import agent, branch, check, ci, deliver
-from sdlc.apply import NO_APPLIER_YET, Stopped, apply_unit
+from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import TARGET_FIELDS
+from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS
 from sdlc.subject import SubjectError, _git
 
 APPLY_FAILED = "apply_failed"
 CHECK_FAILED = "check_failed"
 DELIVERY_FAILED = "delivery_failed"
+ALREADY_ATTEMPTED = "already_attempted"
+DEFERRED = "deferred"
+MAX_AGENT_UNITS = 2
 AGENT_NOT_GIVEN = (
-    "A breaking unit goes to the agent, and this run gives the agent only the units it names."
+    "A breaking unit goes to the agent, and this run gives the agent only the units it names; "
+    "it is deferred to a later run."
+)
+AGENT_UNITS_SPENT = (
+    "A breaking unit goes to the agent, and this run gave the agent as many units as it may "
+    "({count}); it is deferred to a later run."
+)
+ATTEMPTED = (
+    "An earlier run gave this change to the agent, and the attempt failed: {why}. The fork's "
+    "marker remembers it, so the agent doesn't attempt it again until the scanned commit or "
+    "the targets change."
+)
+MARKER_KEPT_PR = (
+    "The unit has an open PR, whose checked change is kept, so no marker was pushed; the next "
+    "run attempts the unit again."
 )
 NOT_RECHECKED = (
     "The fork's branch couldn't be checked again, so what it does is unknown; it is left as it "
@@ -63,7 +87,11 @@ class Run:
     claude_token: str = ""
     agent_runner: agent.Runner = agent.run_in_sandbox
     agent_units: frozenset[str] | None = None
+    max_agent_units: int = MAX_AGENT_UNITS
+    # How many breaking units this run gave the agent.
+    given: int = 0
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
+    _actions: deliver.DeliveryError | bool = field(default=False, repr=False)
     _base_inventory: check.Inventory | None = field(default=None, repr=False)
     # The units an error nothing here expected stopped, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
@@ -87,6 +115,20 @@ class Run:
         if isinstance(self._verified, deliver.DeliveryError):
             raise self._verified
         return self._verified
+
+    def pushable_fork(self) -> deliver.Fork:
+        """The verified fork, once GitHub confirms Actions is off on it, asked once per run.
+        Raises DeliveryError."""
+        fork = self.verified_fork()
+        if self._actions is False:
+            try:
+                deliver.actions_off(fork, self.machine_token, send=self.send)
+                self._actions = True
+            except deliver.DeliveryError as error:
+                self._actions = error
+        if isinstance(self._actions, deliver.DeliveryError):
+            raise self._actions
+        return fork
 
     def base_inventory(self, checkout: Path) -> check.Inventory | None:
         """The scanned commit's inventory, made once; None makes each check try again and
@@ -117,7 +159,7 @@ def prepare_units(
             run.unexpected.append(unit["name"])
             entry = stopped_by(unit, error, run.tokens(), push_unknown=unit["name"] in run.pushing)
         report(f"{entry['name']}: {entry['outcome']}")
-        entries.append(entry)
+        entries.append(_bounded(entry))
     return entries
 
 
@@ -131,6 +173,15 @@ def _entry(unit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _bounded(entry: dict[str, Any]) -> dict[str, Any]:
+    """The entry with its details cut to the length the record allows."""
+    for key, field_name in (("stopped", "detail"), ("delivery", "error"), ("marker", "detail")):
+        part = entry.get(key)
+        if part and len(part.get(field_name, "")) > DETAIL_LENGTH:
+            part[field_name] = part[field_name][: DETAIL_LENGTH - 6] + " [cut]"
+    return entry
+
+
 def stopped_by(
     unit: dict[str, Any],
     error: BaseException,
@@ -141,7 +192,8 @@ def stopped_by(
     """The entry of a unit an unexpected error stopped. Before any push, its change couldn't
     be made and the fork's branch is as it was. If git may have pushed, or the kept branch
     was being checked, it is a failed delivery whose push state is unknown."""
-    detail = deliver.redact(f"an unexpected error stopped the unit: {error!r}", *tokens)
+    # Only its type: its text may quote git's output, or names the agent chose.
+    detail = f"an unexpected error stopped the unit: {type(error).__name__}"
     if push_unknown:
         detail += "; whether anything was pushed to the fork isn't known"
         return _entry(unit) | {
@@ -165,6 +217,12 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
     kept = existing if isinstance(existing, branch.Found) else None
 
     if not branch.decide(existing, scanned, targets, unit["reasons"]).rebuild and kept is not None:
+        if kept.failed is not None:
+            why = FAILED_ATTEMPTS[kept.failed][1]
+            return _kept(entry | {"steps": kept.steps}, kept) | {
+                "outcome": ALREADY_ATTEMPTED,
+                "stopped": {"detail": ATTEMPTED.format(why=why)},
+            }
         try:
             checked = check.check(
                 checkout,
@@ -188,9 +246,15 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
             return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": REPAIRED_FAILED}}
         # A definite failure of a branch without a repair: the change is made again.
 
-    if unit["breaking"] and not run.gives_agent(name):
-        stopped = {"detail": AGENT_NOT_GIVEN, "dependency": targets[0]["dependency"]}
-        return _kept(entry, kept) | {"outcome": NO_APPLIER_YET, "stopped": stopped}
+    if unit["breaking"]:
+        deferred = None
+        if not run.gives_agent(name):
+            deferred = AGENT_NOT_GIVEN
+        elif run.given >= run.max_agent_units:
+            deferred = AGENT_UNITS_SPENT.format(count=run.max_agent_units)
+        if deferred is not None:
+            return _kept(entry, kept) | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
+        run.given += 1
     try:
         branch.start(checkout, name, scanned)
         if unit["breaking"]:
@@ -204,12 +268,14 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 runner=run.agent_runner,
             )
             if isinstance(made, agent.Refused):
-                steps = [made.step] if made.step is not None else []
                 stopped = made.stopped
-                return _kept(entry | {"steps": steps}, kept) | {
+                failed = _kept(entry, kept) | {
                     "outcome": stopped.outcome,
                     "stopped": stopped.stopped,
                 }
+                if made.step is None:  # the agent didn't run: nothing to remember
+                    return failed
+                return _mark(checkout, run, failed | {"steps": [made.step]}, unit, existing)
             applied: Any = made
         else:
             applied = apply_unit(checkout, unit, run.scan["inventory"], scanned)
@@ -227,9 +293,72 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
     if checked["result"] != check.PASSED:
         failures = len(checked["failures"])
         stopped = {"detail": f"the change failed its check ({failures} failures)"}
-        return _kept(entry, kept) | {"outcome": CHECK_FAILED, "stopped": stopped}
+        failed = _kept(entry, kept) | {"outcome": CHECK_FAILED, "stopped": stopped}
+        if not unit["breaking"]:
+            return failed
+        step = entry["steps"][0] | {"failed": "check_failed"}
+        return _mark(checkout, run, failed | {"steps": [step]}, unit, existing)
     expected = existing.commit if existing is not None else None
     return _deliver(checkout, run, entry, unit, head, (expected, kept))
+
+
+def _mark(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    existing: branch.Found | branch.Unreadable | None,
+) -> dict[str, Any]:
+    """Remember the failed agent attempt of `entry`, whose last step says how it failed, with
+    a marker commit on the scanned commit, pushed to the unit's branch in place of what the
+    fork had. Not when the unit has an open PR: its checked change is kept, and the next run
+    attempts the unit again. Opens or updates no PR."""
+    name = entry["name"]
+    scanned = run.scan["subject"]["commit"]
+    step = entry["steps"][-1]
+    try:
+        fork = run.pushable_fork()
+        pr = deliver.open_pr(fork, run.base, name, run.machine_token, send=run.send)
+    except deliver.DeliveryError as error:
+        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
+        return entry | {"marker": {"state": "failed", "detail": detail}}
+    if pr is not None:
+        return entry | {"pr": pr, "marker": {"state": "not_pushed", "detail": MARKER_KEPT_PR}}
+    try:
+        branch.start(checkout, name, scanned)
+        marker = branch.commit_marker(
+            checkout,
+            f"Record a failed attempt at {name} (agent)",
+            step,
+            scanned,
+            entry["targets"],
+            False,
+            reasons=unit["reasons"],
+        )
+    except (branch.BranchError, SubjectError):
+        detail = "the marker wasn't pushed: it couldn't be committed"
+        return entry | {"marker": {"state": "failed", "detail": detail}}
+    expected = existing.commit if existing is not None else None
+    try:
+        run.pushing.add(name)
+        deliver.push(checkout, fork, name, marker, expected, run.machine_token)
+    except deliver.PushRefused as error:
+        run.unexpected.append(name)
+        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
+        return entry | {"marker": {"state": "failed", "detail": detail}}
+    except deliver.DeliveryError as error:
+        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
+        return entry | {"marker": {"state": "failed", "detail": detail}}
+    return entry | {
+        "marker": {"state": "pushed"},
+        "branch": {
+            "name": branch.branch_name(name),
+            "base": scanned,
+            "targets": entry["targets"],
+            "repair": False,
+            "state": "marked",
+        },
+    }
 
 
 def _definite(checked: dict[str, Any]) -> bool:
@@ -283,7 +412,7 @@ def _deliver(
     if push is not None:
         expected, kept = push
         try:
-            fork = run.verified_fork()
+            fork = run.pushable_fork()
             run.pushing.add(name)
             deliver.push(checkout, fork, name, head, expected, run.machine_token)
         except deliver.PushRefused as error:

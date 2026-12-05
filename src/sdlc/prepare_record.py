@@ -68,6 +68,21 @@ AWAITING = ("action_required",)
 
 TARGET_FIELDS = ("dependency", "current", "version")
 
+# How long a unit's `stopped.detail` and a delivery's error may be.
+DETAIL_LENGTH = 1000
+
+# How an agent's attempt failed, as its step's `failed` records it, in the record and in the
+# Sdlc-Step trailer of the marker commit that remembers it: a closed set, never the agent's
+# words. Each says what the unit's outcome was, and how the report puts it.
+AGENT_ERROR = "agent_error"
+REFUSED = "refused"
+CHECK_FAILED = "check_failed"
+FAILED_ATTEMPTS = {
+    AGENT_ERROR: ("apply_failed", "the agent's run ended in an error"),
+    REFUSED: ("apply_failed", "what the agent left was refused, or it changed nothing"),
+    CHECK_FAILED: ("check_failed", "the agent's change failed its check"),
+}
+
 
 def canonical_targets(targets: list[dict[str, Any]]) -> str:
     """Targets as one line of ASCII JSON, the same for the same targets whatever their order
@@ -181,8 +196,9 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         )
     ):
         problems.append(f"{path}: its check failed, yet this run made no change and kept no branch")
-    if unit["outcome"] == "no_applier_yet" and this_run:
-        problems.append(f"{path}: it has no applier, yet this run took a step")
+    if unit["outcome"] in ("no_applier_yet", "deferred", "already_attempted") and this_run:
+        problems.append(f"{path}: it is {unit['outcome']}, yet this run took a step")
+    problems += _attempt_problems(unit, path, scanned)
 
     if branch is not None:
         if branch["name"] != f"sdlc/{unit['name']}":
@@ -194,6 +210,11 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
                 problems.append(f"{path}.branch.base: not the scanned commit")
             if canonical_targets(branch["targets"]) != canonical_targets(unit["targets"]):
                 problems.append(f"{path}.branch.targets: not the unit's targets")
+        if branch["state"] == "marked" and (
+            branch["base"] != scanned
+            or canonical_targets(branch["targets"]) != canonical_targets(unit["targets"])
+        ):
+            problems.append(f"{path}.branch: a marker is pushed on the scanned commit and targets")
         if pushed and not delivered and unit["outcome"] != DELIVERY_FAILED:
             problems.append(f"{path}: its branch was pushed, yet it wasn't delivered")
         if pushed and not this_run:
@@ -211,6 +232,38 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         problems += _check_problems(unit, check, f"{path}.check")
     if "ci" in unit:
         problems += _ci_problems(unit["ci"], f"{path}.ci")
+    return problems
+
+
+def _attempt_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
+    """A failed agent attempt of this run has the outcome its step says, and says whether
+    its marker was pushed; a unit already attempted keeps the fork's marker, on the scanned
+    commit and the unit's targets."""
+    problems = []
+    steps = unit["steps"]
+    last = steps[-1] if steps else None
+    failed_now = last is not None and last["this_run"] and "failed" in last
+    branch = unit.get("branch")
+    if failed_now and unit["outcome"] != FAILED_ATTEMPTS[last["failed"]][0]:
+        problems.append(f"{path}.outcome: not what its failed attempt says")
+    if failed_now != ("marker" in unit):
+        problems.append(f"{path}.marker: only and always for a failed attempt of this run")
+    marked = branch is not None and branch["state"] == "marked"
+    if marked != (unit.get("marker", {}).get("state") == "pushed"):
+        problems.append(f"{path}.branch.state: marked only and always when its marker is pushed")
+    if unit["outcome"] == "already_attempted" and not (
+        last is not None
+        and not last["this_run"]
+        and "failed" in last
+        and branch is not None
+        and branch["state"] == "unchanged"
+        and branch["base"] == scanned
+        and canonical_targets(branch["targets"]) == canonical_targets(unit["targets"])
+    ):
+        problems.append(
+            f"{path}: already attempted, yet it keeps no marker of a failed attempt on the "
+            "scanned commit for its targets"
+        )
     return problems
 
 
@@ -249,6 +302,8 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
         problems.append(f"{path}: more than one repair")
     if roles and roles[0] == "repair":
         problems.append(f"{path}[0]: a repair with nothing before it to repair")
+    if any("failed" in s for s in steps[:-1]):
+        problems.append(f"{path}: a failed attempt isn't the last step")
     return problems
 
 

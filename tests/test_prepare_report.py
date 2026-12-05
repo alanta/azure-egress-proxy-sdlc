@@ -111,7 +111,19 @@ def test_a_unit_with_no_pr_says_none(record):
 
 def test_stopped_without_dependency_file_or_line(record):
     sec = sections(render(record))["serilog"]
-    assert "- Stopped: the change raised a dependency outside the unit\n" in sec
+    assert "- Stopped: the change failed its check (1 failures)\n" in sec
+
+
+def test_a_failed_attempt_and_its_marker_are_shown(record):
+    sec = sections(render(record))["serilog"]
+    assert "- Marker of the failed attempt: pushed to the fork" in sec
+    assert "replaced by the marker of this run's failed attempt (pushed)" in sec
+    assert "    - attempt failed: the agent's change failed its check" in sec
+    sec = sections(render(record))["xunit"]
+    assert "- Outcome: already attempted" in sec
+    assert "unchanged, it remembers an attempt that failed" in sec
+    assert "attempt failed: what the agent left was refused" in sec
+    assert "- Outcome: deferred" in sections(render(record))["moq"]
 
 
 def test_stopped_with_dependency_file_and_line(record):

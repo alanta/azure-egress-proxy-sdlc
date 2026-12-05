@@ -861,12 +861,28 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert prepared["scan"] == {"path": "record.json", "commit": "a" * 40}
     # The fixture's only unit is breaking, and this run gives the agent another one.
     [unit] = prepared["units"]
-    assert unit["breaking"] and unit["outcome"] == "no_applier_yet"
+    assert unit["breaking"] and unit["outcome"] == "deferred"
     assert unit["stopped"]["detail"] == AGENT_NOT_GIVEN
     assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
     assert (directory / "record.json").exists()
     report = (directory / "prepare.md").read_text()
-    assert "alanta/demo" in report and "no applier yet" in report
+    assert "alanta/demo" in report and "deferred" in report
+
+
+def test_prepare_gives_the_agent_no_unit_beyond_its_maximum(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import branch
+
+    monkeypatch.setattr(branch, "read", lambda *args: None)
+    assert main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "0"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    [unit] = json.loads((directory / "prepare.json").read_text())["units"]
+    assert unit["outcome"] == "deferred"
+    assert "as many units as it may (0)" in unit["stopped"]["detail"]
+
+
+def test_prepare_refuses_a_maximum_that_isnt_a_count(prepare_tokens, capsys):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "-1"])
 
 
 def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):
@@ -990,7 +1006,7 @@ def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp
     record_path = tmp_path / "record.json"
     monkeypatch.setattr(cli, "run_scan", lambda *args: cli.Scanned(0, record_path, record, None))
 
-    def stops_after_the_first(repository, ref, scan, policy, account, entries, gone, agents):
+    def stops_after_the_first(repository, ref, scan, policy, account, entries, gone, *agents):
         entries.append(
             {
                 "name": "first",

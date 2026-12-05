@@ -307,9 +307,10 @@
         "state": {
           "enum": [
             "pushed",
-            "unchanged"
+            "unchanged",
+            "marked"
           ],
-          "description": "Pushed when this run's change passed its check; unchanged when the fork keeps what it had: because nothing changed, because this run's change failed, or because the fork's branch failed its check again and wasn't rebuilt."
+          "description": "Pushed when this run's change passed its check; marked when this run's agent attempt failed and a marker commit remembering it was pushed in its place; unchanged when the fork keeps what it had: because nothing changed, because this run's change failed, because the fork's branch failed its check again and wasn't rebuilt, or because it remembers an attempt that failed."
         }
       }
     },
@@ -445,6 +446,14 @@
             },
             "changed_files": {
               "$ref": "#/$defs/paths"
+            },
+            "failed": {
+              "enum": [
+                "agent_error",
+                "refused",
+                "check_failed"
+              ],
+              "description": "Set when this agent attempt failed: its run ended in an error (agent_error), what it left was refused or it changed nothing (refused), or its change failed its check (check_failed). The system's own words, never the agent's. A step read from a branch with it is a marker commit's: the commit changes nothing, and is the branch's last."
             }
           }
         }
@@ -626,21 +635,35 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["file", "directive", "from", "to"],
+            "required": [
+              "file",
+              "directive",
+              "from",
+              "to"
+            ],
             "properties": {
               "file": {
                 "type": "string",
                 "minLength": 1
               },
               "directive": {
-                "enum": ["go", "toolchain"]
+                "enum": [
+                  "go",
+                  "toolchain"
+                ]
               },
               "from": {
-                "type": ["string", "null"],
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "minLength": 1
               },
               "to": {
-                "type": ["string", "null"],
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "minLength": 1
               }
             },
@@ -795,7 +818,8 @@
       "properties": {
         "detail": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 1000
         },
         "dependency": {
           "type": "string",
@@ -841,7 +865,9 @@
             "apply_failed",
             "check_failed",
             "no_applier_yet",
-            "delivery_failed"
+            "delivery_failed",
+            "already_attempted",
+            "deferred"
           ]
         },
         "stopped": {
@@ -872,6 +898,9 @@
         "ci": {
           "$ref": "#/$defs/ci",
           "description": "The CI state of the unit's PR; only with a PR."
+        },
+        "marker": {
+          "$ref": "#/$defs/marker"
         }
       },
       "allOf": [
@@ -1045,7 +1074,9 @@
               "outcome": {
                 "enum": [
                   "apply_failed",
-                  "no_applier_yet"
+                  "no_applier_yet",
+                  "already_attempted",
+                  "deferred"
                 ]
               }
             }
@@ -1129,7 +1160,9 @@
                 "enum": [
                   "apply_failed",
                   "check_failed",
-                  "no_applier_yet"
+                  "no_applier_yet",
+                  "already_attempted",
+                  "deferred"
                 ]
               }
             }
@@ -1181,7 +1214,8 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Why the push or the PR failed, with any token's value removed."
+          "description": "Why the push or the PR failed, with any token's value removed.",
+          "maxLength": 1000
         }
       },
       "allOf": [
@@ -1251,6 +1285,47 @@
           }
         }
       ]
+    },
+    "marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "For a unit whose agent attempt failed this run: whether the marker commit that remembers the attempt was pushed to sdlc/<unit> on the fork. Not pushed when the unit has an open PR, whose checked change is kept; failed when the push, or reading the fork or its PRs, failed. Without a marker on the fork, the next run attempts the unit again.",
+      "properties": {
+        "state": {
+          "enum": [
+            "pushed",
+            "not_pushed",
+            "failed"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "pushed"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "detail"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "detail"
+        ]
+      }
     }
   }
 }

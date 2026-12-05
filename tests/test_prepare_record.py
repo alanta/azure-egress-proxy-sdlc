@@ -16,6 +16,8 @@ OUTCOMES = [
     "check_failed",
     "no_applier_yet",
     "delivery_failed",
+    "already_attempted",
+    "deferred",
 ]
 
 
@@ -557,7 +559,82 @@ def test_a_failed_rebuild_leaves_an_older_branch_and_its_pr(record, outcome):
         "state": "unchanged",
     }
     stale["pr"] = {"number": 7, "url": "https://github.com/alanta/azure-egress-proxy/pull/7"}
+    if "marker" in stale:  # an agent attempt keeps the PR's change, and pushes no marker
+        stale["marker"] = {"state": "not_pushed", "detail": "the unit has an open PR"}
     assert validate_prepare_record(record) == []
+
+
+def failed_attempt(record):
+    return unit(record, "check_failed")
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a failed attempt without its marker",
+            lambda r: failed_attempt(r).pop("marker"),
+            "marker: only and always for a failed attempt of this run",
+        ),
+        (
+            "a marker without a failed attempt",
+            lambda r: unit(r, "apply_failed").update(marker={"state": "failed", "detail": "x"}),
+            "marker: only and always for a failed attempt of this run",
+        ),
+        (
+            "a failed attempt whose outcome disagrees",
+            lambda r: failed_attempt(r)["steps"][0].update(failed="refused"),
+            "outcome: not what its failed attempt says",
+        ),
+        (
+            "a marked branch whose marker wasn't pushed",
+            lambda r: failed_attempt(r).update(marker={"state": "failed", "detail": "x"}),
+            "marked only and always when its marker is pushed",
+        ),
+        (
+            "a marker on another commit",
+            lambda r: failed_attempt(r)["branch"].update(base="2" * 40),
+            "a marker is pushed on the scanned commit and targets",
+        ),
+        (
+            "a failed attempt before another step",
+            lambda r: unit(r, "checks_pending")["steps"][0].update(failed="refused"),
+            "a failed attempt isn't the last step",
+        ),
+        (
+            "already attempted without a marker",
+            lambda r: unit(r, "already_attempted")["steps"][0].pop("failed"),
+            "already attempted, yet it keeps no marker",
+        ),
+        (
+            "already attempted on another commit",
+            lambda r: unit(r, "already_attempted")["branch"].update(base="2" * 40),
+            "already attempted, yet it keeps no marker",
+        ),
+        (
+            "a deferred unit with a step of this run",
+            lambda r: unit(r, "deferred")["steps"].append(failed_attempt(r)["steps"][0]),
+            "it is deferred, yet this run took a step",
+        ),
+    ],
+)
+def test_consistency_rejects_a_failed_attempt(record, description, change, expected):
+    problems = broken(record, change)
+    assert any(expected in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda r: failed_attempt(r)["steps"][0].update(failed="it broke"), "failed"),
+        (lambda r: unit(r, "apply_failed")["stopped"].update(detail="x" * 1001), "detail"),
+        (lambda r: failed_attempt(r).update(marker={"state": "not_pushed"}), "marker"),
+        (lambda r: unit(r, "deferred").update(check=failed_attempt(r)["check"]), ""),
+    ],
+)
+def test_schema_rejects_a_failed_attempt(record, change, expected):
+    problems = broken(record, change)
+    assert problems and any(expected in p for p in problems), problems
 
 
 def run(status, conclusion=None):

@@ -130,7 +130,9 @@ def run_once(repo, fork_path, github, scan=None, runs=None, **agent):
     return run_whole(repo, fork_path, github, scan, runs, **agent)[0]
 
 
-def run_whole(repo, fork_path, github, scan=None, runs=None, *, agents=None, runner=None):
+def run_whole(
+    repo, fork_path, github, scan=None, runs=None, *, agents=None, runner=None, max_agents=None
+):
     """A run's units, and what it did with the PRs of units that are gone."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch.removeprefix("sdlc/"))
@@ -151,6 +153,7 @@ def run_whole(repo, fork_path, github, scan=None, runs=None, *, agents=None, run
         claude_token=CLAUDE_TOKEN,
         agent_units=agents,
         **({"agent_runner": runner} if runner is not None else {}),
+        **({"max_agent_units": max_agents} if max_agents is not None else {}),
     )
     if runs is not None:
         runs.append(run)
@@ -258,13 +261,27 @@ def test_a_change_that_fails_its_check_is_never_pushed(repos, checked):
     assert github.calls == []
 
 
-def test_a_breaking_unit_the_run_doesnt_give_the_agent_waits(repos, checked):
+def test_a_breaking_unit_the_run_doesnt_give_the_agent_is_deferred(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), agents=frozenset())
-    assert unit["outcome"] == "no_applier_yet"
-    assert unit["stopped"] == {"detail": prepare.AGENT_NOT_GIVEN, "dependency": DEP}
+    assert unit["outcome"] == "deferred"
+    assert unit["stopped"] == {"detail": prepare.AGENT_NOT_GIVEN}
     assert on_fork(fork_path) is None and github.calls == []
+
+
+def test_breaking_units_beyond_the_maximum_are_deferred(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    first = scan["selection"]["units"][0]
+    scan["selection"]["units"] = [first | {"name": n} for n in ("one", "two", "three")]
+    fake = Fake(agent_bump)
+    units = run_once(repo, fork_path, FakeGitHub(), scan, runner=fake, max_agents=2)
+    assert [u["outcome"] for u in units] == ["checks_unknown", "checks_unknown", "deferred"]
+    assert "as many units as it may (2)" in units[2]["stopped"]["detail"]
+    assert len(fake.calls) == 2 and on_fork(fork_path, "three") is None
 
 
 def test_a_fork_that_isnt_the_subjects_gets_no_push(repos, checked):
@@ -615,19 +632,120 @@ def test_a_breaking_unit_goes_to_the_agent_and_its_pr_needs_review(repos, checke
     assert "refused_hosts" not in again["steps"][0]
 
 
-def test_a_refused_agent_change_is_recorded_and_never_pushed(repos, checked):
+def leak(workspace):
+    agent_bump(workspace)
+    (workspace / "notes").write_text(CLAUDE_TOKEN)
+
+
+def marker_trailers(fork_path, unit=UNIT):
+    tip = on_fork(fork_path, unit)
+    return branch.parse(git(fork_path, "log", "-1", "--format=%B", tip))
+
+
+def test_a_refused_agent_change_is_remembered_by_a_marker_and_not_attempted_again(repos, checked):
     from test_agent import Fake
 
     repo, fork_path = repos
     github = FakeGitHub()
-
-    def leak(workspace):
-        agent_bump(workspace)
-        (workspace / "notes").write_text(CLAUDE_TOKEN)
-
-    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(leak))
+    fake = Fake(leak)
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake)
     assert unit["outcome"] == "apply_failed"
     assert "the value of a token" in unit["stopped"]["detail"]
     [step] = unit["steps"]
     assert step["kind"] == "agent" and step["changed_files"] == []
-    assert checked["heads"] == [] and on_fork(fork_path) is None and github.calls == []
+    assert step["failed"] == "refused"
+    assert unit["marker"] == {"state": "pushed"} and unit["branch"]["state"] == "marked"
+    assert checked["heads"] == [] and github.writes() == [] and "pr" not in unit
+
+    # The marker is an empty commit on the scanned commit: nothing unchecked was pushed.
+    tip = on_fork(fork_path)
+    base = scan["subject"]["commit"]
+    assert git(fork_path, "rev-parse", f"{tip}^") == base
+    assert git(fork_path, "rev-parse", f"{tip}^{{tree}}") == git(
+        fork_path, "rev-parse", f"{base}^{{tree}}"
+    )
+    trailers = marker_trailers(fork_path)
+    assert trailers["base"] == base and trailers["repair"] is False
+    assert trailers["step"]["failed"] == "refused" and "refused_hosts" not in trailers["step"]
+    assert CLAUDE_TOKEN not in git(fork_path, "log", "-1", "--format=%B", tip)
+
+    # The next run reads the marker, and doesn't give the unit to the agent again.
+    [again] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert len(fake.calls) == 1
+    assert again["outcome"] == "already_attempted"
+    assert "what the agent left was refused" in again["stopped"]["detail"]
+    assert again["branch"]["state"] == "unchanged" and "marker" not in again
+    assert [(s["this_run"], s["failed"]) for s in again["steps"]] == [(False, "refused")]
+    assert on_fork(fork_path) == tip and github.writes() == []
+
+
+def test_an_agent_change_that_fails_its_check_is_remembered(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    checked["passes"] = False
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump))
+    assert unit["outcome"] == "check_failed" and unit["check"]["result"] == "failed"
+    [step] = unit["steps"]
+    assert step["failed"] == "check_failed" and step["changed_files"] == ["Dockerfile"]
+    assert unit["marker"] == {"state": "pushed"}
+    assert marker_trailers(fork_path)["step"]["failed"] == "check_failed"
+    # The agent's change itself never reaches the fork.
+    assert git(fork_path, "show", f"sdlc/{UNIT}:Dockerfile").startswith("FROM python:3.12")
+
+    [again] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump))
+    assert again["outcome"] == "already_attempted"
+    assert "failed its check" in again["stopped"]["detail"]
+
+
+def test_a_moved_main_attempts_a_remembered_unit_again(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(leak)
+    run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=fake)
+    (repo / "README").write_text("moved\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "moved")
+    fake.edit = agent_bump
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=fake)
+    assert len(fake.calls) == 2
+    assert unit["outcome"] == "checks_unknown" and unit["delivery"]["push"] == "pushed"
+    assert git(fork_path, "show", f"sdlc/{UNIT}:Dockerfile").startswith("FROM python:3.15")
+
+
+def test_a_failed_attempt_keeps_an_open_pr_and_pushes_no_marker(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    # An earlier change, on an older commit, has its PR.
+    run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(agent_bump))
+    delivered = on_fork(fork_path)
+    (repo / "README").write_text("moved\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "moved")
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(leak))
+    assert unit["outcome"] == "apply_failed"
+    assert unit["marker"] == {"state": "not_pushed", "detail": prepare.MARKER_KEPT_PR}
+    assert unit["pr"]["number"] == 1 and unit["branch"]["state"] == "unchanged"
+    assert on_fork(fork_path) == delivered
+
+
+def test_nothing_is_pushed_while_actions_is_on_the_fork(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    github.actions = {"enabled": True}
+    [unit] = run_once(repo, fork_path, github)
+    assert unit["outcome"] == "delivery_failed"
+    assert "Actions is on" in unit["delivery"]["error"]
+    github.actions = {"message": "Not what was asked"}
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(leak))
+    assert unit["marker"]["state"] == "failed" and "not known" in unit["marker"]["detail"]
+    assert on_fork(fork_path) is None and github.writes() == []

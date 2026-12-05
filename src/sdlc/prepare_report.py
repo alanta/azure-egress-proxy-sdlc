@@ -8,6 +8,7 @@ versions, reasons and details can come from upstream or the subject, so every on
 from collections import Counter
 from typing import Any
 
+from sdlc.prepare_record import FAILED_ATTEMPTS
 from sdlc.report import count, text
 
 OUTCOMES = {
@@ -19,6 +20,13 @@ OUTCOMES = {
     "check_failed": "check failed",
     "no_applier_yet": "no applier yet",
     "delivery_failed": "delivery failed",
+    "already_attempted": "already attempted",
+    "deferred": "deferred",
+}
+MARKERS = {
+    "pushed": "pushed to the fork, so the next run doesn't attempt it again",
+    "not_pushed": "not pushed",
+    "failed": "failed",
 }
 PUSHES = {
     "pushed": "pushed to the fork",
@@ -122,7 +130,10 @@ def _unit(unit: dict[str, Any]) -> list[str]:
         lines.append(f"- Stopped: {text(s['detail'])}{dep}{where}")
     if "branch" in unit:
         b = unit["branch"]
-        state = "rebuilt (pushed)" if b["state"] == "pushed" else f"unchanged, {_kept(unit)}"
+        state = {
+            "pushed": "rebuilt (pushed)",
+            "marked": "replaced by the marker of this run's failed attempt (pushed)",
+        }.get(b["state"]) or f"unchanged, {_kept(unit)}"
         lines.append(
             f"- Branch: {text(b['name'])}, {state}, base {text(b['base'])}, "
             f"repair {'done' if b['repair'] else 'not done'}"
@@ -132,6 +143,10 @@ def _unit(unit: dict[str, Any]) -> list[str]:
                 f"  - branch target: {text(t['dependency'])} {_version(t['current'])} to "
                 f"{text(t['version'])}"
             )
+    if "marker" in unit:
+        m = unit["marker"]
+        detail = f": {text(m['detail'])}" if "detail" in m else ""
+        lines.append(f"- Marker of the failed attempt: {MARKERS[m['state']]}{detail}")
     if "check" in unit and any(s["kind"] == "agent" for s in unit["steps"]):
         lines.append("- Needs review: the agent made part of the change")
     lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
@@ -152,6 +167,10 @@ def _kept(unit: dict[str, Any]) -> str:
         return "this run's change failed its check"
     if unit["outcome"] == "apply_failed":
         return "this run's change couldn't be made"
+    if unit["outcome"] == "already_attempted":
+        return "it remembers an attempt that failed"
+    if unit["outcome"] == "deferred":
+        return "the unit is deferred to a later run"
     return "nothing changed since the last run"
 
 
@@ -181,6 +200,8 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
         f"    - {outcome}",
         f"    - {files}",
     ]
+    if "failed" in step:
+        lines.append(f"    - attempt failed: {FAILED_ATTEMPTS[step['failed']][1]}")
     # What the proxy refused is the agent's text: the run's report shows it, a PR body doesn't.
     if run and "refused_hosts" in step:
         refused = step["refused_hosts"]
