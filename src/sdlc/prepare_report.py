@@ -141,11 +141,13 @@ def _short(digest: str) -> str:
     return f"{text(head)}@sha256:{tail[:12]}" if sep else tail[:12]
 
 
-def _step(step: dict[str, Any]) -> list[str]:
-    when = "this run" if step["this_run"] else "earlier run"
+def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
+    """A step's lines; without `run`, they don't say which run took it, so they read the same
+    on every run (a PR body)."""
+    when = (", this run" if step["this_run"] else ", earlier run") if run else ""
     files = f"changed {_paths(step['changed_files'])}"
     if step["kind"] == "applier":
-        return [f"  - applier, {when}, {files}"]
+        return [f"  - applier{when}, {files}"]
     r = step["result"]
     outcome = (
         f"error: {text(r['error'])}"
@@ -153,7 +155,7 @@ def _step(step: dict[str, Any]) -> list[str]:
         else f"{r['turns']} turns, ${r['cost_usd']:.2f}, session {text(r['session_id'])}"
     )
     return [
-        f"  - agent ({text(step['role'])}), {when}",
+        f"  - agent ({text(step['role'])}){when}",
         f"    - model {text(step['model'])}, Claude Code {text(step['claude_code_version'])}",
         f"    - image {_short(step['image'])}, prompt {step['prompt_sha256'][:12]}",
         f"    - {outcome}",

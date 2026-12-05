@@ -8,12 +8,14 @@ import sys
 import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sdlc import (
     consistency,
     coverage,
+    deliver,
     dependabot,
     govulncheck,
     lifecycle,
@@ -24,6 +26,8 @@ from sdlc import (
     renovate,
     selection,
 )
+from sdlc import prepare as preparing
+from sdlc.branch import BranchError
 from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render as render_prepare
@@ -104,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
 def scan(
     repository: str, ref: str, trial_policy: Path | None = None, out: Path = Path("runs")
 ) -> int:
-    return run_scan(repository, ref, trial_policy, out)[0]
+    return run_scan(repository, ref, trial_policy, out).code
 
 
 def prepare(
@@ -133,17 +137,24 @@ def prepare(
             file=sys.stderr,
         )
         return 1
-    code, record_path, record = run_scan(repository, ref, trial_policy, out)
-    if code or record_path is None or record is None:
-        return code or 1
+    scanned = run_scan(repository, ref, trial_policy, out)
+    record_path, record = scanned.record_path, scanned.record
+    if scanned.code or record_path is None or record is None:
+        return scanned.code or 1
     name = repository.split("/")[1]
+    try:
+        units = prepare_units(repository, ref, record, scanned.policy, fork_account)
+    except (SubjectError, BranchError) as error:
+        # Pushes and PRs made before this are on GitHub; the next run finds them there.
+        print(f"error: {error}; no prepare record written", file=sys.stderr)
+        return 1
     prepared = {
         "schema_version": PREPARE_SCHEMA_VERSION,
         "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
         "subject": {"repository": repository},
         "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
         "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "units": [],
+        "units": units,
         "closed_prs": [],
         "batch_prs_left_open": [],
     }
@@ -152,6 +163,13 @@ def prepare(
         print("error: the prepare record fails its schema:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
+        # What was pushed and opened is kept for whoever looks into it.
+        kept = record_path.with_name("prepare.invalid.json")
+        try:
+            kept.write_text(json.dumps(prepared, indent=2) + "\n")
+            print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
+        except OSError as error:
+            print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
         return 1
     json_path = record_path.with_name("prepare.json")
     report_path = record_path.with_name("prepare.md")
@@ -166,9 +184,37 @@ def prepare(
     return 0
 
 
-def run_scan(
-    repository: str, ref: str, trial_policy: Path | None, out: Path
-) -> tuple[int, Path | None, dict | None]:
+@dataclass(frozen=True)
+class Scanned:
+    """The scan's exit code, and the record's path and content and the policy's baseline text
+    when the record was written."""
+
+    code: int
+    record_path: Path | None = None
+    record: dict | None = None
+    policy: str | None = None
+
+
+def prepare_units(
+    repository: str, ref: str, record: dict, policy_text: str | None, fork_account: str
+) -> list[dict]:
+    """Take each unit the scan selected through apply, check and delivery."""
+    if not record["selection"]["units"]:
+        return []
+    run = preparing.Run(
+        scan=record,
+        policy=policy_text,
+        fork=deliver.fork_for(repository, fork_account),
+        base=ref,
+        machine_token=os.environ[MACHINE_TOKEN_ENV].strip(),
+        read_token=os.environ[READ_TOKEN_ENV].strip(),
+    )
+    revision = Revision(repository, ref, record["subject"]["commit"])
+    with checkout(revision, history=True) as path:
+        return preparing.prepare_units(path, run)
+
+
+def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:
     """The scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
@@ -258,7 +304,7 @@ def run_scan(
             gaps += lifecycles.gaps
     except (SubjectError, renovate.RenovateError, policy.PolicyError) as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1, None, None
+        return Scanned(1)
 
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -307,20 +353,20 @@ def run_scan(
         for problem in error.problems:
             print(f"  {problem}", file=sys.stderr)
         print_kept(error, "invalid")
-        return 1, None, None
+        return Scanned(1)
     except outputs.Unrendered as error:
         print(f"error: {error}; no report was written", file=sys.stderr)
         traceback.print_exception(error.error, file=sys.stderr)
         print_kept(error, "valid")
-        return 1, None, None
+        return Scanned(1)
     except OSError as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1, None, None
+        return Scanned(1)
     print(f"record: {record_path}")
     print(f"report: {report_path}")
     for line in summary(record):
         print(line)
-    return 0, record_path, record
+    return Scanned(0, record_path, record, subject_policy.baseline)
 
 
 def print_kept(error: outputs.Unwritten, what: str) -> None:

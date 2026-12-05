@@ -1,0 +1,596 @@
+"""Delivery: the push to the fork, its guard, the credential helper, and the draft PR."""
+
+import json
+import subprocess
+from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from sdlc import deliver, subject
+from sdlc.branch import commit_step, start
+from sdlc.dependabot import Response
+from sdlc.report import text
+from sdlc.subject import Revision, checkout
+
+SUBJECT = "alanta/demo"
+ACCOUNT = "alanta-factory"
+FORK = f"{ACCOUNT}/demo"
+TOKEN = "ghp_machine-token-value-for-tests"  # noqa: S105 - a fake
+TARGETS = [{"dependency": "dockerfile:Dockerfile:python", "current": "3.12", "version": "3.15"}]
+API = "https://api.github.com"
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def origin(tmp_path):
+    """A local repository standing in for the subject, and a bare clone of it for the fork."""
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "Dockerfile").write_text("FROM python:3.12\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "first")
+    fork = tmp_path / "fork.git"
+    git(tmp_path, "clone", "--quiet", "--bare", str(repo), str(fork))
+    return repo, fork
+
+
+def fork_of(fork_path, default_branch="main"):
+    found = deliver.fork_for(SUBJECT, ACCOUNT, url_for=lambda repository: str(fork_path))
+    return replace(found, default_branch=default_branch)
+
+
+def built(path, scanned, version="3.15"):
+    start(path, "docker-minor-patch", scanned)
+    (path / "Dockerfile").write_text(f"FROM python:{version}\n")
+    commit_step(path, "Apply", {"kind": "applier"}, scanned, TARGETS, False)
+    return git(path, "rev-parse", "HEAD")
+
+
+def on_fork(fork_path, branch="sdlc/docker-minor-patch"):
+    listing = git(fork_path, "ls-remote", str(fork_path), f"refs/heads/{branch}")
+    return listing.split("\t")[0] if listing else None
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    """Every subprocess the subject module starts, with its arguments and environment."""
+    seen = []
+    real = subprocess.run
+
+    def recording(args, **kwargs):
+        seen.append((list(args), dict(kwargs.get("env") or {})))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(subject.subprocess, "run", recording)
+    return seen
+
+
+def test_a_push_puts_the_branch_on_the_fork(origin):
+    repo, fork_path = origin
+    scanned = git(repo, "rev-parse", "HEAD")
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        head = built(path, scanned)
+        deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+    assert on_fork(fork_path) == head
+    assert on_fork(fork_path, "main") == scanned
+
+
+def test_a_push_replaces_only_the_head_it_read(origin):
+    repo, fork_path = origin
+    scanned = git(repo, "rev-parse", "HEAD")
+    fork = fork_of(fork_path)
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        first = built(path, scanned)
+        deliver.push(path, fork, "docker-minor-patch", first, None, TOKEN)
+        second = built(path, scanned, "3.14")
+        # The branch is there now, so a push that expects none is refused by the lease.
+        with pytest.raises(deliver.DeliveryError, match=r"stale info|rejected"):
+            deliver.push(path, fork, "docker-minor-patch", second, None, TOKEN)
+        with pytest.raises(deliver.DeliveryError):
+            deliver.push(path, fork, "docker-minor-patch", second, "f" * 40, TOKEN)
+        assert on_fork(fork_path) == first
+        deliver.push(path, fork, "docker-minor-patch", second, first, TOKEN)
+    assert on_fork(fork_path) == second
+
+
+def test_the_token_is_in_no_argument_and_reaches_git_only_through_the_environment(
+    origin, calls, tmp_path
+):
+    repo, fork_path = origin
+    scanned = git(repo, "rev-parse", "HEAD")
+    with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
+        head = built(path, scanned)
+        deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+        written = [p for p in path.rglob("*") if p.is_file()]
+        assert all(TOKEN.encode() not in p.read_bytes() for p in written)
+    pushes = [(args, env) for args, env in calls if "push" in args]
+    assert len(pushes) == 1
+    for args, _ in calls:
+        assert all(TOKEN not in arg for arg in args)
+    args, env = pushes[0]
+    assert env[deliver.MACHINE_TOKEN_ENV] == TOKEN
+    assert args[args.index("credential.helper=") + 1 : args.index("credential.helper=") + 3] == [
+        "-c",
+        f"credential.helper={deliver.CREDENTIAL_HELPER}",
+    ]
+    assert "$SDLC_MACHINE_TOKEN" in deliver.CREDENTIAL_HELPER
+    assert all(TOKEN.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+
+
+def test_the_credential_helper_answers_with_the_token_from_the_environment(tmp_path):
+    env = subject.git_env(SDLC_MACHINE_TOKEN=TOKEN)
+    args = [
+        "git",
+        "-c",
+        "credential.helper=",
+        "-c",
+        f"credential.helper={deliver.CREDENTIAL_HELPER}",
+    ]
+    filled = subprocess.run(
+        [*args, "credential", "fill"],
+        input="protocol=https\nhost=github.com\npath=alanta-factory/demo.git\n\n",
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert f"password={TOKEN}" in filled.splitlines()
+    assert "username=x-access-token" in filled.splitlines()
+    # Asked to store or forget it, the helper says and writes nothing.
+    for action in ("approve", "reject"):
+        done = subprocess.run(
+            [*args, "credential", action],
+            input=f"protocol=https\nhost=github.com\nusername=x\npassword={TOKEN}\n\n",
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert done.stdout == ""
+    assert all(TOKEN.encode() not in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+
+
+HEAD = "a" * 40
+GUARDED = "refs/heads/sdlc/docker-minor-patch"
+
+
+@pytest.mark.parametrize(
+    ("change", "refspec", "lease", "why"),
+    [
+        ({}, f"{HEAD}:refs/heads/main", None, "isn't a commit to refs/heads/sdlc/"),
+        ({}, f"+{HEAD}:{GUARDED}", None, "isn't a commit to refs/heads/sdlc/"),
+        ({}, f"HEAD:{GUARDED}", None, "isn't a commit to refs/heads/sdlc/"),
+        ({}, f"{HEAD}:refs/tags/sdlc/x", None, "isn't a commit to refs/heads/sdlc/"),
+        ({}, f"{HEAD}:refs/heads/sdlc/a..b", None, "isn't a unit's branch"),
+        ({}, f"{HEAD}:refs/heads/sdlc/a/b", None, "isn't a unit's branch"),
+        ({}, f"{HEAD}:refs/heads/sdlc/Upper", None, "isn't a unit's branch"),
+        ({}, f"{HEAD}:{GUARDED} {HEAD}:refs/heads/main", None, "isn't a commit to"),
+        ({}, f"{HEAD}:{GUARDED}", "main", "the lease 'main' isn't a commit"),
+        ({"default_branch": None}, f"{HEAD}:{GUARDED}", None, "hasn't been verified"),
+        (
+            {"default_branch": "sdlc/docker-minor-patch"},
+            f"{HEAD}:{GUARDED}",
+            None,
+            "is the fork's default branch",
+        ),
+        ({"repository": SUBJECT, "account": "alanta"}, f"{HEAD}:{GUARDED}", None, "subject"),
+        ({"repository": "someone/demo"}, f"{HEAD}:{GUARDED}", None, "isn't the machine account"),
+        ({"url": "https://github.com/alanta/demo.git"}, f"{HEAD}:{GUARDED}", None, "subject"),
+    ],
+)
+def test_the_guard_refuses_any_other_push(origin, change, refspec, lease, why):
+    fork = replace(fork_of(origin[1]), **change)
+    with pytest.raises(deliver.PushRefused, match=why):
+        deliver.guard(fork, fork.url, refspec, lease)
+
+
+def test_the_guard_refuses_a_url_that_isnt_the_forks(origin):
+    fork = fork_of(origin[1])
+    with pytest.raises(deliver.PushRefused, match="isn't the fork"):
+        deliver.guard(fork, str(origin[0]), f"{HEAD}:{GUARDED}", None)
+
+
+def test_the_guard_accepts_the_systems_own_push(origin):
+    fork = fork_of(origin[1])
+    deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", None)
+    deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", "b" * 40)
+
+
+def test_a_refused_push_never_runs_git(origin, calls):
+    fork = replace(fork_of(origin[1]), default_branch=None)
+    with pytest.raises(deliver.PushRefused):
+        deliver.push(origin[0], fork, "docker-minor-patch", HEAD, None, TOKEN)
+    assert calls == []
+
+
+def test_a_failed_push_says_why_without_the_token(origin, monkeypatch):
+    def failing(*args, **kwargs):
+        raise subject.SubjectError(f"git push failed: fatal: Authentication failed for {TOKEN}")
+
+    monkeypatch.setattr(deliver, "_git", failing)
+    with pytest.raises(deliver.DeliveryError) as raised:
+        deliver.push(origin[0], fork_of(origin[1]), "docker-minor-patch", HEAD, None, TOKEN)
+    assert TOKEN not in str(raised.value)
+    assert "Authentication failed for ***" in str(raised.value)
+
+
+def test_the_fork_for_a_subject_is_the_accounts_namesake():
+    fork = deliver.fork_for(SUBJECT, ACCOUNT)
+    assert fork.repository == FORK
+    assert fork.url == f"https://github.com/{FORK}.git"
+    assert fork.default_branch is None
+
+
+class FakeGitHub:
+    """GitHub's REST API for one subject and its fork, as far as delivery uses it."""
+
+    def __init__(self, *, draft=True, fork=None):
+        self.prs: dict[int, dict] = {}
+        self.calls: list[tuple[str, str, dict | None]] = []
+        self.draft = draft
+        self.fork = fork or {
+            "full_name": FORK,
+            "owner": {"login": ACCOUNT},
+            "fork": True,
+            "parent": {"full_name": SUBJECT},
+            "default_branch": "main",
+        }
+        self.fail: dict[str, Response] = {}
+
+    def add(self, number, branch, owner=ACCOUNT, title="t", body="b", state="open"):
+        self.prs[number] = {
+            "number": number,
+            "title": title,
+            "body": body,
+            "state": state,
+            "draft": True,
+            "head": {"ref": branch, "repo": {"owner": {"login": owner}}},
+            "base": {"repo": {"full_name": SUBJECT}},
+        }
+
+    def __call__(self, method, url, token, payload=None):
+        assert token == TOKEN
+        self.calls.append((method, url, payload))
+        if method in self.fail:
+            return self.fail[method]
+        parts = urlsplit(url)
+        path = parts.path
+        if method == "GET" and path == f"/repos/{FORK}":
+            return ok(self.fork)
+        if method == "GET" and path == f"/repos/{SUBJECT}/pulls":
+            query = parse_qs(parts.query)
+            owner, branch = query["head"][0].split(":")
+            found = [
+                pr
+                for pr in self.prs.values()
+                if pr["state"] == query["state"][0]
+                and pr["head"]["ref"] == branch
+                # GitHub filters on the head's owner too, but a test may add others.
+                and (owner == ACCOUNT or pr["head"]["repo"]["owner"]["login"] == owner)
+            ]
+            return ok(found)
+        if method == "POST" and path == f"/repos/{SUBJECT}/pulls":
+            number = max(self.prs, default=0) + 1
+            owner, branch = payload["head"].split(":")
+            self.add(number, branch, owner, payload["title"], payload["body"])
+            self.prs[number]["draft"] = payload.get("draft") is True and self.draft
+            return Response(201, {}, json.dumps(self.prs[number]).encode())
+        if method == "PATCH" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
+            pr = self.prs[int(path.rsplit("/", 1)[1])]
+            pr.update(payload)
+            return ok(pr)
+        return Response(404, {}, b'{"message": "Not Found"}')
+
+    def writes(self):
+        return [(m, u, p) for m, u, p in self.calls if m != "GET"]
+
+
+def ok(value):
+    return Response(200, {}, json.dumps(value).encode())
+
+
+def verified(github):
+    return deliver.verify(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
+
+
+def test_verify_takes_the_forks_default_branch():
+    assert verified(FakeGitHub()).default_branch == "main"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"fork": False}, "isn't a fork of alanta/demo"),
+        ({"parent": {"full_name": "someone/demo"}}, "isn't a fork of alanta/demo"),
+        ({"parent": None}, "isn't a fork of alanta/demo"),
+        ({"owner": {"login": "someone"}}, "isn't owned by alanta-factory"),
+        ({"default_branch": ""}, "has no default branch"),
+    ],
+)
+def test_verify_refuses_what_isnt_the_accounts_fork_of_the_subject(change, why):
+    github = FakeGitHub()
+    github.fork = github.fork | change
+    with pytest.raises(deliver.DeliveryError, match=why):
+        verified(github)
+
+
+def ensure(github, title="Update docker-minor-patch", body="body\n"):
+    fork = verified(github)
+    return deliver.ensure_pr(fork, "main", "docker-minor-patch", title, body, TOKEN, send=github)
+
+
+def test_a_unit_without_a_pr_gets_a_draft():
+    github = FakeGitHub()
+    pr, action = ensure(github)
+    assert action == "opened"
+    assert pr == {"number": 1, "url": "https://github.com/alanta/demo/pull/1"}
+    [(method, url, payload)] = github.writes()
+    assert (method, url) == ("POST", f"{API}/repos/{SUBJECT}/pulls")
+    assert payload == {
+        "title": "Update docker-minor-patch",
+        "body": "body\n",
+        "head": "alanta-factory:sdlc/docker-minor-patch",
+        "base": "main",
+        "draft": True,
+    }
+
+
+def test_an_unchanged_pr_is_left_alone_and_never_duplicated():
+    github = FakeGitHub()
+    ensure(github)
+    pr, action = ensure(github)
+    assert (pr["number"], action) == (1, "unchanged")
+    assert len(github.writes()) == 1
+    assert list(github.prs) == [1]
+
+
+def test_github_line_endings_dont_count_as_a_change():
+    github = FakeGitHub()
+    github.add(4, "sdlc/docker-minor-patch", title="Update docker-minor-patch", body="a\r\nb")
+    assert ensure(github, body="a\nb\n") == (
+        {"number": 4, "url": "https://github.com/alanta/demo/pull/4"},
+        "unchanged",
+    )
+
+
+def test_a_changed_pr_gets_only_its_title_and_body_updated():
+    github = FakeGitHub()
+    ensure(github)
+    pr, action = ensure(github, title="[needs review] Update docker-minor-patch", body="new\n")
+    assert (pr["number"], action) == (1, "updated")
+    method, url, payload = github.writes()[-1]
+    assert (method, url) == ("PATCH", f"{API}/repos/{SUBJECT}/pulls/1")
+    # Never its state or draft mark: delivery doesn't reopen or un-draft a PR.
+    assert payload == {"title": "[needs review] Update docker-minor-patch", "body": "new\n"}
+    assert list(github.prs) == [1]
+
+
+def test_a_closed_pr_is_never_reopened():
+    github = FakeGitHub()
+    github.add(3, "sdlc/docker-minor-patch", state="closed")
+    pr, action = ensure(github)
+    assert (pr["number"], action) == (4, "opened")
+    assert github.prs[3]["state"] == "closed"
+    assert all(method == "POST" for method, _, _ in github.writes())
+
+
+def test_someone_elses_pr_from_a_branch_of_the_same_name_isnt_the_units():
+    github = FakeGitHub()
+    github.add(2, "sdlc/docker-minor-patch", owner="someone")
+    pr, action = ensure(github)
+    assert action == "opened" and pr["number"] == 3
+    assert github.prs[2]["title"] == "t"
+
+
+def test_two_open_prs_from_the_units_branch_fail_rather_than_pick_one():
+    github = FakeGitHub()
+    github.add(5, "sdlc/docker-minor-patch")
+    github.add(6, "sdlc/docker-minor-patch")
+    with pytest.raises(deliver.DeliveryError, match=r"more than one open PR .*#5, #6"):
+        ensure(github)
+    assert github.writes() == []
+
+
+def test_a_pr_github_didnt_open_as_a_draft_is_a_failure_that_names_it():
+    github = FakeGitHub(draft=False)
+    with pytest.raises(deliver.DeliveryError, match="not as a draft") as raised:
+        ensure(github)
+    assert raised.value.pr == {"number": 1, "url": "https://github.com/alanta/demo/pull/1"}
+
+
+def test_a_refused_pr_says_what_github_said():
+    github = FakeGitHub()
+    github.fail["POST"] = Response(
+        422,
+        {},
+        json.dumps(
+            {"message": "Validation Failed", "errors": [{"message": "No commits between"}]}
+        ).encode(),
+    )
+    with pytest.raises(deliver.DeliveryError) as raised:
+        ensure(github)
+    assert str(raised.value) == (
+        "GitHub answered 422 to POST /repos/alanta/demo/pulls: Validation Failed; No commits "
+        "between."
+    )
+    assert raised.value.pr is None
+
+
+def test_a_failed_update_still_names_the_pr():
+    github = FakeGitHub()
+    ensure(github)
+    github.fail["PATCH"] = Response(403, {}, b'{"message": "Forbidden"}')
+    with pytest.raises(deliver.DeliveryError, match="403") as raised:
+        ensure(github, body="other\n")
+    assert raised.value.pr["number"] == 1
+
+
+def test_an_unreachable_api_is_a_failure():
+    def unreachable(method, url, token, payload=None):
+        raise OSError("connection refused")
+
+    with pytest.raises(deliver.DeliveryError, match="couldn't be reached"):
+        deliver.ensure_pr(
+            deliver.fork_for(SUBJECT, ACCOUNT), "main", "x", "t", "b", TOKEN, send=unreachable
+        )
+
+
+def test_send_only_calls_githubs_api():
+    with pytest.raises(deliver.DeliveryError, match="isn't in GitHub's API"):
+        deliver.send("POST", "https://example.com/repos/x/y/pulls", TOKEN, {})
+
+
+# The PR's title and body, from a prepare record's unit and the scan record.
+
+DEP = "dockerfile:Dockerfile:python"
+EVIL = "<img src=x onerror=alert(1)> [x](http://evil.example) @someone **bold**"
+
+
+def scan_record(advisory=EVIL):
+    selected = {
+        "name": "security-docker-python",
+        "reasons": ["security"],
+        "subject": {"ecosystem": "docker", "name": "python"},
+        "breaking": False,
+        "targets": [
+            {
+                "dependency": DEP,
+                "current": "3.12",
+                "version": "3.15",
+                "update_type": "minor",
+                "age_days": "unknown",
+            }
+        ],
+        "evidence": {
+            "advisories": [
+                {
+                    "advisory": advisory,
+                    "dependency": DEP,
+                    "fixed_version": "3.15",
+                    "reachability": "unknown",
+                    "source": "osv-scanner",
+                }
+            ]
+        },
+    }
+    record = {
+        "subject": {"repository": SUBJECT, "ref": "main", "commit": "c" * 40},
+        "inventory": [
+            {
+                "id": DEP,
+                "ecosystem": "docker",
+                "name": "python",
+                "current": "3.12",
+                "location": {"file": "Dockerfile", "line": 1},
+            }
+        ],
+        "candidates": [],
+        "gaps": [],
+    }
+    return record, selected
+
+
+def prepared(needs_review=False, agent=False):
+    steps = [{"kind": "applier", "this_run": True, "changed_files": ["Dockerfile"]}]
+    if agent:
+        steps.append(
+            {
+                "kind": "agent",
+                "this_run": True,
+                "role": "repair",
+                "model": "claude-sonnet-5-5",
+                "image": "sdlc-agent@sha256:" + "0" * 64,
+                "claude_code_version": "2.0.0",
+                "prompt_sha256": "1" * 64,
+                "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
+                "changed_files": ["Dockerfile"],
+            }
+        )
+    return {
+        "name": "security-docker-python",
+        "breaking": False,
+        "targets": [{"dependency": DEP, "current": "3.12", "version": "3.15"}],
+        "outcome": "",
+        "steps": steps,
+        "check": {
+            "result": "passed",
+            "compared": [DEP],
+            "failures": [],
+            "changed_paths": ["Dockerfile"],
+            "transitive_changes": [],
+            "needs_review": needs_review,
+            "review_paths": ["Dockerfile"] if needs_review else [],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("needs_review", "agent", "marked"),
+    [(False, False, False), (True, False, True), (False, True, True), (True, True, True)],
+)
+def test_the_title_carries_the_review_mark_where_it_applies(needs_review, agent, marked):
+    unit = prepared(needs_review, agent)
+    title = deliver.title(unit)
+    assert title.startswith("[needs review] ") == marked
+    assert title.endswith("Update security-docker-python")
+    record, selected = scan_record()
+    body = deliver.body(unit, selected, record)
+    assert ("**Needs review:**" in body) == marked
+    if needs_review:
+        assert "it changes Dockerfile" in body
+    if agent:
+        assert "the agent made part of it" in body
+        assert "The agent made changes: yes" in body
+    else:
+        assert "The agent made changes: no" in body
+
+
+def test_the_body_holds_the_reason_evidence_targets_and_check():
+    record, selected = scan_record("GHSA-xxxx-yyyy-zzzz")
+    body = deliver.body(prepared(), selected, record)
+    for part in (
+        "**Reason:** security",
+        "GHSA-xxxx-yyyy-zzzz",
+        "3.15",
+        "Check: passed; compared dockerfile:Dockerfile:python",
+        "changed paths: Dockerfile",
+        f"scan of alanta/demo at {'c' * 40}",
+    ):
+        assert part in body, part
+
+
+def test_upstream_text_in_the_body_is_escaped():
+    record, selected = scan_record()
+    body = deliver.body(prepared(), selected, record)
+    assert text(EVIL) in body
+    for raw in ("<img", " @someone", "**bold**"):
+        assert raw not in body
+    # A link is shown as code, so it doesn't link.
+    assert body.count("](http") == body.count("`[x](http://evil.example)`") == 1
+
+
+def test_a_body_over_githubs_limit_is_cut_at_a_line_with_a_note():
+    record, selected = scan_record()
+    selected["evidence"]["advisories"] *= 2000
+    body = deliver.body(prepared(), selected, record)
+    assert len(body) <= deliver.BODY_LIMIT
+    assert body.endswith(deliver.CUT_NOTE + "\n")
+    assert body.removesuffix(deliver.CUT_NOTE + "\n").endswith("\n\n")
+
+
+def test_a_body_under_the_limit_is_left_whole():
+    assert deliver.cut("a\nb\n") == "a\nb\n"
+    assert deliver.cut("x" * 10 + "\n", limit=200) == "x" * 10 + "\n"

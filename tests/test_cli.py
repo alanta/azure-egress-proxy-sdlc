@@ -55,7 +55,7 @@ def offline_scan(monkeypatch, tmp_path):
     from sdlc.subject import Revision
 
     @contextmanager
-    def fake_checkout(revision):
+    def fake_checkout(revision, **options):
         (tmp_path / "checkout").mkdir(exist_ok=True)
         yield tmp_path / "checkout"
 
@@ -848,7 +848,8 @@ def prepare_tokens(offline_scan, monkeypatch):
         monkeypatch.setenv(name, "secret-" + name)
 
 
-def test_prepare_writes_an_empty_prepare_record_next_to_the_scan(prepare_tokens, tmp_path):
+def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, tmp_path):
+    from sdlc.prepare import AGENT_NOT_YET
     from sdlc.prepare_record import validate_prepare_record
 
     assert main(["prepare", "--repo", "alanta/demo"]) == 0
@@ -856,11 +857,14 @@ def test_prepare_writes_an_empty_prepare_record_next_to_the_scan(prepare_tokens,
     prepared = json.loads((directory / "prepare.json").read_text())
     assert validate_prepare_record(prepared) == []
     assert prepared["scan"] == {"path": "record.json", "commit": "a" * 40}
-    assert prepared["units"] == []
+    # The fixture's only unit is breaking, and the agent isn't run yet.
+    [unit] = prepared["units"]
+    assert unit["breaking"] and unit["outcome"] == "no_applier_yet"
+    assert unit["stopped"]["detail"] == AGENT_NOT_YET
     assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
     assert (directory / "record.json").exists()
     report = (directory / "prepare.md").read_text()
-    assert "alanta/demo" in report and "No units were prepared." in report
+    assert "alanta/demo" in report and "no applier yet" in report
 
 
 def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):

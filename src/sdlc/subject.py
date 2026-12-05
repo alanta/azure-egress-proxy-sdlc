@@ -84,13 +84,18 @@ def resolve(repository: str, ref: str, url: str | None = None) -> Revision:
 
 
 @contextmanager
-def checkout(revision: Revision, url: str | None = None) -> Iterator[Path]:
-    """Yield a directory holding exactly that commit; it is deleted afterwards."""
+def checkout(
+    revision: Revision, url: str | None = None, *, history: bool = False
+) -> Iterator[Path]:
+    """Yield a directory holding exactly that commit; it is deleted afterwards. With history,
+    it has the commit's ancestors too, so a branch built on it can be pushed to a fork that
+    doesn't have the commit yet."""
     url = url or github_url(revision.repository)
     with tempfile.TemporaryDirectory(prefix="sdlc-subject-") as tmp:
         path = Path(tmp)
         _git("init", "--quiet", cwd=path)
-        _git("fetch", "--quiet", "--depth=1", url, revision.commit, cwd=path)
+        depth = [] if history else ["--depth=1"]
+        _git("fetch", "--quiet", *depth, url, revision.commit, cwd=path)
         _git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=path)
         head = _git("rev-parse", "HEAD", cwd=path).strip()
         if head != revision.commit:
