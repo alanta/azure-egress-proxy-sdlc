@@ -81,17 +81,41 @@ An attempt that fails, because the agent stops itself at its turns, its budget o
 
 ### Requirement: Repair a failed unit once
 
-When a unit's PR has failed CI checks and has had no repair yet, the next run SHALL give the agent one repair attempt. The agent SHALL get the unit, the current diff and the failed checks' output. A unit that still fails after its repair SHALL be reported as failed, without another attempt.
+When a unit's PR has definitely failed CI checks, and its branch on the fork has the scanned commit and the unit's targets, passes its check again, and carries no repair yet, the run SHALL give the agent one repair attempt. CI that is pending or unknown SHALL NOT be repaired. A repair SHALL count toward the agent's units per run like an apply; one the run doesn't give the agent SHALL be recorded as deferred, with the reason.
+
+The agent SHALL get the unit, the delivered change's diff against the scanned commit and the failed checks' output, each bounded in size, and the output stripped of escape and control characters and put in the prompt as data. The output SHALL be read with a read-only credential, never the machine account's token. When it can't be read, the agent SHALL still get the failed checks' names and conclusions, and the record SHALL say the output was unavailable.
+
+The repair SHALL be contained, taken back and checked exactly as an agent's apply. A repaired change that passes its check SHALL be delivered on top of the delivered change, recorded as a repair. A repair that fails, because the agent stops itself, what it left is refused, or its change fails the check, SHALL be remembered by an empty marker commit on top of the delivered change that records the repair, so the PR's change stays as it was. A failure that may be transient SHALL NOT be remembered. A unit whose branch carries a repair or its marker, and whose CI still fails, SHALL be reported as failed, without another attempt.
 
 #### Scenario: CI fails after a routine update
 
 - **WHEN** a routine unit's PR has a failed check and no repair yet
-- **THEN** the agent gets one attempt, and its result goes to the checks
+- **THEN** the agent gets one attempt, with the unit, the diff and the failed check's output, and its result goes to the checks
+
+#### Scenario: CI is still running
+
+- **WHEN** a unit's PR has a check that is pending, or its checks can't be read
+- **THEN** no repair is made
+
+#### Scenario: The failed check's output can't be read
+
+- **WHEN** a unit's PR has a failed check whose log GitHub doesn't give
+- **THEN** the agent gets the check's name and conclusion only, and the record says the output was unavailable
+
+#### Scenario: The repair fails
+
+- **WHEN** the agent's repair is refused, or fails its check
+- **THEN** nothing of it is delivered, an empty marker commit on top of the delivered change is pushed to the unit's branch, and the unit is reported as failed
 
 #### Scenario: CI fails after a repair
 
-- **WHEN** a unit's PR still fails after its repair
+- **WHEN** a unit's PR still fails after its repair, or its branch ends in the marker of a failed repair
 - **THEN** the unit is reported as failed, and no further attempt is made
+
+#### Scenario: The run gives the agent no more units
+
+- **WHEN** a unit's PR has a failed check, and the run has given the agent as many units as it may
+- **THEN** no repair is made, and the unit's repair is recorded as deferred, with the reason
 
 ### Requirement: Contain the agent
 
