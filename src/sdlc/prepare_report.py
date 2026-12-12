@@ -22,6 +22,11 @@ OUTCOMES = {
     "delivery_failed": "delivery failed",
     "already_attempted": "already attempted",
     "deferred": "deferred",
+    "closed_by_maintainer": "closed by the maintainer, left closed",
+}
+CLOSERS = {
+    "maintainer": "closed by the maintainer",
+    "unknown": "closed by someone this run couldn't tell, which is respected",
 }
 MARKERS = {
     "pushed": "pushed to the fork, so the next run doesn't attempt it again",
@@ -128,6 +133,8 @@ def _unit(unit: dict[str, Any]) -> list[str]:
             where = f" ({text(s['file'])}" + (f":{s['line']}" if "line" in s else "") + ")"
         dep = f" [{text(s['dependency'])}]" if "dependency" in s else ""
         lines.append(f"- Stopped: {text(s['detail'])}{dep}{where}")
+    if "closed_pr" in unit:
+        lines += _closed(unit["closed_pr"])
     if "branch" in unit:
         b = unit["branch"]
         state = {
@@ -157,6 +164,20 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     if "ci" in unit:
         lines += _ci(unit["ci"])
     return [*lines, ""]
+
+
+def _closed(found: dict[str, Any]) -> list[str]:
+    if "pr" not in found:
+        return ["- Closed PR: unknown, the unit's PRs couldn't all be listed"]
+    targets = found["targets"]
+    said = "the unit's" if targets is not None else "unknown, its head couldn't be read"
+    lines = [f"- Closed PR: {_pr(found['pr'])}, {CLOSERS[found['closed_by']]}; its targets: {said}"]
+    for t in targets or []:
+        lines.append(
+            f"  - closed PR target: {text(t['dependency'])} {_version(t['current'])} to "
+            f"{text(t['version'])}"
+        )
+    return lines
 
 
 def _kept(unit: dict[str, Any]) -> str:

@@ -867,7 +867,8 @@
             "no_applier_yet",
             "delivery_failed",
             "already_attempted",
-            "deferred"
+            "deferred",
+            "closed_by_maintainer"
           ]
         },
         "stopped": {
@@ -901,6 +902,10 @@
         },
         "marker": {
           "$ref": "#/$defs/marker"
+        },
+        "closed_pr": {
+          "$ref": "#/$defs/closed_pr",
+          "description": "For a unit left alone because its last PR was closed without being merged by someone other than the system, or because that isn't known: the closed PR and the targets on its head."
         }
       },
       "allOf": [
@@ -1076,7 +1081,8 @@
                   "apply_failed",
                   "no_applier_yet",
                   "already_attempted",
-                  "deferred"
+                  "deferred",
+                  "closed_by_maintainer"
                 ]
               }
             }
@@ -1162,7 +1168,8 @@
                   "check_failed",
                   "no_applier_yet",
                   "already_attempted",
-                  "deferred"
+                  "deferred",
+                  "closed_by_maintainer"
                 ]
               }
             }
@@ -1171,6 +1178,63 @@
             "not": {
               "required": [
                 "delivery"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "closed_by_maintainer"
+              }
+            }
+          },
+          "then": {
+            "description": "A unit left alone for a PR the maintainer closed: this run built, pushed and opened nothing for it.",
+            "required": [
+              "closed_pr"
+            ],
+            "properties": {
+              "steps": {
+                "maxItems": 0
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "branch"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "pr"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "ci"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "marker"
+                  ]
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "closed_pr"
               ]
             }
           }
@@ -1325,6 +1389,39 @@
         "required": [
           "detail"
         ]
+      }
+    },
+    "closed_pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "closed_by",
+        "targets"
+      ],
+      "description": "The unit's last PR, closed without being merged, which this run respects. Unknown is respected: when the unit's PRs couldn't all be listed there is no PR, and when who closed it or the targets on its head couldn't be read, they are unknown.",
+      "properties": {
+        "pr": {
+          "$ref": "#/$defs/pr",
+          "description": "The closed PR; absent when the unit's PRs couldn't all be listed."
+        },
+        "closed_by": {
+          "enum": [
+            "maintainer",
+            "unknown"
+          ],
+          "description": "Maintainer: someone other than the machine account closed it, as its last closed event says. Unknown: its events couldn't be read, name no one, or name the machine account without the system's closing comment on the PR, or the PRs couldn't all be listed."
+        },
+        "targets": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/targets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The targets the Sdlc-Targets trailer of the closed PR's head records, compared with the unit's; null when they couldn't be read."
+        }
       }
     }
   }

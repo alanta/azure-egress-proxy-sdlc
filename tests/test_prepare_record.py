@@ -18,6 +18,7 @@ OUTCOMES = [
     "delivery_failed",
     "already_attempted",
     "deferred",
+    "closed_by_maintainer",
 ]
 
 
@@ -927,3 +928,85 @@ def test_a_branch_not_read_or_refused_is_a_failed_delivery_without_a_pr(record, 
         lambda r: (failed(r), unit(r, "delivery_failed")["delivery"].update(pr="opened")),
     )
     assert problems
+
+
+def closed_unit(record):
+    return unit(record, "closed_by_maintainer")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda u: u["closed_pr"].update(closed_by="unknown"),
+        lambda u: u["closed_pr"].update(targets=None),
+        lambda u: u["closed_pr"].update(closed_by="unknown", targets=None),
+        lambda u: u.update(closed_pr={"closed_by": "unknown", "targets": None}),
+    ],
+    ids=["closer-unknown", "targets-unknown", "both-unknown", "not-listed"],
+)
+def test_a_closed_pr_respected_for_what_isnt_known_passes(record, change):
+    change(closed_unit(record))
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda u: u["closed_pr"].update(closed_by="system"), "is not one of"),
+        (lambda u: u.pop("closed_pr"), "'closed_pr' is a required property"),
+        (lambda u: u.pop("stopped"), "'stopped' is a required property"),
+        (
+            lambda u: u.update(pr={"number": 31, "url": u["closed_pr"]["pr"]["url"]}),
+            "should not be valid",
+        ),
+        (
+            lambda u: u.update(
+                branch={
+                    "name": "sdlc/polly",
+                    "base": "0" * 40,
+                    "targets": u["targets"],
+                    "repair": False,
+                    "state": "unchanged",
+                }
+            ),
+            "should not be valid",
+        ),
+        (lambda u: u.update(outcome="deferred"), "should not be valid"),
+        (
+            lambda u: u["steps"].append(
+                {"kind": "applier", "this_run": True, "changed_files": ["a"]}
+            ),
+            "",
+        ),
+    ],
+)
+def test_schema_rejects_a_closed_pr(record, change, expected):
+    change(closed_unit(record))
+    problems = validate_prepare_record(record)
+    assert problems and any(expected in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (
+            lambda u: u["closed_pr"]["targets"][0].update(version="9.0.0"),
+            "not the unit's, yet the closed PR is respected",
+        ),
+        (
+            lambda u: u["closed_pr"].pop("pr"),
+            "closed by the maintainer, yet no PR is named",
+        ),
+        (
+            lambda u: u.update(closed_pr={"closed_by": "unknown", "targets": u["targets"]}),
+            "no PR is named, yet who closed it or its targets are known",
+        ),
+        (
+            lambda u: u["closed_pr"]["pr"].update(url="https://github.com/alanta/other/pull/31"),
+            "not PR 31 of alanta/azure-egress-proxy",
+        ),
+    ],
+)
+def test_consistency_rejects_a_closed_pr(record, change, expected):
+    change(closed_unit(record))
+    assert any(expected in p for p in validate_prepare_record(record))

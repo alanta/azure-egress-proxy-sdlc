@@ -63,6 +63,30 @@ A PR SHALL be closed when its unit is no longer selected, with a comment giving 
 - **WHEN** a unit isn't selected, but the open PRs couldn't all be listed, or the scan couldn't evaluate the unit's reason, look up one of its dependencies, or parse or read a file while one of them is missing, or the unit's branch was built on a commit after the scanned one
 - **THEN** its PR is left open, and the record says why
 
+### Requirement: Respect a PR the maintainer closed
+
+When a PR the system opened for a unit that is still selected was closed without being merged, and the system didn't close it itself, the system SHALL NOT reopen it, open a new PR for the unit, or push to the unit's branch, marker commits included, as long as the unit's targets equal the targets recorded on the closed PR's head commit. Once the targets differ, the unit SHALL be handled as any other. The unit's most recent PR decides; an open or merged one leaves the unit to the usual handling. The system's own close is one by the machine account with its closing comment on the PR. When the unit's PRs can't all be listed, who closed the PR can't be told, or the targets on its head can't be read, the close SHALL be respected, and the record SHALL say why.
+
+#### Scenario: The maintainer closed the PR
+
+- **WHEN** the maintainer closed a unit's PR without merging it, and the unit is selected again for the same targets
+- **THEN** the PR stays closed, no PR is opened, nothing is pushed to the unit's branch, and the unit is recorded as closed by the maintainer with the PR and the targets compared
+
+#### Scenario: The targets changed
+
+- **WHEN** the maintainer closed a unit's PR, and the unit is now selected for other targets, such as a newer version
+- **THEN** the unit is handled as usual, and a new draft PR may be opened
+
+#### Scenario: Who closed the PR isn't known
+
+- **WHEN** a unit's last PR was closed without being merged, and who closed it, or the targets on its head, can't be read, or the unit's PRs can't all be listed
+- **THEN** nothing is pushed and no PR is opened for the unit, and the record says what wasn't known
+
+#### Scenario: The system closed the PR
+
+- **WHEN** the system closed a unit's PR because the unit was gone, and the unit is selected again
+- **THEN** the unit is handled as usual, and a new draft PR may be opened
+
 ### Requirement: Read CI results back
 
 Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
@@ -79,7 +103,7 @@ Each run SHALL read the check results of the PRs it delivers this run, and recor
 
 ### Requirement: Report every unit's outcome
 
-Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet, delivery failed, already attempted or deferred. For an agent attempt that failed, they SHALL say whether its marker was pushed. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
+Each run SHALL produce a prepare record conforming to a versioned schema, and a Markdown report rendered from it. For each selected unit, they SHALL give its outcome and the link to its PR when there is one. The outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet, delivery failed, already attempted, deferred or closed by the maintainer. For an agent attempt that failed, they SHALL say whether its marker was pushed. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
 
 #### Scenario: A run with mixed outcomes
 

@@ -1,6 +1,8 @@
 """Take each unit a scan selected through apply, check and delivery, and read its CI back.
 
 For each unit, in a disposable checkout of the scanned commit:
+- a unit whose last PR the maintainer closed, for the same targets, is left alone
+  (`closed.respected`): nothing is built, pushed or opened for it, not even a marker;
 - read the unit's branch from the fork, and decide whether to rebuild it (design decision 2);
 - a branch that is kept is checked again as it is on the fork. One that passes is delivered
   without a push. One whose check can't establish what it does is left as it is, unknown, and
@@ -33,17 +35,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, deliver
+from sdlc import agent, branch, check, ci, closed, deliver
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS
-from sdlc.subject import SubjectError, _git
+from sdlc.subject import SubjectError, _git, github_url
 
 APPLY_FAILED = "apply_failed"
 CHECK_FAILED = "check_failed"
 DELIVERY_FAILED = "delivery_failed"
 ALREADY_ATTEMPTED = "already_attempted"
 DEFERRED = "deferred"
+CLOSED_BY_MAINTAINER = "closed_by_maintainer"
 MAX_AGENT_UNITS = 2
 AGENT_NOT_GIVEN = (
     "A breaking unit goes to the agent, and this run gives the agent only the units it names; "
@@ -95,6 +98,8 @@ class Run:
     agent_runner: agent.Runner = agent.run_in_sandbox
     agent_units: frozenset[str] | None = None
     max_agent_units: int = MAX_AGENT_UNITS
+    # Where git fetches the subject from, for the head of a PR the maintainer closed.
+    subject_url: str | None = None
     # How many breaking units this run gave the agent.
     given: int = 0
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
@@ -114,6 +119,17 @@ class Run:
         unit refused before then, such as for its prompt or a missing token, isn't."""
         self.given += 1
         return self.agent_runner(workspace, command, token)
+
+    def closed_reader(self) -> closed.Reader:
+        return closed.Reader(
+            subject=self.fork.subject,
+            subject_url=self.subject_url or github_url(self.fork.subject),
+            account=self.fork.account,
+            base=self.base,
+            token=self.read_token,
+            get=self.get,
+            tokens=self.tokens(),
+        )
 
     def gives_agent(self, unit_name: str) -> bool:
         return self.agent_units is None or unit_name in self.agent_units
@@ -222,6 +238,15 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
     scanned = run.scan["subject"]["commit"]
     entry = _entry(unit)
     targets = entry["targets"]
+
+    # A PR the maintainer closed for these targets: nothing is pushed, and no PR opened.
+    held = closed.respected(checkout, run.closed_reader(), name, targets)
+    if held is not None:
+        return entry | {
+            "outcome": CLOSED_BY_MAINTAINER,
+            "stopped": {"detail": held.detail},
+            "closed_pr": held.record(),
+        }
 
     try:
         existing = branch.read(checkout, run.fork.url, name)

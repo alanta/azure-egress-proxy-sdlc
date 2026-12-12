@@ -36,7 +36,9 @@ def repos(tmp_path):
     return repo, fork
 
 
-def scan_of(repo, *, breaking=False, name=UNIT, reasons=("batch",), chosen=True):
+def scan_of(
+    repo, *, breaking=False, name=UNIT, reasons=("batch",), chosen=True, version="3.15-alpine"
+):
     commit = git(repo, "rev-parse", "HEAD")
     current = git(repo, "show", "HEAD:Dockerfile").split()[1].removeprefix("python:")
     selected = {
@@ -48,7 +50,7 @@ def scan_of(repo, *, breaking=False, name=UNIT, reasons=("batch",), chosen=True)
             {
                 "dependency": DEP,
                 "current": "3.12-alpine",
-                "version": "3.15-alpine",
+                "version": version,
                 "update_type": "major" if breaking else "minor",
                 "age_days": "unknown",
             }
@@ -139,7 +141,8 @@ def run_whole(
     reading = github.listing(READ_TOKEN)
 
     def get(url, token):
-        return reading(url, token) if "/pulls?" in url else no_check_runs(url, token)
+        listed = "/pulls?" in url or "/issues/" in url
+        return reading(url, token) if listed else no_check_runs(url, token)
 
     run = prepare.Run(
         scan=scan,
@@ -151,6 +154,7 @@ def run_whole(
         send=github,
         get=get,
         claude_token=CLAUDE_TOKEN,
+        subject_url=str(repo),
         agent_units=agents,
         **({"agent_runner": runner} if runner is not None else {}),
         **({"max_agent_units": max_agents} if max_agents is not None else {}),

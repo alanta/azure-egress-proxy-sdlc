@@ -52,6 +52,8 @@ IDENTITY = ("sdlc", "sdlc@noreply.invalid")
 
 # Where the fork's branch is fetched to in the checkout, apart from the branch being built.
 FORK_REF = "refs/sdlc-fork/"
+# Where a closed PR's head is fetched to in the checkout.
+CLOSED_REF = "refs/sdlc-closed/"
 
 
 class BranchError(Exception):
@@ -213,6 +215,35 @@ def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | 
     except SubjectError as error:
         raise BranchError(f"can't read {name} from the fork: {error}") from error
 
+    try:
+        return _found(checkout, tip)
+    except (ValueError, SubjectError) as error:
+        return Unreadable(tip, str(error))
+
+
+def read_pr_head(checkout: Path, subject_url: str, number: int, head: str) -> Found | Unreadable:
+    """Fetch a PR's head from the subject, as `refs/pull/<number>/head`, which still holds a
+    closed PR's head once its branch on the fork moved or is gone, and read it as a branch.
+
+    Unreadable when the commit fetched isn't `head`, the head GitHub gave for the PR. Raises
+    BranchError when it can't be fetched."""
+    if not COMMIT.match(head) or number < 1:
+        raise BranchError("not a PR's number and head commit")
+    ref = f"{CLOSED_REF}{number}"
+    try:
+        _git(
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            subject_url,
+            f"+refs/pull/{number}/head:{ref}",
+            cwd=checkout,
+        )
+        tip = _git("rev-parse", f"{ref}^{{commit}}", cwd=checkout).strip()
+    except SubjectError as error:
+        raise BranchError(f"can't read the head of PR #{number}: {error}") from error
+    if tip != head:
+        return Unreadable(tip, f"PR #{number}'s head is {tip}, not {head} as GitHub said")
     try:
         return _found(checkout, tip)
     except (ValueError, SubjectError) as error:

@@ -345,6 +345,10 @@ class FakeGitHub:
         # The head commit of a branch on the fork, where a test has a fork.
         self.head_of = lambda branch: "0" * 40
         self.pinned_head = None  # a head GitHub reports whatever the fork has
+        # Each PR's events, as GitHub lists them; a close adds one.
+        self.events: dict[int, list[dict]] = {}
+        # Answers the scan's token gets instead, by a part of the URL's path.
+        self.read_fail: dict[str, Response] = {}
 
     def add(
         self,
@@ -373,18 +377,53 @@ class FakeGitHub:
         }
 
     def view(self, pr):
-        """A PR as GitHub shows it, with its head commit."""
-        sha = self.pinned_head or self.head_of(pr["head"]["ref"])
-        return pr | {"head": pr["head"] | {"sha": sha}}
+        """A PR as GitHub shows it, with its head commit: a closed PR's stays where it was."""
+        sha = pr.get("closed_sha") or self.pinned_head or self.head_of(pr["head"]["ref"])
+        return {k: v for k, v in pr.items() if k != "closed_sha"} | {
+            "head": pr["head"] | {"sha": sha},
+            "merged_at": pr.get("merged_at"),
+        }
+
+    def close(self, number, by, *, merged=False):
+        """Close a PR as `by` does, merging it or not."""
+        pr = self.prs[number]
+        pr["closed_sha"] = self.view(pr)["head"]["sha"]
+        pr["state"] = "closed"
+        pr["merged_at"] = "2026-12-12T10:00:00Z" if merged else None
+        self.events.setdefault(number, []).append({"event": "closed", "actor": {"login": by}})
 
     def listing(self, read_token):
-        """GitHub's list of open PRs, read with the scan's token."""
+        """GitHub's lists of PRs, and of a PR's events and comments, read with the scan's
+        token. Without a head, only open PRs are asked for."""
 
         def get(url, token):
             assert token == read_token
-            assert urlsplit(url).path == f"/repos/{SUBJECT}/pulls"
-            prs = [self.view(pr) for pr in self.prs.values() if pr["state"] == "open"]
-            return ok(prs)
+            parts = urlsplit(url)
+            path = parts.path
+            for part, answer in self.read_fail.items():
+                if part in path:
+                    return answer
+            number = path.split("/")[-2] if "/issues/" in path else None
+            if path == f"/repos/{SUBJECT}/issues/{number}/events":
+                return ok(self.events.get(int(number), []))
+            if path == f"/repos/{SUBJECT}/issues/{number}/comments":
+                bodies = self.comments.get(int(number), [])
+                return ok([{"user": {"login": ACCOUNT}, "body": body} for body in bodies])
+            assert path == f"/repos/{SUBJECT}/pulls"
+            query = parse_qs(parts.query)
+            if "head" not in query:
+                assert query["state"] == ["open"]
+                return ok([self.view(pr) for pr in self.prs.values() if pr["state"] == "open"])
+            assert query["state"] == ["all"]
+            owner, branch = query["head"][0].split(":")
+            found = [
+                self.view(pr)
+                for pr in sorted(self.prs.values(), key=lambda pr: -pr["number"])
+                if pr["head"]["ref"] == branch
+                and pr["base"]["ref"] == query["base"][0]
+                and pr["head"]["repo"]["owner"]["login"] == owner
+            ]
+            return ok(found)
 
         return get
 
@@ -433,9 +472,12 @@ class FakeGitHub:
             self.comments.setdefault(number, []).append(payload["body"])
             return Response(201, {}, b"{}")
         if method == "PATCH" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
-            pr = self.prs[int(path.rsplit("/", 1)[1])]
+            number = int(path.rsplit("/", 1)[1])
+            if payload.get("state") == "closed":
+                self.close(number, ACCOUNT)
+            pr = self.prs[number]
             pr.update(payload)
-            return ok(pr)
+            return ok(self.view(pr))
         return Response(404, {}, b'{"message": "Not Found"}')
 
     def writes(self):

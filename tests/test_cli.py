@@ -855,12 +855,15 @@ TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
 
 @pytest.fixture
 def prepare_tokens(offline_scan, monkeypatch):
-    from sdlc import dependabot
+    from sdlc import closed, dependabot
 
     def unavailable(repository, token):
         raise dependabot.Unavailable("not read in this test")
 
     monkeypatch.setattr(dependabot, "read", unavailable)
+    # No PR of a unit was closed: GitHub isn't reached in these tests, and a listing that
+    # fails would leave every unit alone (tests/test_closed.py).
+    monkeypatch.setattr(closed, "respected", lambda *args: None)
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 

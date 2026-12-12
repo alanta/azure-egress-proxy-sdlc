@@ -53,7 +53,11 @@ No PR is opened or updated for it. A marker is always the branch's last commit, 
 
 A marker means "the agent tried and failed", so a failure that may be transient never pushes one. A run that ends in an error is the agent's failure only when the agent itself stopped: at its turns or its budget (`error_max_turns`, `error_max_budget_usd`), or at the run's timeout. Claude Code exits 1 for those, with its JSON result, so a non-zero exit is still read, against the same strict schema and session id. Any other error is recorded with the agent's step without `failed`, and no marker: a container that couldn't run, an API or proxy error, or a result that can't be read. So is a check that failed only with what it couldn't tell, such as during a Renovate outage. The next run then gives the unit to the agent again. The agent could fake such an error to avoid a marker, but that only buys a retry, which the cap on agent units and the budget bound, and it relaxes no gate. A unit refused before the agent runs, for its prompt or a missing token, doesn't count toward the cap.
 
-The rule that a PR the maintainer closed stays closed is planned next. Once it is built, it must also stop the marker from overwriting the branch of a closed PR.
+**A PR the maintainer closed stays closed.** Before anything is built for a unit, its PRs are listed by their exact head, `<machine account>:sdlc/<unit>`, into the run's base, with the scan's token and every page read. GitHub filters a PR list by a head's owner and branch together, never by the owner alone, so this is one listing per selected unit rather than one per run. An open PR, or none, leaves the unit to the rules above, and so does a most recent PR that was merged. For the most recent PR, closed without being merged:
+- **its targets** come from its head commit, fetched as `refs/pull/<n>/head` from the subject, which keeps a closed PR's head when the fork's branch moved or is gone, and read as strictly as a branch. Targets other than the unit's leave the unit to the rules above, so a newer target version gets a new PR;
+- **who closed it** comes from its last `closed` event. The system's own close is one by the machine account whose closing comment, with its hidden marker, is on the PR; it leaves the unit to the rules above, so a unit selected again gets a new PR. Anyone else closed it as the maintainer.
+
+Otherwise the unit is recorded as `closed_by_maintainer`, with the PR and the targets compared, and nothing runs for it: no rebuild, no agent, no marker, no push and no PR. Unknown is respected: PRs that can't all be listed, events that name no closer or can't be read, a close by the machine account without its comment, and targets that can't be read each keep the unit alone, and the record says which. That covers the marker too, which never overwrites a closed PR's branch for the same targets. `closing.py` only considers open PRs, so it never touches a closed one.
 
 The repair of task 6.3 reuses the marker: a repair that fails pushes an empty commit with role `repair` and `failed` on top of the delivered change, with `Sdlc-Repair: true`. The PR's diff stays the delivered change, and `Sdlc-Repair` then means "a repair was attempted, successful or not", so no further repair is made.
 
@@ -126,7 +130,7 @@ CI results are read with the scan's read-only token, through the check runs of t
 ### 7. A prepare record schema of its own
 
 `prepare-record.v1.json` holds, for each selected unit:
-- its outcome and PR link. Besides the outcomes of a change, a unit can be already attempted (its marker is on the fork) or deferred (the agent's cap, or `--agent-unit`);
+- its outcome and PR link. Besides the outcomes of a change, a unit can be already attempted (its marker is on the fork), deferred (the agent's cap, or `--agent-unit`), or closed by the maintainer (its last PR, with the PR and the targets compared);
 - each step taken (applier or agent; for an agent step the model id, the Claude Code version, the image digest and the hash of the prompt, and `failed` when the attempt failed), and whether the marker of a failed attempt was pushed;
 - the check result with the dependencies it compared, the transitive changes and the Go directive raises it accepted;
 - the "needs review" mark;

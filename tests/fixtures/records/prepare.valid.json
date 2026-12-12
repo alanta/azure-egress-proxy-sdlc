@@ -594,6 +594,36 @@
         "review_paths": [],
         "directive_raises": []
       }
+    },
+    {
+      "name": "polly",
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "nuget:Polly",
+          "current": "8.4.0",
+          "version": "8.5.0"
+        }
+      ],
+      "outcome": "closed_by_maintainer",
+      "stopped": {
+        "detail": "PR #31 for this unit was closed without being merged: closed by the maintainer; the unit's targets are the ones on its head. It isn't reopened, no new PR is opened and nothing is pushed until the unit's targets change."
+      },
+      "closed_pr": {
+        "closed_by": "maintainer",
+        "targets": [
+          {
+            "dependency": "nuget:Polly",
+            "current": "8.4.0",
+            "version": "8.5.0"
+          }
+        ],
+        "pr": {
+          "number": 31,
+          "url": "https://github.com/alanta/azure-egress-proxy/pull/31"
+        }
+      },
+      "steps": []
     }
   ],
   "closing": {

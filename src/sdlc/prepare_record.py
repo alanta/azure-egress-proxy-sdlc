@@ -133,6 +133,11 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
 
     subject = record["subject"]["repository"]
     prs = [(f"$.units[{i}].pr", u["pr"]) for i, u in enumerate(record["units"]) if "pr" in u]
+    prs += [
+        (f"$.units[{i}].closed_pr.pr", u["closed_pr"]["pr"])
+        for i, u in enumerate(record["units"])
+        if "pr" in u.get("closed_pr", {})
+    ]
     for section in PR_SECTIONS:
         prs += [(f"$.{section}[{i}].pr", entry["pr"]) for i, entry in enumerate(record[section])]
     for path, pr in prs:
@@ -199,6 +204,8 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
     if unit["outcome"] in ("no_applier_yet", "deferred", "already_attempted") and this_run:
         problems.append(f"{path}: it is {unit['outcome']}, yet this run took a step")
     problems += _attempt_problems(unit, path, scanned)
+    if "closed_pr" in unit:
+        problems += _closed_problems(unit, f"{path}.closed_pr")
 
     if branch is not None:
         if branch["name"] != f"sdlc/{unit['name']}":
@@ -264,6 +271,21 @@ def _attempt_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str
             f"{path}: already attempted, yet it keeps no marker of a failed attempt on the "
             "scanned commit for its targets"
         )
+    return problems
+
+
+def _closed_problems(unit: dict[str, Any], path: str) -> list[str]:
+    """A closed PR is respected only for the unit's own targets, or for targets unknown; one
+    the maintainer is known to have closed is named; without a PR, nothing about it is known."""
+    problems = []
+    found = unit["closed_pr"]
+    targets = found["targets"]
+    if targets is not None and canonical_targets(targets) != canonical_targets(unit["targets"]):
+        problems.append(f"{path}.targets: not the unit's, yet the closed PR is respected")
+    if found["closed_by"] == "maintainer" and "pr" not in found:
+        problems.append(f"{path}.pr: closed by the maintainer, yet no PR is named")
+    if "pr" not in found and (targets is not None or found["closed_by"] != "unknown"):
+        problems.append(f"{path}: no PR is named, yet who closed it or its targets are known")
     return problems
 
 
