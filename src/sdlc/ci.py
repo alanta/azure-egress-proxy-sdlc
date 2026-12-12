@@ -4,7 +4,8 @@ A managed PR is an open PR on the subject whose head is `<fork account>:sdlc/<un
 state comes from the check runs of its head commit, derived by the same rules the prepare
 record checks (`prepare_record._ci_state`). A read that fails, for any reason, is `unknown`
 with the reason, never passed or pending. Only GET requests are made, and no response body
-is logged or recorded beyond the runs' names, statuses and conclusions.
+is logged or recorded beyond the runs' names, statuses and conclusions. Each run's id is kept
+apart from the record (`read`), so a repair can read a failed job's output (`sdlc.repair`).
 """
 
 import re
@@ -110,10 +111,19 @@ def managed_prs(
 
 def read_ci(repository: str, head: str, token: str | None, *, get: Get = http_get) -> dict:
     """The record's `ci` object for a head commit; unknown, with the reason, if unreadable."""
+    return read(repository, head, token, get=get)[0]
+
+
+def read(
+    repository: str, head: str, token: str | None, *, get: Get = http_get
+) -> tuple[dict, list[dict[str, Any]]]:
+    """The record's `ci` object for a head commit, and its check runs as read, each with its
+    id (an int, or None when GitHub gave none) besides its name, status and conclusion."""
     try:
-        runs = _read_runs(repository, head, token, get)
+        found = _read_runs(repository, head, token, get)
     except Unavailable as error:
-        return _unknown(head, [], f"The check runs couldn't be read: {error}")
+        return _unknown(head, [], f"The check runs couldn't be read: {error}"), []
+    runs = [{k: r[k] for k in ("name", "status", "conclusion")} for r in found]
     state = _ci_state(runs)
     ci: dict[str, Any] = {"state": state, "head": head, "check_runs": runs}
     if state == "unknown":
@@ -124,7 +134,7 @@ def read_ci(repository: str, head: str, token: str | None, *, get: Get = http_ge
             else "The check runs show no success: each was neutral or skipped, or concluded "
             "in a way that says nothing about the change (such as stale)."
         )
-    return ci
+    return ci, found
 
 
 def _unknown(head: str, runs: list[dict[str, Any]], reason: str) -> dict:
@@ -154,7 +164,10 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
             and (status == "completed") == (conclusion is not None)
         ):
             raise Unavailable("GitHub's answer has a check run that isn't understood.")
-        runs.append({"name": name, "status": status, "conclusion": conclusion})
+        number = run.get("id")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            number = None
+        runs.append({"name": name, "status": status, "conclusion": conclusion, "id": number})
     if len(runs) < max(totals, default=0):
         raise Unavailable(f"Only {len(runs)} of {max(totals)} check runs were read.")
     return runs

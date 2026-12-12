@@ -254,3 +254,29 @@ def test_pulls_pagination():
 def test_pulls_non_list_body():
     with pytest.raises(Unavailable):
         ci.managed_prs(REPO, "f", TOKEN, get=serving({PULLS: Response(200, {}, b"{}")}))
+
+
+def test_read_keeps_each_runs_id_apart_from_the_record():
+    record, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: ok("failed")}))
+    assert record == ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: ok("failed")}))
+    assert [(r["name"], r["conclusion"], r["id"]) for r in found] == [
+        ("build", "success", 726),
+        ("test", "failure", 201),
+    ]
+    assert all("id" not in r for r in record["check_runs"])
+
+
+@pytest.mark.parametrize("value", [None, "201", True, 0, -1])
+def test_an_id_that_isnt_a_positive_number_is_none(value):
+    page = {
+        "total_count": 1,
+        "check_runs": [{"id": value, "name": "t", "status": "completed", "conclusion": "failure"}],
+    }
+    response = Response(200, {}, json.dumps(page).encode())
+    record, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: response}))
+    assert record["state"] == "failed" and found[0]["id"] is None
+
+
+def test_an_unreadable_read_has_no_runs():
+    record, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: Response(500, {}, b"")}))
+    assert record["state"] == "unknown" and found == []
