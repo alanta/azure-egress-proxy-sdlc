@@ -5,7 +5,8 @@ The output is untrusted: CI ran code that an agent or upstream wrote. It is read
 read-only token, never the machine token. GitHub serves a public repository's job logs to any
 signed-in reader and to no anonymous one, and only for a GitHub Actions job, whose id is its
 check run's. The logs endpoint answers with a redirect to a signed download URL, which is
-fetched without any credential and without following a further redirect.
+used only when it is https on one of LOG_HOSTS, and fetched without any credential and without
+following a further redirect.
 
 Only failed checks are kept, at most MAX_CHECKS. Each log is cut to the part that ends at its
 last `##[error]` line, when it has one, then to its last LOG_CHARS characters, and all of them
@@ -21,6 +22,7 @@ None of this reaches the record; it is put in the prompt as escaped JSON data.
 import http.client
 import re
 import subprocess
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -29,7 +31,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from sdlc import sandbox
+from sdlc import dependabot, sandbox
 from sdlc.ci import Get
 from sdlc.dependabot import API
 from sdlc.dependabot import Unavailable as _Unavailable
@@ -47,6 +49,7 @@ DIFF_CHARS = 60_000
 # Bounds on what is downloaded of one log: more is unavailable; only its tail is kept.
 LOG_DOWNLOAD = 20 * 1024 * 1024
 LOG_WINDOW = 256 * 1024
+# The whole download, from its request to its last byte, takes TIMEOUT seconds at most.
 TIMEOUT = 30
 CHUNK = 64 * 1024
 
@@ -59,6 +62,9 @@ ERROR_LINE = "##[error]"
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?", re.MULTILINE)
 _KEPT_CONTROLS = ("\n", "\t")
+
+# The hosts GitHub serves a job's log from, by their domain.
+LOG_HOSTS = (".actions.githubusercontent.com", ".blob.core.windows.net")
 
 # Downloads a log from a signed URL, without a credential. Raises Unavailable.
 Download = Callable[[str], bytes]
@@ -79,10 +85,11 @@ _OPENER = urllib.request.build_opener(_NoRedirect())
 def download(url: str) -> bytes:
     """The tail of a log, LOG_WINDOW bytes at most, from a signed https URL, with no credential
     and no redirect followed. Raises Unavailable when it can't be read, or is longer than
-    LOG_DOWNLOAD."""
+    LOG_DOWNLOAD, or takes longer than TIMEOUT in all."""
     if urllib.parse.urlsplit(url).scheme != "https":
         raise Unavailable("the log's download URL isn't https")
     request = urllib.request.Request(url)  # noqa: S310 - https only, checked above
+    deadline = time.monotonic() + TIMEOUT
     try:
         with _OPENER.open(request, timeout=TIMEOUT) as response:
             if response.status != 200:
@@ -90,6 +97,8 @@ def download(url: str) -> bytes:
             tail = b""
             size = 0
             while chunk := response.read(CHUNK):
+                if time.monotonic() > deadline:
+                    raise Unavailable(f"the log took longer than {TIMEOUT} seconds")
                 size += len(chunk)
                 if size > LOG_DOWNLOAD:
                     raise Unavailable(f"the log is longer than {LOG_DOWNLOAD} bytes")
@@ -140,19 +149,31 @@ def _log(repository: str, job: int, token: str, get: Get, fetch: Download) -> st
     """A GitHub Actions job's log, as text. Raises Unavailable."""
     url = f"{API}/repos/{repository}/actions/jobs/{job}/logs"
     try:
-        response = get(url, token)
+        response = get(url, token, max_bytes=LOG_DOWNLOAD)
+    except dependabot.TooLong as error:
+        raise Unavailable(f"the log is longer than {LOG_DOWNLOAD} bytes") from error
     except (OSError, http.client.HTTPException) as error:
         raise Unavailable("GitHub's API couldn't be reached") from error
     if response.status == 200:
         body = response.body[-LOG_WINDOW:]
     elif response.status in (301, 302, 303, 307, 308) and response.headers.get("location"):
         location = response.headers["location"]
-        if urllib.parse.urlsplit(location).scheme != "https":
-            raise Unavailable("the log's download URL isn't https")
+        if not _log_host(location):
+            raise Unavailable("the log's download URL isn't https on GitHub's log hosts")
         body = fetch(location)
     else:
         raise Unavailable(f"GitHub answered {response.status}")
     return body.decode("utf-8", errors="replace")
+
+
+def _log_host(url: str) -> bool:
+    """Whether `url` is https on one of GitHub's log hosts."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    return parts.scheme == "https" and host.endswith(LOG_HOSTS)
 
 
 def clean(text: str) -> str:

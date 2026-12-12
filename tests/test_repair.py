@@ -12,7 +12,7 @@ from sdlc.dependabot import Response
 REPO = "alanta/azure-egress-proxy-scratch"
 READ = "github_pat_read-only-token-for-tests"
 MACHINE = "ghp_machine-token-for-tests"
-SIGNED = "https://results.example.invalid/job"
+SIGNED = "https://pipelines.actions.githubusercontent.com/job"
 
 
 def runs(*pairs):
@@ -30,7 +30,7 @@ class Logs:
         self.reads = []
         self.downloads = []
 
-    def get(self, url, token):
+    def get(self, url, token, max_bytes=None):
         assert token == READ
         self.reads.append(url)
         job = int(url.split("/actions/jobs/")[1].split("/")[0])
@@ -88,16 +88,71 @@ def test_a_run_without_an_id_has_no_output():
     "answer",
     [
         Response(403, {}, b'{"message": "Must have admin rights to Repository."}'),
-        Response(302, {"location": "http://results.example.invalid/job"}, b""),
+        Response(302, {"location": "http://pipelines.actions.githubusercontent.com/job"}, b""),
+        Response(302, {"location": "https://results.example.invalid/job"}, b""),
+        Response(302, {"location": "https://evilactions.githubusercontent.com/job"}, b""),
+        Response(302, {"location": "https://x.blob.core.windows.net.evil.test/job"}, b""),
         Response(302, {}, b""),
     ],
-    ids=["refused", "not-https", "no-location"],
+    ids=["refused", "not-https", "other-host", "lookalike", "suffix-host", "no-location"],
 )
 def test_a_refused_or_odd_answer_is_unavailable(answer):
     logs = Logs({})
-    logs.get = lambda url, token: answer
+    logs.get = lambda url, token, **kwargs: answer
     checks, state = output(runs(("build", "failure")), logs)
     assert checks[0]["output"] is None and state == repair.UNAVAILABLE and logs.downloads == []
+
+
+def test_the_redirect_may_go_to_githubs_log_hosts_only():
+    for host in ("a.actions.githubusercontent.com", "x.blob.core.windows.net"):
+        logs = Logs({1: b"x"})
+        logs.get = lambda url, token, host=host, **kw: Response(
+            302, {"location": f"https://{host}/1"}, b""
+        )
+        checks, _ = output(runs(("build", "failure")), logs)
+        assert checks[0]["output"] == "x"
+
+
+def test_a_log_answered_inline_is_bounded_in_bytes(monkeypatch):
+    from sdlc import dependabot
+
+    seen = []
+
+    def long(url, token, max_bytes=None):
+        seen.append(max_bytes)
+        raise dependabot.TooLong("too long")
+
+    logs = Logs({})
+    logs.get = long
+    checks, state = output(runs(("build", "failure")), logs)
+    assert seen == [repair.LOG_DOWNLOAD]
+    assert checks[0]["output"] is None and state == repair.UNAVAILABLE
+
+
+def test_get_reads_at_most_max_bytes(monkeypatch):
+    from sdlc import dependabot
+
+    class Answer:
+        status = 200
+        headers = ()
+
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=None):
+            return self.body if n is None else self.body[:n]
+
+    monkeypatch.setattr(dependabot._OPENER, "open", lambda request, timeout: Answer(b"x" * 10))
+    assert dependabot.get("https://api.github.com/x", "t").body == b"x" * 10
+    assert dependabot.get("https://api.github.com/x", "t", max_bytes=10).body == b"x" * 10
+    with pytest.raises(dependabot.TooLong):
+        dependabot.get("https://api.github.com/x", "t", max_bytes=9)
 
 
 def test_a_download_that_fails_is_unavailable():
@@ -202,6 +257,31 @@ def test_download_keeps_the_tail_and_refuses_a_log_too_long(monkeypatch):
         repair.download(SIGNED)
 
 
+def test_download_is_bounded_in_total_time(monkeypatch):
+    class Slow:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n):
+            return b"x"  # a trickle that never ends
+
+    now = [0.0]
+
+    def clock():
+        now[0] += 10
+        return now[0]
+
+    monkeypatch.setattr(repair.time, "monotonic", clock)
+    monkeypatch.setattr(repair._OPENER, "open", lambda request, timeout: Slow())
+    with pytest.raises(repair.Unavailable, match="took longer than 30 seconds"):
+        repair.download(SIGNED)
+
+
 def git(cwd, *args):
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
@@ -256,7 +336,7 @@ def test_a_broken_answer_is_unavailable():
 
     logs = Logs({})
 
-    def cut(url, token):
+    def cut(url, token, **kwargs):
         raise http.client.IncompleteRead(b"")
 
     logs.get = cut
