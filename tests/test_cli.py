@@ -46,6 +46,22 @@ def test_scan_of_an_unknown_ref_fails_without_a_record(monkeypatch, capsys):
     assert "no branch or tag named 'nope'; no record written" in capsys.readouterr().err
 
 
+# A day inside the update window (days 1-7 of the month), so the scans select the same units
+# whenever the tests run.
+SCAN_DAY = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+
+
+def _pinned_datetime(now):
+    """`datetime` as the CLI sees it, with `now()` fixed."""
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    return Pinned
+
+
 @pytest.fixture
 def offline_scan(monkeypatch, tmp_path):
     """Run `scan` against an empty checkout, with Renovate and the native queries faked."""
@@ -78,6 +94,7 @@ def offline_scan(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "resolve", lambda repo, ref: Revision(repo, ref, "a" * 40))
     monkeypatch.setattr(cli, "checkout", fake_checkout)
+    monkeypatch.setattr(cli, "datetime", _pinned_datetime(SCAN_DAY))
     monkeypatch.setattr(renovate, "run", fake_run)
     monkeypatch.setattr(renovate, "validate", lambda text: [])
     # The fake checkout isn't a git repository, and coverage lists the files git tracks.
