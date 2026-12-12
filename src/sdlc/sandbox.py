@@ -42,6 +42,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -49,6 +50,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from types import TracebackType
+from typing import IO
 
 from sdlc.native import CONTAINER_TMP, container_runtime
 from sdlc.subject import SubjectError, _git, child_env
@@ -79,6 +81,12 @@ PROXY_VARIABLES = (
 NO_PROXY = "localhost,127.0.0.1,::1"
 
 READY = "Accepting connections"
+# How much of each of the proxy log's streams is read. The agent's requests fill the log, so
+# it is bounded; a log that is longer makes what the proxy refused unknown, never a clean list.
+PROXY_LOG_BYTES = 5 * 1024 * 1024
+PROXY_LOG_TOO_LONG = (
+    f"the proxy's log is longer than {PROXY_LOG_BYTES} bytes, so what it refused is unknown"
+)
 # tinyproxy's own log lines of a refusal: the target refused by the allowlist, or the port of
 # a CONNECT refused by `ConnectPort`. Anchored to the line's level and time, so a request
 # line that quotes this text isn't one. A target can't hold a line break, but it can hold a
@@ -493,28 +501,38 @@ class Sandbox:
         return Result(result.returncode, stdout, stderr)
 
     def proxy_log(self) -> str:
-        """The proxy's log, redacted. The requests in it are the agent's: untrusted text."""
-        return redact(self._proxy_output(), self._secrets)
+        """The proxy's log, redacted, up to PROXY_LOG_BYTES of each stream. The requests in it
+        are the agent's: untrusted text."""
+        return redact(self._proxy_output()[0], self._secrets)
 
     def refused(self) -> list[str]:
-        """The hosts the proxy refused so far, each once, in order (see `refused_hosts`)."""
-        return refused_hosts(self._proxy_output(), self._secrets)
+        """The hosts the proxy refused so far, each once, in order (see `refused_hosts`).
+        Raises SandboxError when the log is too long to read whole: unknown, never a list."""
+        log, complete = self._proxy_output()
+        if not complete:
+            raise SandboxError(PROXY_LOG_TOO_LONG)
+        return refused_hosts(log, self._secrets)
 
     def refused_when_stopped(self) -> list[str]:
         """The hosts the proxy refused, read once the proxy has stopped, so its log is flushed
         and complete. After this the sandbox runs nothing more. Raises SandboxError when the
-        proxy can't be stopped or its log read: what it refused is then unknown, never none."""
+        proxy can't be stopped or its log read whole: what it refused is then unknown, never
+        none."""
         if not self.proxy_url:
             raise SandboxError("the sandbox isn't started")
         _call(self.runtime, "stop", "--time", "10", self.proxy_name, what="stop the proxy")
         self.proxy_url = ""
-        return refused_hosts(self._proxy_output(check=True), self._secrets)
+        log, complete = self._proxy_output(check=True)
+        if not complete:
+            raise SandboxError(PROXY_LOG_TOO_LONG)
+        return refused_hosts(log, self._secrets)
 
-    def _proxy_output(self, *, check: bool = False) -> str:
-        result = _call(
-            self.runtime, "logs", self.proxy_name, check=check, what="read the proxy log"
-        )
-        return result.stdout + "\n" + result.stderr
+    def _proxy_output(self, *, check: bool = False) -> tuple[str, bool]:
+        """The proxy's log, its stdout and then its stderr, and whether it was read whole."""
+        code, stdout, stderr, complete = _read_logs(self.runtime, self.proxy_name, PROXY_LOG_BYTES)
+        if check and complete and code != 0:
+            raise SandboxError(f"couldn't read the proxy log: {_last_line(stderr or stdout)}")
+        return stdout + "\n" + stderr, complete
 
     def tools(self) -> list[dict[str, str]]:
         if self.agent is None or self.proxy is None:
@@ -546,6 +564,46 @@ def _call(
         doing = what or f"{runtime} {' '.join(args[:2])}"
         raise SandboxError(f"couldn't {doing}: {_last_line(result.stderr or result.stdout)}")
     return result
+
+
+def _read_logs(runtime: str, container: str, limit: int) -> tuple[int, str, str, bool]:
+    """A container's log as `<runtime> logs` gives it: the exit code, stdout and stderr, each
+    read up to `limit` bytes, and whether both were read whole. A stream that is longer stops
+    the command, so no more than that is ever held."""
+    try:
+        process = subprocess.Popen(  # noqa: S603 - the configured container runtime
+            [runtime, "logs", container],
+            env=child_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as error:
+        raise SandboxError(f"the container runtime couldn't start: {error}") from error
+    read: dict[str, bytes] = {}
+    cut = threading.Event()
+
+    def drain(name: str, stream: IO[bytes]) -> None:
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            cut.set()
+            process.kill()  # the other stream then ends too
+            data = data[:limit]
+        read[name] = data
+
+    assert process.stdout is not None and process.stderr is not None  # noqa: S101 - PIPEs
+    threads = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    code = process.wait()
+    process.stdout.close()
+    process.stderr.close()
+    decoded = [read.get(n, b"").decode("utf-8", errors="replace") for n in ("stdout", "stderr")]
+    return code, decoded[0], decoded[1], not cut.is_set()
 
 
 def _unreadable(error: OSError) -> None:

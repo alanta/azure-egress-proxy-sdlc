@@ -150,6 +150,12 @@ def test_the_runtime_gets_no_credential_but_the_token():
     }
 
 
+def logs_through_run(runtime, container, limit):
+    """The proxy's log read through subprocess.run, as a test replaces it: read whole."""
+    result = sandbox.subprocess.run([runtime, "logs", container])
+    return result.returncode, result.stdout, result.stderr, True
+
+
 def started(monkeypatch, calls, stdout="out", stderr=""):
     """A Sandbox that believes it is started, with subprocess.run recorded."""
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
@@ -159,6 +165,7 @@ def started(monkeypatch, calls, stdout="out", stderr=""):
         return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "_read_logs", logs_through_run)
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
     box.proxy_url = "http://10.0.0.2:8888"
@@ -409,6 +416,29 @@ printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "ok.
     assert result.stderr == "c\ufffd\n"
     assert "x\ufffd.example:443" in box.proxy_log()
     assert box.refused() == ["[not a host name]", "ok.example:443"]
+
+
+def test_a_proxy_log_too_long_to_read_whole_makes_refusals_unknown(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+    monkeypatch.undo()  # the real log reader, on a runtime that writes more than it reads
+    monkeypatch.setattr(sandbox, "PROXY_LOG_BYTES", 1000)
+    refusal_line = (
+        'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "ok.example:443"'
+    )
+    box.runtime = fake_runtime(
+        tmp_path,
+        f"""printf '%s\n' '{refusal_line}'
+i=0; while [ $i -lt 100000 ]; do echo 'GET http://example.com/ HTTP/1.1'; i=$((i+1)); done""",
+    )
+    assert len(box.proxy_log()) <= 1000 + 1
+    with pytest.raises(SandboxError, match="longer than"):
+        box.refused()
+    with pytest.raises(SandboxError, match="longer than"):
+        box.refused_when_stopped()
+    # Within the bound, the same log is read whole.
+    monkeypatch.setattr(sandbox, "PROXY_LOG_BYTES", 10_000_000)
+    box.proxy_url = "http://10.0.0.2:8888"
+    assert box.refused_when_stopped() == ["ok.example:443"]
 
 
 def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
