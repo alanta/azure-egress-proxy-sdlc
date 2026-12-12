@@ -1,7 +1,11 @@
-"""The agent's step (design decision 5): Claude Code applies a breaking unit in the sandbox, and
-the host takes back only what it can vouch for, then commits it as the agent's step.
+"""The agent's step (design decision 5): Claude Code applies a breaking unit, or repairs a
+delivered change whose CI failed, in the sandbox, and the host takes back only what it can
+vouch for, then commits it as the agent's step. An apply and a repair differ only in their
+prompt, their role and the `Sdlc-Repair` trailer of their commit; everything below holds for
+both, through the same code (`_attempt`).
 
-The prompt is rendered from a template in `prompts/`, with the unit as JSON data between
+The prompt is rendered from a template in `prompts/` (`apply` or `repair`), with the unit, and
+for a repair the diff and the failed checks' output (`sdlc.repair`), as JSON data between
 markers; its hash is recorded with the step. The model is pinned (`MODEL`), and so are the
 Claude Code version and the image, which the record names by digest.
 
@@ -72,6 +76,7 @@ from sdlc.subject import SAFE, SubjectError, _git, git_env
 
 MODEL = "claude-sonnet-5-5"
 APPLY = "apply"
+REPAIR = "repair"
 # How long one run may take, and what it may spend, before Claude Code or the host stops it.
 TIMEOUT = 45 * 60
 MAX_BUDGET_USD = "5"
@@ -186,11 +191,18 @@ class PromptError(ValueError):
     """The unit can't be given to the agent as it is."""
 
 
-def prompt(name: str, unit: dict[str, Any], inventory: list[dict[str, Any]]) -> str:
-    """The prompt for a unit: the template, with the unit as JSON data between its markers.
-    The data is the unit's name, reasons, targets with the declarations the scan recorded
-    for them, and evidence; never upstream text such as release notes. `<`, `>` and `&` are
-    escaped in the JSON, so no value can close the markers.
+def prompt(
+    name: str,
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    failure: dict[str, Any] | None = None,
+) -> str:
+    """The prompt for a unit: the template, with the unit as JSON data between its markers,
+    and for a repair the failure (`failure`: the diff and the failed checks' output, bounded
+    by `sdlc.repair`) between its own. The data is the unit's name, reasons, targets with the
+    declarations the scan recorded for them, and evidence; never upstream text such as release
+    notes. `<`, `>` and `&` are escaped in the JSON, so no value can close the markers, and
+    the placeholders are filled in one pass, so no value can fill another.
 
     Strings from upstream are bounded: a target's dependency or version longer than
     PROMPT_TEXT raises PromptError, since a cut version would be wrong; in the evidence, a
@@ -220,10 +232,21 @@ def prompt(name: str, unit: dict[str, Any], inventory: list[dict[str, Any]]) -> 
         "targets": targets,
         "evidence": _bounded(unit.get("evidence", {})),
     }
-    text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True)
+    values = {"unit": _data(data)}
+    if failure is not None:
+        values["failure"] = _data(failure)
+    return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), template(name))
+
+
+PLACEHOLDER = re.compile(r"\{(unit|failure)\}")
+
+
+def _data(value: Any) -> str:
+    """The value as JSON that no string in it can end: ASCII, with `<`, `>` and `&` escaped."""
+    text = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True)
     for raw, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
         text = text.replace(raw, escaped)
-    return template(name).replace("{unit}", text)
+    return text
 
 
 def _bounded(value: Any) -> Any:
@@ -345,11 +368,51 @@ def apply_unit(
     Any error but the agent's own resets the checkout and is raised again, except a sandbox
     that couldn't be started, which refuses the unit without a step. A run that ended in an
     error other than the agent's own stop refuses it with a step without `failed`."""
+    return _attempt(
+        checkout, unit, inventory, base, APPLY, None, token, tuple(known_tokens), runner
+    )
+
+
+def repair_unit(
+    checkout: Path,
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    base: str,
+    failure: dict[str, Any],
+    *,
+    token: str,
+    known_tokens: Iterable[str] = (),
+    runner: Runner = run_in_sandbox,
+) -> Applied | Refused:
+    """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
+    holds `failure` (the diff and the failed checks' output). The checkout is on the unit's
+    branch at the delivered change, built on the scanned commit `base`. What the agent left is
+    taken back against the delivered change, exactly as for an apply, and committed as the
+    agent's repair step, with `Sdlc-Repair: true`."""
+    return _attempt(
+        checkout, unit, inventory, base, REPAIR, failure, token, tuple(known_tokens), runner
+    )
+
+
+def _attempt(
+    checkout: Path,
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    base: str,
+    role: str,
+    failure: dict[str, Any] | None,
+    token: str,
+    known_tokens: tuple[str, ...],
+    runner: Runner,
+) -> Applied | Refused:
+    """One run of the agent in its role, with everything decision 5 enforces: the prompt as
+    data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
+    and git-steering rules, and the host's commit."""
     first = unit["targets"][0]["dependency"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
     try:
-        text = prompt(APPLY, unit, inventory)
+        text = prompt(role, unit, inventory, failure)
     except PromptError as error:
         return Refused(_stopped(f"the unit can't be given to the agent: {error}", first), None)
     session = str(uuid.uuid4())
@@ -364,7 +427,7 @@ def apply_unit(
                 result, own_stop = {"error": ran.error or "the agent didn't run"}, ran.timed_out
             step = {
                 "kind": "agent",
-                "role": "apply",
+                "role": role,
                 "model": MODEL,
                 "image": ran.image,
                 "claude_code_version": ran.claude_code_version,
@@ -406,11 +469,11 @@ def apply_unit(
     try:
         committed = commit_step(
             checkout,
-            f"Apply {unit['name']} (agent)",
+            f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)",
             step,
             base,
             unit["targets"],
-            False,
+            role == REPAIR,
             reasons=unit["reasons"],
         )
     except BranchError:
