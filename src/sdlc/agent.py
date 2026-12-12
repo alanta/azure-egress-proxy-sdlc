@@ -22,9 +22,9 @@ Everything the agent leaves behind is untrusted:
   with the same target, or one of the files that steer git (`.gitattributes`, `.gitmodules`,
   `.lfsconfig`) with the same content. So the subject's own root `.gitattributes` passes, and
   any change to it, its removal included, refuses the unit.
-- A name that isn't valid UTF-8, more than MAX_FILES files, a file over MAX_FILE_BYTES or more
-  than MAX_TOTAL_BYTES in all refuses the unit. A file the agent added is committed
-  non-executable, unless the base has that path executable.
+- A name that isn't valid UTF-8, more than MAX_FILES files (those not taken back included), a
+  file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses the unit. A file the
+  agent added is committed non-executable, unless the base has that path executable.
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
   line with the old version replaced by the new (`check.beyond_targets`). Any other change to
@@ -446,14 +446,15 @@ def take_back(
     the targets' versions on `workflow_lines`, or a submodule in the base, which the copy-back
     doesn't handle. Raises SubjectError when git fails on the host's checkout."""
     allowed, rejected = sandbox.regular_files(work)
+    # What isn't taken counts too: each is compared with the base, and may be named.
+    if len(allowed) + len(rejected) > MAX_FILES:
+        raise _Refusal(f"the agent left more than {MAX_FILES} files, counting those not taken")
     for path in (*allowed, *rejected):
         name = path.as_posix()
         if not _utf8(name):
             raise _Refusal("a file's name isn't valid UTF-8")
         if any(t in name for t in tokens):
             raise _Refusal("a file's name holds the value of a token given to the sandbox")
-    if len(allowed) > MAX_FILES:
-        raise _Refusal(f"the agent left {len(allowed)} files, more than {MAX_FILES}")
     base = _base_tree(checkout)
     if any(mode == GITLINK_MODE for mode, _ in base.values()):
         raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")

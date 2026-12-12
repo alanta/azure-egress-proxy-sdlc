@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from sdlc import agent, branch
+from sdlc import agent, branch, sandbox
 from sdlc.apply import APPLY_FAILED
 from sdlc.sandbox import Result, SandboxError
 
@@ -552,7 +552,7 @@ def test_a_new_file_is_never_executable_and_a_base_executable_stays_so(checkout)
 @pytest.mark.parametrize(
     ("limit", "value", "said"),
     [
-        ("MAX_FILES", 5, "files, more than 5"),
+        ("MAX_FILES", 5, "more than 5 files"),
         ("MAX_FILE_BYTES", 30, "a file of more than 30 bytes"),
         ("MAX_TOTAL_BYTES", 100, "more than 100 bytes"),
     ],
@@ -569,6 +569,25 @@ def test_too_much_left_behind_refuses_the_unit(checkout, monkeypatch, limit, val
     made = run(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert said in made.stopped.stopped["detail"]
+    assert unchanged(checkout, base)
+
+
+def test_files_not_taken_back_count_toward_the_limit(checkout, monkeypatch):
+    # The files taken back stay under the limit; with the symlinks they are over it.
+    taken = len(sandbox.regular_files(checkout)[0])
+    monkeypatch.setattr(agent, "MAX_FILES", taken + 5)
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        for i in range(10):
+            os.symlink("Dockerfile", workspace / f"link{i}")
+
+    made = run(checkout, Fake(change))
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"] == (
+        f"refused: the agent left more than {taken + 5} files, counting those not taken"
+    )
     assert unchanged(checkout, base)
 
 
