@@ -101,17 +101,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--agent-unit",
         action="append",
         metavar="UNIT",
-        help="Give the agent only this breaking unit when it needs a change; repeat for more. "
-        "Other breaking units that need one are reported as no applier yet. Without it, the "
-        "agent gets every breaking unit.",
+        help="Give the agent only this unit: a breaking unit that needs a change, or the "
+        "repair of a unit whose CI failed; repeat for more. The agent's other work is deferred "
+        "to a later run. Without it, the agent gets every breaking unit and repair.",
     )
     prepare.add_argument(
         "--max-agent-units",
         type=_count,
         default=MAX_AGENT_UNITS,
         metavar="N",
-        help="Give the agent at most N breaking units in this run, in the selection's order "
-        f"(default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a later run.",
+        help="Give the agent at most N units in this run, breaking units and repairs, in the "
+        f"selection's order (default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a "
+        "later run.",
     )
     return parser
 
