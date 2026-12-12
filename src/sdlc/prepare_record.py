@@ -282,8 +282,6 @@ def _closed_problems(unit: dict[str, Any], path: str) -> list[str]:
     targets = found["targets"]
     if targets is not None and canonical_targets(targets) != canonical_targets(unit["targets"]):
         problems.append(f"{path}.targets: not the unit's, yet the closed PR is respected")
-    if found["closed_by"] == "maintainer" and "pr" not in found:
-        problems.append(f"{path}.pr: closed by the maintainer, yet no PR is named")
     if "pr" not in found and (targets is not None or found["closed_by"] != "unknown"):
         problems.append(f"{path}: no PR is named, yet who closed it or its targets are known")
     return problems
