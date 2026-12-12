@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 from dataclasses import replace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
@@ -341,7 +341,10 @@ class FakeGitHub:
         self.fail: dict[str, Response] = {}
         # The fork's Actions permissions, as GitHub answers for them.
         self.actions = {"enabled": False, "sha_pinning_required": False}
-        self.comments: dict[int, list[str]] = {}
+        # A comment is its body, written by the machine account, or (author, body).
+        self.comments: dict[int, list[str | tuple[str, str]]] = {}
+        # How many items the scan's listings give a page; None gives them all at once.
+        self.page_size: int | None = None
         # The head commit of a branch on the fork, where a test has a fork.
         self.head_of = lambda branch: "0" * 40
         self.pinned_head = None  # a head GitHub reports whatever the fork has
@@ -392,6 +395,27 @@ class FakeGitHub:
         pr["merged_at"] = "2026-12-12T10:00:00Z" if merged else None
         self.events.setdefault(number, []).append({"event": "closed", "actor": {"login": by}})
 
+    def comment_list(self, number):
+        return [
+            {"user": {"login": ACCOUNT}, "body": each}
+            if isinstance(each, str)
+            else {"user": {"login": each[0]}, "body": each[1]}
+            for each in self.comments.get(number, [])
+        ]
+
+    def paged(self, parts, items):
+        """One page of the items, with GitHub's Link header to the next, once page_size is set."""
+        if self.page_size is None:
+            return ok(items)
+        page = int(parse_qs(parts.query).get("page", ["1"])[0])
+        size = self.page_size
+        headers = {}
+        if page * size < len(items):
+            query = {k: v[0] for k, v in parse_qs(parts.query).items()} | {"page": str(page + 1)}
+            url = f"https://api.github.com{parts.path}?{urlencode(query)}"
+            headers["link"] = f'<{url}>; rel="next"'
+        return Response(200, headers, json.dumps(items[(page - 1) * size :][:size]).encode())
+
     def listing(self, read_token):
         """GitHub's lists of PRs, and of a PR's events and comments, read with the scan's
         token. Without a head, only open PRs are asked for."""
@@ -405,25 +429,23 @@ class FakeGitHub:
                     return answer
             number = path.split("/")[-2] if "/issues/" in path else None
             if path == f"/repos/{SUBJECT}/issues/{number}/events":
-                return ok(self.events.get(int(number), []))
+                return self.paged(parts, self.events.get(int(number), []))
             if path == f"/repos/{SUBJECT}/issues/{number}/comments":
-                bodies = self.comments.get(int(number), [])
-                return ok([{"user": {"login": ACCOUNT}, "body": body} for body in bodies])
+                return self.paged(parts, self.comment_list(int(number)))
             assert path == f"/repos/{SUBJECT}/pulls"
             query = parse_qs(parts.query)
             if "head" not in query:
                 assert query["state"] == ["open"]
                 return ok([self.view(pr) for pr in self.prs.values() if pr["state"] == "open"])
             assert query["state"] == ["all"]
-            owner, branch = query["head"][0].split(":")
+            # GitHub filters by the head's owner too, but a test may leave it to the code.
+            _, branch = query["head"][0].split(":")
             found = [
                 self.view(pr)
                 for pr in sorted(self.prs.values(), key=lambda pr: -pr["number"])
-                if pr["head"]["ref"] == branch
-                and pr["base"]["ref"] == query["base"][0]
-                and pr["head"]["repo"]["owner"]["login"] == owner
+                if pr["head"]["ref"] == branch and pr["base"]["ref"] == query["base"][0]
             ]
-            return ok(found)
+            return self.paged(parts, found)
 
         return get
 
@@ -465,8 +487,7 @@ class FakeGitHub:
         if method == "GET" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
             number = int(path.split("/")[-2])
             page = int(parse_qs(parts.query).get("page", ["1"])[0])
-            bodies = self.comments.get(number, []) if page == 1 else []
-            return ok([{"user": {"login": ACCOUNT}, "body": body} for body in bodies])
+            return ok(self.comment_list(number) if page == 1 else [])
         if method == "POST" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
             number = int(path.split("/")[-2])
             self.comments.setdefault(number, []).append(payload["body"])

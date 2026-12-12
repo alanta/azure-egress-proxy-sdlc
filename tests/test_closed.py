@@ -290,3 +290,64 @@ def test_who_closed_a_pr_is_read_from_its_last_close(repos):
     assert closed._closer(reader, 1) is None
     github.events[1].append({"event": "closed", "actor": {"login": MAINTAINER}})
     assert closed._closer(reader, 1) == ("maintainer", "closed by the maintainer")
+
+
+def reader_of(github):
+    return closed.Reader("alanta/demo", "", ACCOUNT, "main", READ_TOKEN, github.listing(READ_TOKEN))
+
+
+def test_a_closing_comment_by_someone_else_isnt_the_systems_close(repos):
+    github = FakeGitHub()
+    github.events[1] = [{"event": "closed", "actor": {"login": ACCOUNT}}]
+    github.comments[1] = [(MAINTAINER, "<!-- sdlc:closing -->\nClosed")]
+    found = closed._closer(reader_of(github), 1)
+    assert found is not None and found[0] == "unknown"
+    assert "without the system's closing comment" in found[1]
+    github.comments[1].append((ACCOUNT, "<!-- sdlc:closing -->\nClosed"))
+    assert closed._closer(reader_of(github), 1) is None
+
+
+def test_a_pr_from_another_owner_with_the_same_branch_isnt_the_units(repos):
+    github = FakeGitHub()
+    github.add(1, f"sdlc/{UNIT}", owner="someone", state="closed")
+    github.add(2, f"sdlc/{UNIT}", owner=ACCOUNT, state="closed")
+    github.add(3, f"sdlc/{UNIT}", owner="someone")
+    reader = reader_of(github)
+    assert [pr["number"] for pr in closed._prs(reader, UNIT)] == [2]
+    assert not closed._from(github.view(github.prs[1]), reader, f"sdlc/{UNIT}")
+    assert closed._from(github.view(github.prs[2]), reader, f"sdlc/{UNIT}")
+
+
+def test_listings_spread_over_pages_are_read_in_full(repos):
+    github = FakeGitHub()
+    github.page_size = 2
+    for number in range(1, 6):
+        github.add(number, f"sdlc/{UNIT}", state="closed")
+    github.events[5] = [{"event": "labeled", "actor": {"login": MAINTAINER}}] * 3 + [
+        {"event": "closed", "actor": {"login": ACCOUNT}}
+    ]
+    github.comments[5] = [(MAINTAINER, "x")] * 3 + ["<!-- sdlc:closing -->\nClosed"]
+    reader = reader_of(github)
+    assert sorted(pr["number"] for pr in closed._prs(reader, UNIT)) == [1, 2, 3, 4, 5]
+    assert closed._closer(reader, 5) is None  # the close and its comment are on the last page
+
+
+def test_a_page_that_fails_is_unknown_and_respected(repos):
+    github = FakeGitHub()
+    github.page_size = 1
+    github.add(1, f"sdlc/{UNIT}", state="closed")
+    github.add(2, f"sdlc/{UNIT}", state="closed")
+    github.events[2] = [{"event": "closed", "actor": {"login": ACCOUNT}}] * 2
+    github.comments[2] = ["<!-- sdlc:closing -->\nClosed"] * 2
+    listing = github.listing(READ_TOKEN)
+
+    def second_page_fails(url, token):
+        return Response(502, {}, b"{}") if "page=2" in url else listing(url, token)
+
+    reader = closed.Reader("alanta/demo", "", ACCOUNT, "main", READ_TOKEN, second_page_fails)
+    found = closed.respected(None, reader, UNIT, [])
+    assert found is not None and found.closed_by == "unknown" and found.pr is None
+    assert "couldn't all be listed" in found.detail
+    for number in (1, 2):
+        found = closed._closer(reader, number)
+        assert found is not None and found[0] == "unknown"

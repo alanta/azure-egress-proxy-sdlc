@@ -995,7 +995,7 @@ def test_schema_rejects_a_closed_pr(record, change, expected):
         ),
         (
             lambda u: u["closed_pr"].pop("pr"),
-            "closed by the maintainer, yet no PR is named",
+            "no PR is named, yet who closed it or its targets are known",
         ),
         (
             lambda u: u.update(closed_pr={"closed_by": "unknown", "targets": u["targets"]}),
