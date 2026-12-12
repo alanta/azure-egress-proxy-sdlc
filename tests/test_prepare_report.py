@@ -245,6 +245,7 @@ def test_untrusted_text_is_escaped_in_every_free_text_field(record):
 def test_a_repair_says_what_the_agent_got_and_how_it_ended(record):
     sec = sections(render(record))["go-1.25"]
     assert "- Repair: made this run, and its change passed its check" in sec
+    assert "sdlc/go-1.25, repaired (pushed)" in sec
     assert "  - failed checks given: build (failure); the agent got every failed check's" in sec
     sec = sections(render(record))["golang.org-x-crypto"]
     assert "- Repair: none, the branch already carries a repair" in sec
@@ -265,6 +266,9 @@ def test_a_failed_repair_shows_its_check(record):
         "check": failed["check"]
         | {"result": "failed", "failures": [{"kind": "unknown", "detail": "no inventory"}]},
     }
+    failed["steps"][-1] |= {"this_run": True, "failed": "check_failed"}
+    failed["branch"]["state"] = "marked"
     sec = sections(render(record))[failed["name"]]
     assert "- Repair: attempted this run, and failed: the repaired change failed" in sec
+    assert "kept, with the marker of this run's failed repair on top (pushed)" in sec
     assert "  - Check: failed;" in sec and "    - failure, unknown: no inventory" in sec

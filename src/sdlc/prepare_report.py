@@ -151,9 +151,12 @@ def _unit(unit: dict[str, Any]) -> list[str]:
         lines += _closed(unit["closed_pr"])
     if "branch" in unit:
         b = unit["branch"]
+        repaired = unit.get("repair", {}).get("state")
         state = {
-            "pushed": "rebuilt (pushed)",
-            "marked": "replaced by the marker of this run's failed attempt (pushed)",
+            "pushed": "repaired (pushed)" if repaired == "passed" else "rebuilt (pushed)",
+            "marked": "kept, with the marker of this run's failed repair on top (pushed)"
+            if repaired == "failed"
+            else "replaced by the marker of this run's failed attempt (pushed)",
         }.get(b["state"]) or f"unchanged, {_kept(unit)}"
         lines.append(
             f"- Branch: {text(b['name'])}, {state}, base {text(b['base'])}, "
