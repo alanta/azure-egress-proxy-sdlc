@@ -13,7 +13,7 @@ A step whose `failed` is set is a marker (`commit_marker`): an empty commit that
 agent attempt that failed, in the system's own words, so a later run with the same base and
 targets doesn't attempt it again. Its tree is its parent's, so nothing unchecked is ever
 pushed, and it is the branch's last commit: a failed apply is the branch's only step, and a
-failed repair (task 6.3) sits on the change it tried to repair.
+failed repair sits on the change it tried to repair, with `Sdlc-Repair: true`.
 
 A branch is only trusted when it is exactly what commit_step and commit_marker build: a line
 of step commits on its base, all naming the same base and targets, with steps that follow the

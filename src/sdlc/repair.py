@@ -1,4 +1,4 @@
-"""What a repair gives the agent besides the unit (task 6.3): the delivered change's diff and
+"""What a repair gives the agent besides the unit: the delivered change's diff and
 the failed checks' output.
 
 The output is untrusted: CI ran code that an agent or upstream wrote. It is read with the scan's

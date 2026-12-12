@@ -591,7 +591,7 @@ def test_an_empty_step_that_isnt_a_marker_is_unreadable(origin):
 
 
 def test_a_failed_repair_marker_sits_on_the_change_it_tried_to_repair(origin):
-    """Task 6.3 reuses the marker: a failed repair is an empty commit on the delivered change,
+    """A repair reuses the marker: a failed repair is an empty commit on the delivered change,
     with Sdlc-Repair true, so no further repair is attempted."""
     scanned, _ = build_and_push(origin, "batch-go")
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
