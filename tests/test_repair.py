@@ -249,3 +249,16 @@ def test_a_diff_git_cant_show_is_an_error(change):
     path, base, _ = change
     with pytest.raises(repair.SubjectError):
         repair.diff(Path(path), base, "0" * 40)
+
+
+def test_a_broken_answer_is_unavailable():
+    import http.client
+
+    logs = Logs({})
+
+    def cut(url, token):
+        raise http.client.IncompleteRead(b"")
+
+    logs.get = cut
+    checks, state = output(runs(("build", "failure")), logs)
+    assert checks[0]["output"] is None and state == repair.UNAVAILABLE

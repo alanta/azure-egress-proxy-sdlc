@@ -18,6 +18,7 @@ The diff is the delivered change against the scanned commit, from host git, cut 
 None of this reaches the record; it is put in the prompt as escaped JSON data.
 """
 
+import http.client
 import re
 import subprocess
 import unicodedata
@@ -96,7 +97,7 @@ def download(url: str) -> bytes:
             return tail
     except urllib.error.HTTPError as error:
         raise Unavailable(f"the log's download answered {error.code}") from error
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         raise Unavailable("the log couldn't be downloaded") from error
 
 
@@ -140,7 +141,7 @@ def _log(repository: str, job: int, token: str, get: Get, fetch: Download) -> st
     url = f"{API}/repos/{repository}/actions/jobs/{job}/logs"
     try:
         response = get(url, token)
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise Unavailable("GitHub's API couldn't be reached") from error
     if response.status == 200:
         body = response.body[-LOG_WINDOW:]
