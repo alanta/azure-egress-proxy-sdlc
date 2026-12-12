@@ -1,5 +1,8 @@
 """Shared test helpers."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
 AT = "2026-10-08T09:00:00+00:00"
@@ -49,3 +52,28 @@ def record_from():
         }
 
     return as_record
+
+
+ROOT = Path(__file__).parents[1]
+
+
+def _fixture_changes():
+    return subprocess.run(
+        ["git", "status", "--porcelain", "--ignored", "--", "fixtures/"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.fixture(scope="session", autouse=True)
+def fixtures_stay_untouched():
+    """Fail the run if a test writes into the committed fixtures, such as a stray `obj/`.
+
+    Tests that run tools on a fixture work on a copy in `tmp_path`.
+    """
+    yield
+    changes = _fixture_changes()
+    if changes:
+        pytest.fail(f"the fixtures differ from what is committed:\n{changes}", pytrace=False)
