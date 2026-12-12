@@ -1,0 +1,132 @@
+# Running a prepare
+
+How to run `sdlc prepare` on the subject and read what it writes. A prepare runs the scan ([running-a-scan.md](running-a-scan.md); read it first, as this document doesn't repeat it), then takes each selected unit through apply, check and delivery: its branch `sdlc/<unit>` goes to the machine account's fork, and a draft PR is opened or updated on the subject. It then reads the CI results of its PRs and closes PRs whose unit is no longer selected.
+
+It changes GitHub, unlike the scan. Try it first on the scratch repository, `alanta/azure-egress-proxy-scratch`, which has its own fork.
+
+## Before you start
+
+Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) applies. Run every command from the root of this repository. Besides that:
+
+- **A container runtime.** The scan's tools, the update tools and the agent's sandbox all run in containers. For podman, set `SDLC_CONTAINER_RUNTIME=podman`.
+- **The machine account.** `alanta-factory` owns the forks and opens the PRs. It is not a collaborator on the subject and owns nothing but its forks. Another account can be used with `--fork-account` or `SDLC_FORK_ACCOUNT`.
+- **A fork with GitHub Actions disabled.** The fork of the subject (`alanta-factory/azure-egress-proxy`; for the scratch repository `alanta-factory/azure-egress-proxy-scratch`) receives code an agent wrote. With Actions on, that code could run there with the fork's token, so the fork must have it off. Disable it under the fork's Settings, Actions, General, "Disable actions", or:
+
+  ```bash
+  gh api -X PUT repos/alanta-factory/azure-egress-proxy/actions/permissions -F enabled=false
+  ```
+
+  (as the machine account, or a token of its own). Every run asks GitHub before its first push and pushes nothing unless the answer says Actions is off; an answer that can't be read counts as on. The unit is then recorded as `delivery_failed`, with the reason.
+- **Three tokens**, all checked before anything runs. A missing one fails with `error: ... not set; nothing was scanned or written.`
+
+| Token | Variable | What it is |
+|---|---|---|
+| Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results, and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
+| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork and opens, updates and closes the PRs. |
+| Claude token | `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token, which goes to the agent's sandbox as its only credential. |
+
+The tokens are only ever in the environment of the process, never on disk or in a command line.
+
+## Providing the tokens
+
+Set the three variables yourself, or let `scripts/with-github-token.py --with machine,claude` set them for one command from the GNOME keyring. It reads one Login item per token, by label, and leaves alone a variable that is already set:
+
+| Token | Keyring label | Override |
+|---|---|---|
+| Scan | `azure-egress-proxy-sdlc read-only token` | `SDLC_GITHUB_TOKEN_LABEL` |
+| Machine account | `azure-egress-proxy-sdlc machine account token` | `SDLC_MACHINE_TOKEN_LABEL` |
+| Claude | `azure-egress-proxy-sdlc claude token` | `SDLC_CLAUDE_TOKEN_LABEL` |
+
+The script needs the system Python (`/usr/bin/python3`, with `python3-gi` and `gir1.2-secret-1`) for the `gi` module: run it directly, not through `uv run` or another Python. It takes no `--` separator: the command follows `--with machine,claude`. Its errors are the ones in [running-a-scan.md](running-a-scan.md#the-token).
+
+## Running it
+
+```bash
+SDLC_CONTAINER_RUNTIME=podman scripts/with-github-token.py --with machine,claude \
+  uv run sdlc prepare --repo alanta/azure-egress-proxy --ref main \
+  --trial-policy policies/azure-egress-proxy.renovate.json5 \
+  --fork-account alanta-factory --out runs
+```
+
+The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`; see [running-a-scan.md](running-a-scan.md#inputs)), and `--fork-account`, the machine account that owns the fork (default `$SDLC_FORK_ACCOUNT`, else `alanta-factory`). The scan prints its usual output first. A run takes minutes per unit, more with the agent, and the first run pulls and builds images.
+
+### Bounding the agent
+
+The agent does the work of breaking units (and repairs, below); it costs money and time, so a run bounds it:
+
+| Option | Meaning |
+|---|---|
+| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order. Default 2. `0` keeps the agent out. |
+| `--agent-unit NAME` | Give the agent only this unit; repeat for more. Without it, the agent gets every unit that needs it, up to the maximum. |
+
+A unit that needs the agent and doesn't get it is **deferred**: nothing is attempted, and the record says why (the cap, or `--agent-unit`). Run again to give it to the agent. Each agent run is also bounded: a budget of $5, and 45 minutes, per unit. An agent that stops at either has failed the attempt, and its marker is pushed (see below). Routine units use no agent, and a unit the agent's cap defers doesn't stop the others.
+
+## The first-run approval
+
+GitHub holds the CI of a PR from a fork until the subject's owner approves it, for an account that hasn't contributed before. Until then no check runs, and the record shows the unit's CI as `unknown` (outcome `checks_unknown`). Approve the runs on each PR's page ("Approve and run"), and run the prepare again: it reads the results then. How much needs approval is set under the subject's Settings, Actions, General, "Approval for running fork pull request workflows from contributors". After the approval, later PRs may run without one, depending on that setting.
+
+## What a run writes
+
+Beside the scan's record, in its run directory (`<out>/<owner>/<name>/<commit>/<UTC time>/`):
+
+```
+prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.v1.json`
+prepare.md     the report, rendered from prepare.json
+```
+
+The terminal ends with their paths. It exits 0 when both were written and nothing unexpected stopped the run, and 1 otherwise, with an `error:` line. Nothing is written when no unit was reached. When the run stopped part-way, the units not reached are recorded as stopped (outcome `apply_failed`, with the reason): PRs may already have been opened, and the record says which.
+
+## Reading `prepare.md`
+
+- **Summary:** how many units were selected, a count per outcome, and the counts of PRs closed, batch PRs left open and PRs not closed. If closing wasn't done, it says why and that nothing was closed.
+- **Units:** one section per unit, with its name and whether it is breaking. In it:
+  - *Outcome* and the PR link;
+  - *Delivery*: whether the push and the PR were made, and the error when one failed;
+  - *Target*: each dependency, from and to;
+  - *Branch*: the fork's branch, whether it was pushed, rebuilt, repaired or left as it was, its base commit and whether a repair is done;
+  - *Marker of the failed attempt*, *Repair* and *Stopped*, when they apply;
+  - *Steps*: the applier, or the agent with its role, model, Claude Code version, image, prompt hash, turns, cost and session, and the hosts the proxy refused;
+  - *Check*: the result, what was compared, failures, changed paths, transitive changes, Go directive raises and why it needs review;
+  - *CI*: the state and each check run.
+- **Closed PRs**, **Batch PRs left open** and **PRs not closed**: what happened to PRs of units that are no longer selected.
+
+An unknown is reported as unknown: a PR list, a CI state or a closer that couldn't be read says so, and is never read as success.
+
+## What to do with each outcome
+
+| Outcome | Meaning | What to do |
+|---|---|---|
+| `checks_passed` | The change passed its check, the draft PR exists and its CI passed. | Review the PR, then mark it ready and merge it. A `[needs review]` PR needs a real review (below). |
+| `checks_failed` | The PR's CI failed. If it hasn't been repaired, the next run repairs it once (below); a failure after a repair stays. | Read the failed checks in the PR and the record. Fix the PR by hand, or close it. |
+| `checks_pending` | CI hasn't finished. | Run again later. |
+| `checks_unknown` | CI state couldn't be established: no check has run (see the first-run approval) or it couldn't be read. | Approve the first run, or see the reason in the CI line; run again. |
+| `apply_failed` | The change couldn't be made: the applier found the current value not on its recorded line, or the agent failed or its files were refused. *Stopped* says why. | Read the reason. For an agent that stopped, a marker is pushed and the unit isn't attempted again for the same base and targets. |
+| `check_failed` | The change was made but failed its check (a target not reached, another dependency changed, lock drift), or the check couldn't tell. | Read the *Check* failures. Nothing unchecked is pushed. An open PR keeps its earlier checked change. |
+| `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. | Update it by hand. |
+| `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or Actions isn't off on the fork. *Delivery* gives the error. | Fix the cause (disable Actions on the fork, the token) and run again. |
+| `already_attempted` | The agent already failed on this base and these targets, and its marker is on the fork. The agent isn't called again. | Wait for a new base commit or new targets, or do the unit by hand. To retry anyway, delete the fork's branch `sdlc/<unit>`. |
+| `deferred` | The unit needs the agent, and the cap or `--agent-unit` kept it out (also a repair). | Run again with room for it. |
+| `closed_by_maintainer` | The unit's most recent PR was closed unmerged by someone else, or by someone this run couldn't tell, for the same targets. Nothing runs for it. | Nothing: the system respects it. See "Undoing" to let it handle the unit again. |
+
+### Marks and extras
+
+- **`[needs review]`** is in the PR title and body when the change touches `.github/`, `infra/`, `CODEOWNERS`, build or resolution files (`nuget.config`, `global.json`, Dockerfiles, MSBuild inputs and the like) beyond a version replaced on its recorded line, `scripts/`, or raises a Go directive, or when the agent made any part of it. Read those PRs as you would a change from a stranger.
+- **Marker commits.** After a failed agent attempt, an empty commit on the scanned commit is pushed to `sdlc/<unit>`, so that no PR is opened for it and the next run doesn't call the agent again for the same base and targets. It only ever follows a failure of the agent's own (its turns, budget or timeout, a refusal, a failed check). An error that may be transient (a container that couldn't run, an API error) leaves no marker, and the next run tries again.
+- **One repair.** For a delivered unit whose CI failed (`failure`, `timed_out`, `cancelled` or `startup_failure`), the next run gives the agent the diff and the failed checks' output, once. The repair goes through the same check, and the PR's CI is read on the run after. A failed repair leaves a marker on top of the change; the unit is then `checks_failed` for good. A repair counts toward `--max-agent-units`.
+- **Closed and gone PRs.** *Closed PRs* lists PRs of units the scan no longer selects (for instance the dependency is already at the target on `main`), closed with a comment giving the reason. The fork's branch stays.
+- **Batch PRs left open.** Outside the batch window (days 1 to 7) no batch unit is selected, so a batch PR is left as it is rather than closed.
+- **`prs_not_closed`.** A PR that stays open, with the reason: its branch doesn't say what its unit was, the scan couldn't evaluate or look up part of the unit, the PRs couldn't all be listed, or it was built on a newer commit than the run's. It means "not known to be gone". Look at it yourself.
+
+## Undoing and unblocking
+
+- **Let the system handle a unit again.** Reopen the closed PR. Its unit is then handled as usual: a PR that is open is updated, or rebuilt when the base or targets changed. A newer target version gets a new PR by itself.
+- **A closed PR that blocks.** When the head of a closed PR can't be read (for example someone pushed a commit to it), the unit counts as unchanged and stays blocked. Deleting its branch doesn't help. Reopen or merge that PR, or let a newer PR for the branch exist.
+- **A marker blocks retries** until the scanned commit or the targets change. To retry sooner, delete the branch `sdlc/<unit>` on the fork.
+- **`prepare.invalid.json`.** Written beside the scan's record instead of `prepare.json` when the record fails its schema; the errors are printed, the exit code is 1 and no report is written. It is a bug in the system, not in the subject. PRs may already have been pushed and opened, as the file shows. Don't rely on it for outcomes; check the PRs on GitHub, and report it with the file.
+
+## Safety rules
+
+- The system never pushes to the subject. It pushes only to the machine account's fork, and only after confirming Actions is off there.
+- PRs are drafts. Nothing is merged by the system.
+- Tokens are never written to disk or put in a command line, and the agent's sandbox holds only the Claude token, with no route out except an allowlisting proxy.
+- This repository is public: nothing non-public may be logged, and the agent's output is recorded only in the system's own words.
