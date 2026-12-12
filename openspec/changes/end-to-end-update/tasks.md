@@ -39,7 +39,7 @@ This change builds on `update-selection`. Start once that change is done, and st
 ## 7. Report and how-to
 
 - [x] 7.1 Render the prepare report: each unit with its outcome, PR link, steps and check result, and the "needs review" marks. Verify with `tests/test_report.py`-style tests that every part of a fixture prepare record appears.
-- [ ] 7.2 Write `docs/running-a-prepare.md`: the prerequisites (the machine account, its fork with Actions disabled, the tokens), how to run a prepare and bound the agent's units, how to read its report, the first-run approval, and what to do with each outcome. Verify that a fresh agent can follow it to run a prepare on the scratch repository.
+- [x] 7.2 Write `docs/running-a-prepare.md`: the prerequisites (the machine account, its fork with Actions disabled, the tokens), how to run a prepare and bound the agent's units, how to read its report, the first-run approval, and what to do with each outcome. Verify that a fresh agent can follow it to run a prepare on the scratch repository.
 
 ## 8. End-to-end
 
