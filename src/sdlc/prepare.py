@@ -97,6 +97,7 @@ REPAIR_UNITS_SPENT = (
     "deferred to a later run."
 )
 REPAIR_NOT_RUN = "the repair couldn't be made: {why}"
+REPAIR_CI_OTHER = "the failed CI is not of the branch's head, so the branch isn't repaired"
 REPAIR_AFTER_PUSH = (
     "the change was pushed this run, so it isn't repaired before the next run reads its CI again"
 )
@@ -489,8 +490,10 @@ def _repair(
     reads its CI. A repair that fails for the agent's own stop, a refusal or a check that
     failed definitely is remembered by a marker on top of the delivered change. Anything that
     may be transient leaves the branch as it is, and the next run repairs again."""
-    if entry["outcome"] != "checks_failed" or kept.repair or kept.commit != entry["ci"]["head"]:
+    if entry["outcome"] != "checks_failed" or kept.repair:
         return entry
+    if kept.commit != entry["ci"]["head"]:  # the failed CI isn't the kept branch's
+        return entry | {"repair": {"state": "not_run", "detail": REPAIR_CI_OTHER}}
     name = entry["name"]
     deferred = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
     if deferred is not None:

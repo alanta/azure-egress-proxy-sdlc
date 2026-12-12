@@ -132,7 +132,7 @@ def no_check_runs(url, token):
 
 
 CI_FIXTURES = Path(__file__).parent / "fixtures" / "ci"
-LOG_URL = "https://results.example.invalid/logs/201?signed=1"
+LOG_URL = "https://pipelines.actions.githubusercontent.com/logs/201?signed=1"
 
 
 class RecordedCI:
@@ -146,7 +146,7 @@ class RecordedCI:
         self.reads = []
         self.downloads = []
 
-    def get(self, url, token):
+    def get(self, url, token, max_bytes=None):
         assert token == READ_TOKEN  # never the machine token
         self.reads.append(url)
         if "/check-runs?" in url:
@@ -191,9 +191,9 @@ def run_whole(
     reading = github.listing(READ_TOKEN)
     ci = ci or RecordedCI(None)
 
-    def get(url, token):
+    def get(url, token, **kwargs):
         listed = "/pulls?" in url or "/issues/" in url
-        return reading(url, token) if listed else ci.get(url, token)
+        return reading(url, token) if listed else ci.get(url, token, **kwargs)
 
     run = prepare.Run(
         scan=scan,
@@ -1244,4 +1244,78 @@ def test_an_unexpected_error_in_a_repair_keeps_the_delivered_unit(repos, checked
     [unit] = run_once(repo, fork_path, github, scan, runs, runner=Fake(repair_fix), ci=recorded)
     assert unit["outcome"] == "checks_failed" and unit["repair"]["state"] == "not_run"
     assert "RuntimeError" in unit["repair"]["detail"] and runs[0].unexpected == [UNIT]
+    assert on_fork(fork_path) == head
+
+
+def test_a_failed_ci_of_another_head_is_a_repair_not_run(repos, checked, monkeypatch):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, head = delivered(repo, fork_path, github)
+    real = prepare.ci.read
+
+    def other_head(*args, **kwargs):
+        found, runs = real(*args, **kwargs)
+        return found | {"head": "0" * 40}, runs
+
+    monkeypatch.setattr(prepare.ci, "read", other_head)
+    fake = Fake(repair_fix)
+    recorded = RecordedCI("failed", {201: FAILED_LOG})
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
+    assert unit["outcome"] == "checks_failed" and fake.calls == []
+    assert unit["repair"] == {"state": "not_run", "detail": prepare.REPAIR_CI_OTHER}
+    assert on_fork(fork_path) == head
+
+
+@pytest.mark.parametrize(
+    "error, push, outcome",
+    [
+        (prepare.deliver.DeliveryError("the push failed"), "failed", "delivery_failed"),
+        (prepare.deliver.LeaseRefused("the branch moved"), "refused", "delivery_failed"),
+    ],
+    ids=["push-fails", "lease-refused"],
+)
+def test_a_passed_repair_whose_push_fails_is_recorded_as_a_failed_delivery(
+    repos, checked, monkeypatch, error, push, outcome
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, head = delivered(repo, fork_path, github)
+
+    def refused(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(prepare.deliver, "push", refused)
+    fake = Fake(repair_fix)
+    recorded = RecordedCI("failed", {201: FAILED_LOG})
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
+    assert len(fake.calls) == 1
+    assert unit["outcome"] == outcome and str(error) in unit["delivery"]["error"]
+    assert unit["delivery"]["pr"] == "not_attempted"
+    assert unit["repair"]["state"] == "passed"  # it was made and checked, not delivered
+    assert "ci" not in unit and "marker" not in unit
+    assert on_fork(fork_path) == head  # nothing reached the fork
+
+
+def test_a_marker_whose_lease_is_refused_is_recorded_as_failed(repos, checked, monkeypatch):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, head = delivered(repo, fork_path, github)
+
+    def moved(*args, **kwargs):
+        raise prepare.deliver.LeaseRefused("the branch moved")
+
+    monkeypatch.setattr(prepare.deliver, "push", moved)
+    runs = []
+    recorded = RecordedCI("failed", {201: FAILED_LOG})
+    [unit] = run_once(repo, fork_path, github, scan, runs, runner=Fake(leak), ci=recorded)
+    assert unit["repair"]["state"] == "failed"
+    assert unit["marker"]["state"] == "failed" and "the branch moved" in unit["marker"]["detail"]
+    assert unit["outcome"] == "checks_failed"
+    assert unit["branch"]["repair"] is False and unit["branch"]["state"] != "marked"
     assert on_fork(fork_path) == head
