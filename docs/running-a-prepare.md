@@ -2,7 +2,7 @@
 
 How to run `sdlc prepare` on the subject and read what it writes. A prepare runs the scan ([running-a-scan.md](running-a-scan.md); read it first, as this document doesn't repeat it), then takes each selected unit through apply, check and delivery: its branch `sdlc/<unit>` goes to the machine account's fork, and a draft PR is opened or updated on the subject. It then reads the CI results of its PRs and closes PRs whose unit is no longer selected.
 
-It changes GitHub, unlike the scan. Try it first on the scratch repository, `alanta/azure-egress-proxy-scratch`, which has its own fork.
+It changes GitHub, unlike the scan. Try it first on the scratch repository, `alanta/azure-egress-proxy-scratch`, which has its own fork ([the command is below](#trying-it-on-the-scratch-repository)).
 
 ## Before you start
 
@@ -48,7 +48,39 @@ SDLC_CONTAINER_RUNTIME=podman scripts/with-github-token.py --with machine,claude
   --fork-account alanta-factory --out runs
 ```
 
-The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`; see [running-a-scan.md](running-a-scan.md#inputs)), and `--fork-account`, the machine account that owns the fork (default `$SDLC_FORK_ACCOUNT`, else `alanta-factory`). The scan prints its usual output first. A run takes minutes per unit, more with the agent, and the first run pulls and builds images.
+The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`; see [running-a-scan.md](running-a-scan.md#inputs)), and `--fork-account`, the machine account that owns the fork (default `$SDLC_FORK_ACCOUNT`, else `alanta-factory`). A run takes minutes per unit, more with the agent, and the first run pulls and builds images.
+
+### Trying it on the scratch repository
+
+```bash
+SDLC_CONTAINER_RUNTIME=podman scripts/with-github-token.py --with machine,claude \
+  uv run sdlc prepare --repo alanta/azure-egress-proxy-scratch --ref main \
+  --trial-policy policies/azure-egress-proxy.renovate.json5 \
+  --fork-account alanta-factory --max-agent-units 0 --out runs
+```
+
+The scratch repository is a copy of the subject, so the subject's trial policy applies to it as it is. `--max-agent-units 0` keeps the agent out: units that need it are recorded as `deferred`, and the run costs nothing beyond the machine. Drop it to try the agent too.
+
+The scratch repository and its fork are not clean: earlier runs may have left PRs, `sdlc/<unit>` branches and markers there, and a run reuses them. It updates an open PR, honours a marker, and respects a PR that was closed. To start over, close the PRs and delete the branches on the fork.
+
+### What the terminal shows
+
+The scan's output first (its record and report paths, and a summary). Then one line per unit, `<unit>: <outcome>`, as each is done; then a line for each PR closed or left open, `PR #<n> of <unit>: closed, <reason>`; and last the two paths:
+
+```
+prepare record: runs/<owner>/<name>/<commit>/<UTC time>/prepare.json
+prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
+```
+
+The run directory is `<out>/<owner>/<name>/<commit>/<UTC time>/`, with the time as `YYYYMMDDTHHMMSSZ`. To find the newest run of the subject:
+
+```bash
+ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1
+```
+
+(`sort` on the time, as the commits differ.) Runs without a prepare (a scan alone) are there too: check that the directory holds `prepare.json`.
+
+Exit codes: 0 when both files were written and no unit was stopped by an unexpected error. 1 for everything else, each with an `error:` line on stderr: a missing token or a bad `--fork-account` (nothing scanned), a scan that failed, an error before the first unit was reached (nothing written), a record that fails its schema (`prepare.invalid.json`), files that couldn't be written, and a run where an unexpected error stopped a unit or the run (the files are written, and the error line names the units). Usage errors in the options exit 2, with argparse's message.
 
 ### Bounding the agent
 
@@ -56,7 +88,7 @@ The agent does the work of breaking units (and repairs, below); it costs money a
 
 | Option | Meaning |
 |---|---|
-| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order. Default 2. `0` keeps the agent out. |
+| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order. Default 2. `0` keeps the agent out: every unit that needs it, and every repair, is recorded as `deferred`. |
 | `--agent-unit NAME` | Give the agent only this unit; repeat for more. Without it, the agent gets every unit that needs it, up to the maximum. |
 
 A unit that needs the agent and doesn't get it is **deferred**: nothing is attempted, and the record says why (the cap, or `--agent-unit`). Run again to give it to the agent. Each agent run is also bounded: a budget of $5, and 45 minutes, per unit. An agent that stops at either has failed the attempt, and its marker is pushed (see below). Routine units use no agent, and a unit the agent's cap defers doesn't stop the others.
@@ -74,7 +106,7 @@ prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.v1.j
 prepare.md     the report, rendered from prepare.json
 ```
 
-The terminal ends with their paths. It exits 0 when both were written and nothing unexpected stopped the run, and 1 otherwise, with an `error:` line. Nothing is written when no unit was reached. When the run stopped part-way, the units not reached are recorded as stopped (outcome `apply_failed`, with the reason): PRs may already have been opened, and the record says which.
+The terminal ends with their paths (see "What the terminal shows"). Nothing is written when an error stops the run before the first unit is reached; a scan that selected no unit does write a record, with no units. When an error stops the run part-way, the units not reached are recorded as stopped, with outcome `apply_failed` and the reason in *Stopped*: PRs may already have been opened, and the record says which. A unit that an unexpected error stopped while its fork branch may have been pushed to is `delivery_failed` instead, whose push state is unknown; check the fork.
 
 ## Reading `prepare.md`
 
@@ -99,10 +131,10 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 | `checks_passed` | The change passed its check, the draft PR exists and its CI passed. | Review the PR, then mark it ready and merge it. A `[needs review]` PR needs a real review (below). |
 | `checks_failed` | The PR's CI failed. If it hasn't been repaired, the next run repairs it once (below); a failure after a repair stays. | Read the failed checks in the PR and the record. Fix the PR by hand, or close it. |
 | `checks_pending` | CI hasn't finished. | Run again later. |
-| `checks_unknown` | CI state couldn't be established: no check has run (see the first-run approval) or it couldn't be read. | Approve the first run, or see the reason in the CI line; run again. |
+| `checks_unknown` | CI state couldn't be established: no check has run (see the first-run approval), it hasn't reported yet, or it couldn't be read. | Approve the first run, or see the reason in the CI line; run again. Read together with the repair state (below). |
 | `apply_failed` | The change couldn't be made: the applier found the current value not on its recorded line, or the agent failed or its files were refused. *Stopped* says why. | Read the reason. For an agent that stopped, a marker is pushed and the unit isn't attempted again for the same base and targets. |
 | `check_failed` | The change was made but failed its check (a target not reached, another dependency changed, lock drift), or the check couldn't tell. | Read the *Check* failures. Nothing unchecked is pushed. An open PR keeps its earlier checked change. |
-| `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. | Update it by hand. |
+| `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. The usual cause of the second is a transitive package that appears only in a lock file, such as NuGet's `packages.lock.json`: there is no line to edit. *Stopped* names the dependency and the reason. | Update it by hand: for a transitive package, add a direct reference to the wanted version, or update the package that pulls it in, then regenerate the lock file with the ecosystem's tool, and open the PR yourself. For a digest pin, change the pin and its comment together. |
 | `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or Actions isn't off on the fork. *Delivery* gives the error. | Fix the cause (disable Actions on the fork, the token) and run again. |
 | `already_attempted` | The agent already failed on this base and these targets, and its marker is on the fork. The agent isn't called again. | Wait for a new base commit or new targets, or do the unit by hand. To retry anyway, delete the fork's branch `sdlc/<unit>`. |
 | `deferred` | The unit needs the agent, and the cap or `--agent-unit` kept it out (also a repair). | Run again with room for it. |
@@ -113,6 +145,21 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 - **`[needs review]`** is in the PR title and body when the change touches `.github/`, `infra/`, `CODEOWNERS`, build or resolution files (`nuget.config`, `global.json`, Dockerfiles, MSBuild inputs and the like) beyond a version replaced on its recorded line, `scripts/`, or raises a Go directive, or when the agent made any part of it. Read those PRs as you would a change from a stranger.
 - **Marker commits.** After a failed agent attempt, an empty commit on the scanned commit is pushed to `sdlc/<unit>`, so that no PR is opened for it and the next run doesn't call the agent again for the same base and targets. It only ever follows a failure of the agent's own (its turns, budget or timeout, a refusal, a failed check). An error that may be transient (a container that couldn't run, an API error) leaves no marker, and the next run tries again.
 - **One repair.** For a delivered unit whose CI failed (`failure`, `timed_out`, `cancelled` or `startup_failure`), the next run gives the agent the diff and the failed checks' output, once. The repair goes through the same check, and the PR's CI is read on the run after. A failed repair leaves a marker on top of the change; the unit is then `checks_failed` for good. A repair counts toward `--max-agent-units`.
+- **Repair state.** The outcome says what CI said of the PR's head; the *Repair* line and the branch's `repair done` say what the repair did about it. The two combine:
+
+  | *Repair* | Meaning | What to do |
+  |---|---|---|
+  | `passed` | The agent's repair passed its check and was pushed. The PR's CI hasn't been read on it yet (the outcome is usually `checks_pending` or `checks_unknown`). | Run again later; the next run reads the repaired change's CI. |
+  | `failed` | The attempt failed by the agent's own stop, a refusal or a definite check failure. The marker line says whether its marker was pushed on top of the change. | With the marker pushed, the repair is used up: the PR keeps its change, and the unit stays `checks_failed` once CI reads failed. Fix the PR by hand, or close it. Without the marker (the push failed), the next run repairs again. |
+  | `not_remembered` | It failed in a way that may be transient (a container or API error, a check that couldn't tell). Nothing was pushed. | Run again; it repairs again. |
+  | `deferred` | The agent wasn't given the unit: `--max-agent-units` or `--agent-unit` kept it out (always so with `--max-agent-units 0`). | Run again with room for it. |
+  | `not_run` | The repair couldn't be made before the agent ran: no Claude token, the failed CI isn't of the branch's head, git couldn't read the change, or the change was pushed this run. *Repair* gives the reason. | Fix the cause, or wait for the next run; a change pushed this run is repaired, if its CI fails, by the run after. |
+
+  No *Repair* line at all, with `repair done` on the branch, means the branch already carries a repair or the marker of a failed one. For example, `checks_unknown` with "repair done" and a marker on the branch, after an attempt that failed, means:
+  - the one repair is used up;
+  - CI on the marker commit hasn't reported yet;
+  - the next run reports the unit as `checks_failed` once CI reads failed, and no further repair is made.
+
 - **Closed and gone PRs.** *Closed PRs* lists PRs of units the scan no longer selects (for instance the dependency is already at the target on `main`), closed with a comment giving the reason. The fork's branch stays.
 - **Batch PRs left open.** Outside the batch window (days 1 to 7) no batch unit is selected, so a batch PR is left as it is rather than closed.
 - **`prs_not_closed`.** A PR that stays open, with the reason: its branch doesn't say what its unit was, the scan couldn't evaluate or look up part of the unit, the PRs couldn't all be listed, or it was built on a newer commit than the run's. It means "not known to be gone". Look at it yourself.
