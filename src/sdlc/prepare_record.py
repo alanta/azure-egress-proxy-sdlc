@@ -82,6 +82,12 @@ FAILED_ATTEMPTS = {
     REFUSED: ("apply_failed", "what the agent left was refused, or it changed nothing"),
     CHECK_FAILED: ("check_failed", "the agent's change failed its check"),
 }
+# A failed repair leaves the delivered change, whose CI failed, as the unit's change.
+REPAIR_FAILED_OUTCOME = "checks_failed"
+
+# A repair the agent ran, by its state in the record, and one it didn't.
+REPAIR_RAN = ("passed", "failed", "not_remembered")
+REPAIR_NOT_MADE = ("deferred", "not_run")
 
 
 def canonical_targets(targets: list[dict[str, Any]]) -> str:
@@ -181,6 +187,7 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
         problems.append(f"{path}.stopped.dependency: not a target of the unit")
 
     problems += step_problems(steps, f"{path}.steps")
+    problems += _repair_problems(unit, path)
     for j, step in enumerate(steps):
         # What the proxy refused is known for this run's agent steps only.
         if step["kind"] == "agent" and step["this_run"] != ("refused_hosts" in step):
@@ -226,12 +233,11 @@ def _unit_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str]:
             problems.append(f"{path}: its branch was pushed, yet it wasn't delivered")
         if pushed and not this_run:
             problems.append(f"{path}: its branch was pushed, yet this run made no change")
-        if not pushed and delivered and this_run:
+        if not pushed and delivered and this_run and not _repair_kept_out(unit):
             problems.append(f"{path}: its branch is unchanged, yet this run's change passed")
-        if delivered and branch["repair"] != any(s.get("role") == "repair" for s in steps):
+        on_branch = [s for s in steps if not s["this_run"] or branch["state"] != "unchanged"]
+        if delivered and branch["repair"] != any(s.get("role") == "repair" for s in on_branch):
             problems.append(f"{path}.branch.repair: disagrees with the steps")
-        # A rule returns once repairs exist: for a unit whose CI failed without a repair, a
-        # repair was attempted this run, successful or not. Until then it is delivered as it is.
 
     if "delivery" in unit:
         problems += _delivery_problems(unit, f"{path}.delivery")
@@ -251,8 +257,14 @@ def _attempt_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str
     last = steps[-1] if steps else None
     failed_now = last is not None and last["this_run"] and "failed" in last
     branch = unit.get("branch")
-    if failed_now and unit["outcome"] != FAILED_ATTEMPTS[last["failed"]][0]:
-        problems.append(f"{path}.outcome: not what its failed attempt says")
+    if failed_now:
+        said = (
+            REPAIR_FAILED_OUTCOME
+            if last.get("role") == "repair"
+            else FAILED_ATTEMPTS[last["failed"]][0]
+        )
+        if unit["outcome"] != said:
+            problems.append(f"{path}.outcome: not what its failed attempt says")
     if failed_now != ("marker" in unit):
         problems.append(f"{path}.marker: only and always for a failed attempt of this run")
     marked = branch is not None and branch["state"] == "marked"
@@ -262,6 +274,7 @@ def _attempt_problems(unit: dict[str, Any], path: str, scanned: str) -> list[str
         last is not None
         and not last["this_run"]
         and "failed" in last
+        and last.get("role") == "apply"
         and branch is not None
         and branch["state"] == "unchanged"
         and branch["base"] == scanned
@@ -299,8 +312,67 @@ def _delivery_problems(unit: dict[str, Any], path: str) -> list[str]:
     if delivery["push"] == "not_needed":
         if branch is None:
             problems.append(f"{path}.push: no push was needed, yet the unit has no branch")
-        if any(s["this_run"] for s in unit["steps"]):
+        if any(s["this_run"] for s in unit["steps"]) and not _repair_kept_out(unit):
             problems.append(f"{path}.push: no push was needed, yet this run made a change")
+    return problems
+
+
+def _repair_kept_out(unit: dict[str, Any]) -> bool:
+    """Whether this run's only step is a repair that left the delivered change as it was."""
+    this_run = [s for s in unit["steps"] if s["this_run"]]
+    return (
+        len(this_run) == 1
+        and this_run[0].get("role") == "repair"
+        and unit.get("repair", {}).get("state") in ("failed", "not_remembered")
+    )
+
+
+def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
+    """A delivered unit whose CI failed was repaired this run, successful or not, or carries a
+    repair or its marker from an earlier run, or says why no repair could run. A repair is
+    attempted only for such a unit, once, and its state agrees with its step and delivery."""
+    problems = []
+    steps = unit["steps"]
+    repair = unit.get("repair")
+    state = repair["state"] if repair is not None else None
+    repairs = [s for s in steps if s.get("role") == "repair"]
+    this_run = [s for s in repairs if s["this_run"]]
+    last = steps[-1] if steps else None
+    if unit["outcome"] == "checks_failed" and not repairs and state not in REPAIR_NOT_MADE:
+        problems.append(
+            f"{path}: its CI failed, yet no repair was attempted, is on its branch, or says "
+            "why it couldn't run"
+        )
+    if repair is None:
+        if this_run:
+            problems.append(f"{path}.repair: this run repaired the change, yet says nothing of it")
+        return problems
+    if unit["outcome"] not in (*DELIVERED, DELIVERY_FAILED):
+        problems.append(f"{path}.repair: only a delivered change is repaired")
+    if bool(this_run) != (state in REPAIR_RAN):
+        problems.append(f"{path}.repair.state: {state!r}, but this run's steps say otherwise")
+    if state in REPAIR_RAN and last is not None and last not in this_run:
+        problems.append(f"{path}.repair: this run's repair isn't the last step")
+    if state in REPAIR_RAN and len(repairs) != len(this_run):
+        problems.append(f"{path}.repair: the branch already carried a repair")
+    if state in REPAIR_NOT_MADE and repairs:
+        problems.append(f"{path}.repair: no repair was made, yet the steps list one")
+    if state != "passed" and unit["outcome"] != "checks_failed":
+        problems.append(f"{path}.outcome: the repair left the change whose CI failed")
+    if state == "passed" and (last is None or "failed" in last):
+        problems.append(f"{path}.repair: it passed, yet its step failed")
+    if state == "passed" and unit.get("delivery", {}).get("push") == "not_needed":
+        problems.append(f"{path}.delivery.push: the repaired change wasn't pushed or tried")
+    if state == "failed" and (last is None or "failed" not in last):
+        problems.append(f"{path}.repair: it failed, yet its step doesn't say so")
+    if state == "not_remembered" and last is not None and "failed" in last:
+        problems.append(f"{path}.repair: it isn't remembered, yet its step failed")
+    # Unless the repaired change was delivered, the CI read is the one the repair was for.
+    ci = unit.get("ci")
+    if state in ("failed", "not_remembered") and ci is not None:
+        shown = {(r["name"], r["conclusion"]) for r in ci["check_runs"]}
+        if any((c["name"], c["conclusion"]) not in shown for c in repair["failed_checks"]):
+            problems.append(f"{path}.repair.failed_checks: not the failed checks CI shows")
     return problems
 
 

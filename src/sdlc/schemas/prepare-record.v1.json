@@ -302,7 +302,7 @@
         },
         "repair": {
           "type": "boolean",
-          "description": "Sdlc-Repair: whether the change has had its repair."
+          "description": "Sdlc-Repair: whether a repair was attempted on the change, successful or not: a repair step, or the marker of a failed one."
         },
         "state": {
           "enum": [
@@ -453,7 +453,7 @@
                 "refused",
                 "check_failed"
               ],
-              "description": "Set when this agent attempt failed: the agent stopped at its turns, its budget or its timeout (agent_error), what it left was refused or it changed nothing (refused), or its change failed its check (check_failed). The system's own words, never the agent's. A step read from a branch with it is a marker commit's: the commit changes nothing, and is the branch's last."
+              "description": "Set when this agent attempt failed: the agent stopped at its turns, its budget or its timeout (agent_error), what it left was refused or it changed nothing (refused), or its change failed its check (check_failed). The system's own words, never the agent's. A step read from a branch with it is a marker commit's: the commit changes nothing, and is the branch's last. A failed apply's marker sits on the scanned commit, a failed repair's on the delivered change."
             }
           }
         }
@@ -887,14 +887,14 @@
         },
         "steps": {
           "type": "array",
-          "description": "Every step that built the change the check judged, in order: the earlier steps the branch's commits record (this_run false, from their Sdlc-Step trailers) followed by the steps this run took (this_run true).",
+          "description": "Every step that built the change the check judged, in order: the earlier steps the branch's commits record (this_run false, from their Sdlc-Step trailers) followed by the steps this run took (this_run true). A repair this run that wasn't delivered is listed last, as the repair object says.",
           "items": {
             "$ref": "#/$defs/step"
           }
         },
         "check": {
           "$ref": "#/$defs/check",
-          "description": "The check of the change this run made, or else of the branch already on the fork."
+          "description": "The check of the change this run made, or else of the branch already on the fork. For a repair that wasn't delivered, the check of the delivered change it was made on; the repair's own is in the repair object."
         },
         "ci": {
           "$ref": "#/$defs/ci",
@@ -902,6 +902,10 @@
         },
         "marker": {
           "$ref": "#/$defs/marker"
+        },
+        "repair": {
+          "$ref": "#/$defs/repair",
+          "description": "For a delivered unit whose PR's CI failed, and whose branch carried no repair: the repair this run made or attempted, or why it made none."
         },
         "closed_pr": {
           "$ref": "#/$defs/closed_pr",
@@ -1356,7 +1360,7 @@
       "required": [
         "state"
       ],
-      "description": "For a unit whose agent attempt failed this run: whether the marker commit that remembers the attempt was pushed to sdlc/<unit> on the fork. Not pushed when the unit has an open PR, whose checked change is kept; failed when the push, or reading the fork or its PRs, failed. Without a marker on the fork, the next run attempts the unit again.",
+      "description": "For a unit whose agent attempt failed this run: whether the marker commit that remembers the attempt was pushed to sdlc/<unit> on the fork. A failed apply's marker isn't pushed when the unit has an open PR, whose checked change is kept; a failed repair's is pushed on top of the PR's change. Failed when the push, or reading the fork or its PRs, failed. Without a marker on the fork, the next run attempts the unit again.",
       "properties": {
         "state": {
           "enum": [
@@ -1390,6 +1394,174 @@
           "detail"
         ]
       }
+    },
+    "repair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "A repair of a delivered change whose CI failed. passed: the repaired change passed its check, and was delivered as the unit's delivery says. failed: the attempt failed (the agent's own stop, a refusal, or a check that failed definitely), and the marker object says whether its marker was pushed on top of the delivered change. not_remembered: it failed in a way that may be transient, so nothing remembers it and the next run repairs again. deferred: this run didn't give the agent the unit (--agent-unit or --max-agent-units). not_run: it couldn't be made before the agent ran, such as without a Claude token.",
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_remembered",
+            "deferred",
+            "not_run"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "failed_checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "description": "The failed checks the agent was given, by name and conclusion.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "conclusion"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "conclusion": {
+                "enum": [
+                  "failure",
+                  "timed_out",
+                  "cancelled",
+                  "startup_failure"
+                ]
+              }
+            }
+          }
+        },
+        "output": {
+          "enum": [
+            "read",
+            "partial",
+            "unavailable"
+          ],
+          "description": "Whether the agent got the output of every failed check, of some, or of none, when it couldn't be read: then it repaired with the checks' names and conclusions only."
+        },
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check of the repaired change, when it wasn't delivered."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "not_remembered"
+                ]
+              }
+            }
+          },
+          "then": {
+            "description": "The agent ran: what it was given is recorded.",
+            "required": [
+              "failed_checks",
+              "output"
+            ]
+          },
+          "else": {
+            "description": "The agent didn't run.",
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "failed_checks"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "output"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "check"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "description": "A repaired change that passed is the unit's change, with the unit's check.",
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "detail"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "check"
+                  ]
+                }
+              }
+            ]
+          },
+          "else": {
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "check"
+            ]
+          },
+          "then": {
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "failed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "closed_pr": {
       "type": "object",

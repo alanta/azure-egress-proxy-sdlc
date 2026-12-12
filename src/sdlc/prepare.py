@@ -11,14 +11,25 @@ For each unit, in a disposable checkout of the scanned commit:
 - a rebuild applies the unit on a fresh branch at the scanned commit and checks the result:
   the generic applier applies a routine unit, the agent a breaking one (`agent`), and the same
   check gates both. A kept branch isn't rebuilt, so the agent doesn't run again for it;
-- a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token.
+- a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token;
+- a kept branch whose PR's CI definitely failed, and that carries no repair, is repaired once
+  (`_repair`): the agent gets the unit, the delivered change's diff and the failed checks'
+  output (`sdlc.repair`), in the same sandbox, copy-back and commit as an apply. The repaired
+  change goes through the same check; one that passes is pushed with `Sdlc-Repair: true`, and
+  its CI is read again by the next run. A repair that fails, by the agent's own stop, a
+  refusal or a check that failed definitely, is remembered by a marker commit on top of the
+  delivered change, with `Sdlc-Repair: true`, so the PR's change stays as it was and no
+  further repair is made. A branch that carries a repair, or its marker, whose CI failed is
+  reported as failed. An error that may be transient leaves no marker, and the next run
+  repairs again.
 
 The agent gets a breaking unit only when it needs a rebuild: at most `max_agent_units` of them
 per run, in the selection's order, and only those `agent_units` names when it is set; a unit
 refused before the agent runs doesn't count. Any other is deferred to a later run, with the
-reason. An agent attempt that fails, by the agent's own stop, a refusal or a check that failed
-definitely, is remembered on the fork by a marker commit (`branch.commit_marker`) on
-`sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. An error that may
+reason. A repair counts like an apply, and one the run can't give the agent is deferred too,
+with the reason. An agent attempt that fails, by the agent's own stop, a refusal or a check
+that failed definitely, is remembered on the fork by a marker commit (`branch.commit_marker`)
+on `sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. An error that may
 be transient, such as a container that couldn't run or a check that could only say what it
 couldn't tell, is never remembered: the next run tries again. A later run that finds the
 marker, with the same base and targets, doesn't give the unit to the agent again: it records
@@ -35,10 +46,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, closed, deliver
+from sdlc import agent, branch, check, ci, closed, deliver, repair
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS
+from sdlc.prepare_record import DETAIL_LENGTH, FAILED, FAILED_ATTEMPTS, TARGET_FIELDS
 from sdlc.subject import SubjectError, _git, github_url
 
 APPLY_FAILED = "apply_failed"
@@ -77,6 +88,26 @@ REPAIRED_FAILED = (
     "The fork's branch carries a repair and failed its check again. It isn't rebuilt, which "
     "would drop the repair; it is left as it is, and so is its PR."
 )
+REPAIR_NOT_GIVEN = (
+    "CI failed, and a repair goes to the agent, which this run gives only the units it names; "
+    "the repair is deferred to a later run."
+)
+REPAIR_UNITS_SPENT = (
+    "CI failed, and this run gave the agent as many units as it may ({count}); the repair is "
+    "deferred to a later run."
+)
+REPAIR_NOT_RUN = "the repair couldn't be made: {why}"
+REPAIR_AFTER_PUSH = (
+    "the change was pushed this run, so it isn't repaired before the next run reads its CI again"
+)
+REPAIR_NOT_REMEMBERED = (
+    "the repair failed in a way that may be transient, so it isn't remembered and the next run "
+    "repairs again: {why}"
+)
+REPAIR_FAILED = (
+    "the repair failed: {why}. Its marker on top of the delivered change remembers it, so no "
+    "further repair is made."
+)
 
 
 @dataclass
@@ -98,6 +129,8 @@ class Run:
     agent_runner: agent.Runner = agent.run_in_sandbox
     agent_units: frozenset[str] | None = None
     max_agent_units: int = MAX_AGENT_UNITS
+    # How a repair downloads a failed job's log from the signed URL GitHub redirects to.
+    download: repair.Download = repair.download
     # Where git fetches the subject from, for the head of a PR the maintainer closed.
     subject_url: str | None = None
     # How many breaking units this run gave the agent.
@@ -110,6 +143,8 @@ class Run:
     # Units whose fork branch may have been pushed to, or read for a check, when an error
     # that wasn't a DeliveryError escaped: whether anything was pushed isn't known.
     pushing: set[str] = field(default_factory=set)
+    # Each delivered unit's check runs as read, with their ids, which the record doesn't keep.
+    check_runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
@@ -133,6 +168,14 @@ class Run:
 
     def gives_agent(self, unit_name: str) -> bool:
         return self.agent_units is None or unit_name in self.agent_units
+
+    def withheld(self, unit_name: str, not_given: str, spent: str) -> str | None:
+        """Why this run doesn't give the unit to the agent, or None when it does."""
+        if not self.gives_agent(unit_name):
+            return not_given
+        if self.given >= self.max_agent_units:
+            return spent.format(count=self.max_agent_units)
+        return None
 
     def verified_fork(self) -> deliver.Fork:
         """The fork as GitHub confirms it, asked once per run. Raises DeliveryError."""
@@ -255,7 +298,8 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
     kept = existing if isinstance(existing, branch.Found) else None
 
     if not branch.decide(existing, scanned, targets, unit["reasons"]).rebuild and kept is not None:
-        if kept.failed is not None:
+        # A failed apply's marker; a failed repair's sits on a delivered change, checked below.
+        if kept.failed is not None and kept.steps[-1].get("role") != "repair":
             why = FAILED_ATTEMPTS[kept.failed][1]
             return _kept(entry | {"steps": kept.steps}, kept) | {
                 "outcome": ALREADY_ATTEMPTED,
@@ -277,7 +321,15 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
             raise
         recheck = _kept(entry | {"steps": kept.steps, "check": checked}, kept)
         if checked["result"] == check.PASSED:
-            return _deliver(checkout, run, recheck, unit, kept.commit, None)
+            delivered = _deliver(checkout, run, recheck, unit, kept.commit, None)
+            try:
+                return _repair(checkout, run, delivered, unit, kept)
+            except Exception as error:
+                if name in run.pushing:  # whether the repair or its marker was pushed is unknown
+                    raise
+                run.unexpected.append(name)  # recorded for the unit, and the run fails
+                detail = f"an unexpected error stopped the repair: {type(error).__name__}"
+                return delivered | {"repair": {"state": "not_run", "detail": detail}}
         if not _definite(checked):
             return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": NOT_RECHECKED}}
         if kept.repair:
@@ -285,11 +337,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         # A definite failure of a branch without a repair: the change is made again.
 
     if unit["breaking"]:
-        deferred = None
-        if not run.gives_agent(name):
-            deferred = AGENT_NOT_GIVEN
-        elif run.given >= run.max_agent_units:
-            deferred = AGENT_UNITS_SPENT.format(count=run.max_agent_units)
+        deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
         if deferred is not None:
             return _kept(entry, kept) | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
     try:
@@ -340,7 +388,10 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         step = entry["steps"][0] | {"failed": "check_failed"}
         return _mark(checkout, run, failed | {"steps": [step]}, unit, existing)
     expected = existing.commit if existing is not None else None
-    return _deliver(checkout, run, entry, unit, head, (expected, kept))
+    delivered = _deliver(checkout, run, entry, unit, head, (expected, kept))
+    if delivered["outcome"] == "checks_failed":  # a branch pushed this run isn't repaired
+        return delivered | {"repair": {"state": "not_run", "detail": REPAIR_AFTER_PUSH}}
+    return delivered
 
 
 def _mark(
@@ -356,7 +407,6 @@ def _mark(
     attempts the unit again. Opens or updates no PR."""
     name = entry["name"]
     scanned = run.scan["subject"]["commit"]
-    step = entry["steps"][-1]
     try:
         fork = run.pushable_fork()
         pr = deliver.open_pr(fork, run.base, name, run.machine_token, send=run.send)
@@ -365,21 +415,42 @@ def _mark(
         return entry | {"marker": {"state": "failed", "detail": detail}}
     if pr is not None:
         return entry | {"pr": pr, "marker": {"state": "not_pushed", "detail": MARKER_KEPT_PR}}
+    expected = existing.commit if existing is not None else None
+    subject = f"Record a failed attempt at {name} (agent)"
+    return _push_marker(checkout, run, entry, unit, fork, scanned, expected, subject)
+
+
+def _push_marker(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    fork: deliver.Fork,
+    parent: str,
+    expected: str | None,
+    subject: str,
+) -> dict[str, Any]:
+    """Commit the marker of `entry`'s last step, a failed attempt, on `parent`, and push it to
+    the unit's branch in place of `expected`, the fork's head this run read. The marker is
+    empty, so nothing unchecked is pushed. A failed apply's marker sits on the scanned commit,
+    a failed repair's on the delivered change, with `Sdlc-Repair: true`."""
+    name = entry["name"]
+    step = entry["steps"][-1]
+    repaired = step.get("role") == "repair"
     try:
-        branch.start(checkout, name, scanned)
+        branch.start(checkout, name, parent)
         marker = branch.commit_marker(
             checkout,
-            f"Record a failed attempt at {name} (agent)",
+            subject,
             step,
-            scanned,
+            run.scan["subject"]["commit"],
             entry["targets"],
-            False,
+            repaired,
             reasons=unit["reasons"],
         )
     except (branch.BranchError, SubjectError):
         detail = "the marker wasn't pushed: it couldn't be committed"
         return entry | {"marker": {"state": "failed", "detail": detail}}
-    expected = existing.commit if existing is not None else None
     try:
         run.pushing.add(name)
         deliver.push(checkout, fork, name, marker, expected, run.machine_token)
@@ -394,12 +465,130 @@ def _mark(
         "marker": {"state": "pushed"},
         "branch": {
             "name": branch.branch_name(name),
-            "base": scanned,
+            "base": run.scan["subject"]["commit"],
             "targets": entry["targets"],
-            "repair": False,
+            "repair": repaired,
             "state": "marked",
         },
     }
+
+
+def _repair(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    kept: branch.Found,
+) -> dict[str, Any]:
+    """Repair the kept branch's delivered change once, when its PR's CI definitely failed and
+    the branch carries no repair, nor a repair's marker; else return `entry` as it is, so a
+    unit whose repaired change fails CI is reported as failed.
+
+    The agent gets the unit, the diff of the delivered change and the failed checks' output.
+    A repaired change that passes its check is pushed and its PR updated, and the next run
+    reads its CI. A repair that fails for the agent's own stop, a refusal or a check that
+    failed definitely is remembered by a marker on top of the delivered change. Anything that
+    may be transient leaves the branch as it is, and the next run repairs again."""
+    if entry["outcome"] != "checks_failed" or kept.repair or kept.commit != entry["ci"]["head"]:
+        return entry
+    name = entry["name"]
+    deferred = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
+    if deferred is not None:
+        return entry | {"repair": {"state": "deferred", "detail": deferred}}
+    scanned = run.scan["subject"]["commit"]
+    runs = run.check_runs.get(name, [])
+    failed = [{"name": r["name"], "conclusion": r["conclusion"]} for r in runs]
+    failed = [r for r in failed if r["conclusion"] in FAILED]
+    try:
+        branch.start(checkout, name, kept.commit)
+        diff = repair.diff(checkout, scanned, kept.commit)
+    except SubjectError:
+        why = "git couldn't check out the delivered change or show its diff"
+        return entry | {"repair": {"state": "not_run", "detail": REPAIR_NOT_RUN.format(why=why)}}
+    checks, output = repair.failed_output(
+        run.fork.subject,
+        runs,
+        run.read_token,
+        get=run.get,
+        fetch=run.download,
+        tokens=run.tokens(),
+    )
+    attempted = {"failed_checks": failed[: repair.MAX_CHECKS], "output": output}
+    made = agent.repair_unit(
+        checkout,
+        unit,
+        run.scan["inventory"],
+        scanned,
+        {"failed_checks": checks, "output": output, "diff": diff},
+        token=run.claude_token,
+        known_tokens=run.tokens(),
+        runner=run.counted_runner,
+    )
+    if isinstance(made, agent.Refused):
+        why = made.stopped.stopped["detail"]
+        if made.step is None:  # the agent didn't run: nothing to remember
+            detail = REPAIR_NOT_RUN.format(why=why)
+            return entry | {"repair": {"state": "not_run", "detail": detail}}
+        steps = [*entry["steps"], made.step]
+        if "failed" not in made.step:  # may be transient: not remembered
+            detail = REPAIR_NOT_REMEMBERED.format(why=why)
+            return entry | {
+                "steps": steps,
+                "repair": {"state": "not_remembered", "detail": detail, **attempted},
+            }
+        detail = REPAIR_FAILED.format(why=why)
+        repaired = {"state": "failed", "detail": detail, **attempted}
+        return _mark_repair(checkout, run, entry | {"steps": steps, "repair": repaired}, unit, kept)
+
+    steps = [*entry["steps"], made.step]
+    try:
+        checked = check.check(
+            checkout,
+            scanned,
+            entry["targets"],
+            run.policy,
+            base_inventory=run.base_inventory(checkout),
+        )
+        head = _git("rev-parse", "HEAD", cwd=checkout).strip()
+    except SubjectError as error:
+        checked = _unknown_check(f"git couldn't read the repaired change to check it: {error}")
+    if checked["result"] == check.PASSED:
+        repaired = {k: v for k, v in entry.items() if k not in ("ci", "delivery")}
+        repaired |= {"steps": steps, "check": checked, "repair": {"state": "passed", **attempted}}
+        return _deliver(checkout, run, repaired, unit, head, (kept.commit, kept))
+    failures = len(checked["failures"])
+    if not _definite(checked):  # only what it couldn't tell: may be transient
+        why = f"its check couldn't tell whether it passes ({failures} unknown)"
+        repaired = {
+            "state": "not_remembered",
+            "detail": REPAIR_NOT_REMEMBERED.format(why=why),
+            "check": checked,
+            **attempted,
+        }
+        return entry | {"steps": steps, "repair": repaired}
+    steps[-1] = steps[-1] | {"failed": "check_failed"}
+    why = f"the repaired change failed its check ({failures} failures)"
+    repaired = {
+        "state": "failed",
+        "detail": REPAIR_FAILED.format(why=why),
+        "check": checked,
+        **attempted,
+    }
+    return _mark_repair(checkout, run, entry | {"steps": steps, "repair": repaired}, unit, kept)
+
+
+def _mark_repair(
+    checkout: Path, run: Run, entry: dict[str, Any], unit: dict[str, Any], kept: branch.Found
+) -> dict[str, Any]:
+    """Remember the failed repair of `entry` with a marker on top of the delivered change, in
+    place of it on the fork. The PR keeps the delivered change, and isn't updated."""
+    try:
+        fork = run.pushable_fork()
+    except deliver.DeliveryError as error:
+        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
+        return entry | {"marker": {"state": "failed", "detail": detail}}
+    subject = f"Record a failed repair of {entry['name']} (agent)"
+    return _push_marker(checkout, run, entry, unit, fork, kept.commit, kept.commit, subject)
 
 
 def _definite(checked: dict[str, Any]) -> bool:
@@ -469,7 +658,7 @@ def _deliver(
             "name": branch.branch_name(name),
             "base": run.scan["subject"]["commit"],
             "targets": entry["targets"],
-            "repair": False,
+            "repair": any(s.get("role") == "repair" for s in entry["steps"]),
             "state": "pushed",
         }
     pushed = "pushed" if push is not None else "not_needed"
@@ -493,7 +682,9 @@ def _deliver(
     entry["pr"] = pr
     entry["delivery"] = {"push": pushed, "pr": action}
     try:
-        entry["ci"] = ci.read_ci(run.fork.subject, head, run.read_token, get=run.get)
+        entry["ci"], run.check_runs[name] = ci.read(
+            run.fork.subject, head, run.read_token, get=run.get
+        )
     except Exception as error:  # the PR is there; its CI is unknown
         run.unexpected.append(name)
         reason = deliver.redact(f"an unexpected error: {error!r}", *run.tokens())

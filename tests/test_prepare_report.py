@@ -240,3 +240,31 @@ def test_untrusted_text_is_escaped_in_every_free_text_field(record):
     assert "<b>" not in out and "<script>" not in out
     assert "[x](http" not in out.replace("`[x](http://evil.example)`", "")
     assert out.count(shown) >= 20
+
+
+def test_a_repair_says_what_the_agent_got_and_how_it_ended(record):
+    sec = sections(render(record))["go-1.25"]
+    assert "- Repair: made this run, and its change passed its check" in sec
+    assert "  - failed checks given: build (failure); the agent got every failed check's" in sec
+    sec = sections(render(record))["golang.org-x-crypto"]
+    assert "- Repair: none, the branch already carries a repair" in sec
+
+    repaired = next(u for u in record["units"] if u["name"] == "go-1.25")
+    repaired["repair"]["output"] = "unavailable"
+    sec = sections(render(record))["go-1.25"]
+    assert "couldn't be read, so the agent got their names and conclusions only" in sec
+
+
+def test_a_failed_repair_shows_its_check(record):
+    failed = next(u for u in record["units"] if u["outcome"] == "checks_failed")
+    failed["repair"] = {
+        "state": "failed",
+        "detail": "the repaired change failed its check (1 failures)",
+        "failed_checks": [{"name": "test", "conclusion": "failure"}],
+        "output": "partial",
+        "check": failed["check"]
+        | {"result": "failed", "failures": [{"kind": "unknown", "detail": "no inventory"}]},
+    }
+    sec = sections(render(record))[failed["name"]]
+    assert "- Repair: attempted this run, and failed: the repaired change failed" in sec
+    assert "  - Check: failed;" in sec and "    - failure, unknown: no inventory" in sec

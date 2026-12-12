@@ -33,6 +33,20 @@ MARKERS = {
     "not_pushed": "not pushed",
     "failed": "failed",
 }
+REPAIRS = {
+    "passed": "made this run, and its change passed its check",
+    "failed": "attempted this run, and failed",
+    "not_remembered": "attempted this run, and failed in a way that may be transient, so the "
+    "next run repairs again",
+    "deferred": "deferred to a later run",
+    "not_run": "not made",
+}
+OUTPUTS = {
+    "read": "the agent got every failed check's output",
+    "partial": "the agent got the output of some failed checks; the rest couldn't be read",
+    "unavailable": "the failed checks' output couldn't be read, so the agent got their names "
+    "and conclusions only",
+}
 PUSHES = {
     "pushed": "pushed to the fork",
     "not_needed": "not needed, the fork has the checked head",
@@ -154,6 +168,7 @@ def _unit(unit: dict[str, Any]) -> list[str]:
         m = unit["marker"]
         detail = f": {text(m['detail'])}" if "detail" in m else ""
         lines.append(f"- Marker of the failed attempt: {MARKERS[m['state']]}{detail}")
+    lines += _repair(unit)
     if "check" in unit and any(s["kind"] == "agent" for s in unit["steps"]):
         lines.append("- Needs review: the agent made part of the change")
     lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
@@ -164,6 +179,29 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     if "ci" in unit:
         lines += _ci(unit["ci"])
     return [*lines, ""]
+
+
+def _repair(unit: dict[str, Any]) -> list[str]:
+    """The repair of a unit whose CI failed: what this run did, or that an earlier one did."""
+    repair = unit.get("repair")
+    if repair is None:
+        earlier = any(s.get("role") == "repair" and not s["this_run"] for s in unit["steps"])
+        if unit["outcome"] == "checks_failed" and earlier:
+            return [
+                "- Repair: none, the branch already carries a repair or the marker of a failed "
+                "one; CI failed after it, so the unit is reported as failed"
+            ]
+        return []
+    detail = f": {text(repair['detail'])}" if "detail" in repair else ""
+    lines = [f"- Repair: {REPAIRS[repair['state']]}{detail}"]
+    if "output" in repair:
+        checks = ", ".join(
+            f"{text(c['name'])} ({text(c['conclusion'])})" for c in repair["failed_checks"]
+        )
+        lines.append(f"  - failed checks given: {checks}; {OUTPUTS[repair['output']]}")
+    if "check" in repair:
+        lines += ["  " + line for line in _check(repair["check"])]
+    return lines
 
 
 def _closed(found: dict[str, Any]) -> list[str]:

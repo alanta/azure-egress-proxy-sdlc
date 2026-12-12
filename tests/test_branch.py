@@ -614,3 +614,34 @@ def test_a_step_trailer_not_in_canonical_form_is_unreadable(origin):
     existing, _ = read_and_decide(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "Sdlc-Step isn't in canonical form" in existing.why
+
+
+def repair_marker_on_delivered(origin, *, repair=True, repaired_first=False):
+    """A failed repair's marker on top of the delivered change, as a forger might write it."""
+    scanned, _ = build_and_push(origin, "batch-go")
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        git(path, "fetch", "--quiet", str(origin), "sdlc/batch-go")
+        start(path, "batch-go", "FETCH_HEAD")
+        if repaired_first:
+            (path / "fix.txt").write_text("fixed\n")
+            commit_step(path, "Repair", REPAIR, scanned, TARGETS, True, reasons=["batch"])
+        failed = REPAIR | {"failed": "refused"}
+        text = message("Record", failed, scanned, TARGETS, repair, reasons=["batch"])
+        git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    return read_and_decide(origin, "batch-go")[0]
+
+
+def test_a_failed_repair_marker_without_the_repair_flag_is_unreadable(origin):
+    existing = repair_marker_on_delivered(origin, repair=False)
+    assert isinstance(existing, Unreadable) and "Sdlc-Repair" in existing.why
+
+
+def test_a_failed_repair_marker_after_a_repair_is_unreadable(origin):
+    existing = repair_marker_on_delivered(origin, repaired_first=True)
+    assert isinstance(existing, Unreadable) and "more than one repair" in existing.why
+
+
+def test_a_failed_repair_marker_as_written_is_read_back(origin):
+    existing = repair_marker_on_delivered(origin)
+    assert isinstance(existing, Found) and existing.repair and existing.failed == "refused"

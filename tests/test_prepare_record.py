@@ -524,15 +524,34 @@ def test_a_repaired_unit_lists_the_earlier_apply_and_this_runs_repair(record):
     assert unit(record, "checks_pending")["branch"]["repair"] is True
 
 
-def test_a_failed_repair_leaves_the_branch_and_keeps_the_pr(record):
-    failed = unit(record, "checks_failed")
-    repair = {**unit(record, "checks_pending")["steps"][1], "changed_files": ["go.sum"]}
-    failed.update(
-        outcome="check_failed",
-        steps=[failed["steps"][0], repair],
-        stopped={"detail": "the repair raised a dependency outside the unit"},
-        check={
-            **failed["check"],
+def unrepaired(r):
+    """The checks_failed unit as delivered before any repair: its applier step only."""
+    failed = unit(r, "checks_failed")
+    failed["branch"]["repair"] = False
+    failed["steps"].pop()
+    failed["check"]["changed_paths"] = ["go.mod", "go.sum"]
+    return failed
+
+
+def repair_step(record, **changes):
+    step = {**unit(record, "checks_pending")["steps"][1], "changed_files": ["go.sum"]}
+    return step | changes
+
+
+TRIED = {"failed_checks": [{"name": "test", "conclusion": "failure"}], "output": "unavailable"}
+
+
+def failed_repair(r, **changes):
+    """This run's repair of the unrepaired unit failed its check; its marker was pushed."""
+    failed = unrepaired(r)
+    failed["steps"].append(repair_step(r, failed="check_failed", changed_files=[]))
+    failed["branch"] |= {"repair": True, "state": "marked"}
+    failed["marker"] = {"state": "pushed"}
+    failed["repair"] = {
+        "state": "failed",
+        "detail": "the repaired change failed its check",
+        "check": failed["check"]
+        | {
             "result": "failed",
             "failures": [
                 {
@@ -542,11 +561,111 @@ def test_a_failed_repair_leaves_the_branch_and_keeps_the_pr(record):
                 }
             ],
         },
-    )
-    failed["branch"]["repair"] = False
-    failed.pop("ci")
-    failed.pop("delivery")
-    assert validate_prepare_record(record) == []
+        **TRIED,
+    } | changes
+    return failed
+
+
+def test_a_failed_repair_is_remembered_on_top_of_the_delivered_change(record):
+    assert broken(record, failed_repair) == []
+
+
+def test_a_repair_that_may_be_transient_leaves_the_branch_as_delivered(record):
+    def transient(r):
+        failed = unrepaired(r)
+        failed["steps"].append(repair_step(r, changed_files=[]))
+        failed["repair"] = {"state": "not_remembered", "detail": "the sandbox failed", **TRIED}
+
+    assert broken(record, transient) == []
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "an outcome other than the failed CI",
+            lambda r: failed_repair(r).update(
+                outcome="checks_unknown",
+                ci={"state": "unknown", "head": "1" * 40, "check_runs": [], "reason": "x"},
+            ),
+            "outcome: not what its failed attempt says",
+        ),
+        (
+            "no marker said",
+            lambda r: failed_repair(r).pop("marker"),
+            "marker: only and always for a failed attempt of this run",
+        ),
+        (
+            "a step that didn't fail",
+            lambda r: failed_repair(r)["steps"][-1].pop("failed"),
+            "it failed, yet its step doesn't say so",
+        ),
+        (
+            "other failed checks than CI shows",
+            lambda r: failed_repair(r, failed_checks=[{"name": "build", "conclusion": "failure"}]),
+            "not the failed checks CI shows",
+        ),
+        (
+            "a second repair",
+            lambda r: unit(r, "checks_failed")["steps"].append(repair_step(r)),
+            "more than one repair",
+        ),
+        (
+            "a repair the record doesn't explain",
+            lambda r: unit(r, "checks_pending").pop("repair"),
+            "this run repaired the change, yet says nothing of it",
+        ),
+        (
+            "a repair said to have run, without its step",
+            lambda r: unrepaired(r).update(
+                repair={"state": "not_remembered", "detail": "x", **TRIED}
+            ),
+            "but this run's steps say otherwise",
+        ),
+        (
+            "a deferred repair on a branch that has one",
+            lambda r: unit(r, "checks_failed").update(repair={"state": "deferred", "detail": "x"}),
+            "no repair was made, yet the steps list one",
+        ),
+        (
+            "a passed repair that wasn't pushed",
+            lambda r: unit(r, "checks_pending")["delivery"].update(push="not_needed"),
+            "the repaired change wasn't pushed or tried",
+        ),
+        (
+            "a repair of a unit that wasn't delivered",
+            lambda r: unit(r, "deferred").update(repair={"state": "deferred", "detail": "x"}),
+            "only a delivered change is repaired",
+        ),
+    ],
+)
+def test_consistency_rejects_a_repair(record, description, change, expected):
+    assert any(expected in p for p in broken(record, change)), description
+
+
+@pytest.mark.parametrize(
+    "repair",
+    [
+        {"state": "passed", "detail": "x", **TRIED},
+        {"state": "passed"},
+        {"state": "failed", "detail": "x"},
+        {"state": "deferred", "detail": "x", **TRIED},
+        {"state": "not_run"},
+        {
+            "state": "failed",
+            "detail": "x",
+            "output": "maybe",
+            "failed_checks": TRIED["failed_checks"],
+        },
+        {
+            "state": "passed",
+            "output": "read",
+            "failed_checks": [{"name": "x", "conclusion": "success"}],
+        },
+    ],
+)
+def test_schema_rejects_a_repair(record, repair):
+    assert broken(record, lambda r: unit(r, "checks_pending").update(repair=repair)) != []
 
 
 @pytest.mark.parametrize("outcome", ["apply_failed", "check_failed"])
@@ -662,11 +781,14 @@ def run(status, conclusion=None):
     ],
 )
 def test_the_ci_state_follows_the_check_runs(record, state, runs):
-    ci = unit(record, "checks_passed")["ci"]
-    unit(record, "checks_passed")["outcome"] = f"checks_{state}"
+    delivered = unit(record, "checks_passed")
+    ci = delivered["ci"]
+    delivered["outcome"] = f"checks_{state}"
     ci.update(state=state, check_runs=runs)
     if state == "unknown":
         ci["reason"] = "no check runs yet"
+    if state == "failed":
+        delivered["repair"] = {"state": "deferred", "detail": "not given"}
     assert validate_prepare_record(record) == []
 
 
@@ -886,13 +1008,25 @@ def test_a_failed_push_keeps_the_forks_branch_unchanged(record):
     assert validate_prepare_record(record) == []
 
 
-def test_failed_ci_without_a_repair_is_delivered_until_repairs_exist(record):
-    def unrepaired(r):
-        failed = unit(r, "checks_failed")
-        failed["branch"]["repair"] = False
-        failed["steps"].pop()
+def test_failed_ci_is_repaired_or_says_why_not(record):
+    problems = broken(record, unrepaired)
+    assert any("its CI failed, yet no repair was attempted" in p for p in problems)
+    for state in ("deferred", "not_run"):
+        why = {"state": state, "detail": "the run gives the agent only the units it names"}
+        assert broken(record, lambda r, why=why: unrepaired(r).update(repair=why)) == []
 
-    assert broken(record, unrepaired) == []
+
+def test_failed_ci_after_an_earlier_repair_is_reported_as_failed(record):
+    # The fixture's checks_failed unit carries an earlier repair: no further one is made.
+    assert unit(record, "checks_failed")["steps"][-1]["role"] == "repair"
+    assert validate_prepare_record(record) == []
+
+    def marked(r):
+        failed = unit(r, "checks_failed")
+        failed["steps"][-1] |= {"failed": "refused", "changed_files": []}
+        failed["check"]["changed_paths"] = ["go.mod", "go.sum"]
+
+    assert broken(record, marked) == []
 
 
 def kept_and_failed(r, **branch):

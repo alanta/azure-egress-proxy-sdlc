@@ -294,6 +294,16 @@
             "conclusion": null
           }
         ]
+      },
+      "repair": {
+        "state": "passed",
+        "failed_checks": [
+          {
+            "name": "build",
+            "conclusion": "failure"
+          }
+        ],
+        "output": "read"
       }
     },
     {
