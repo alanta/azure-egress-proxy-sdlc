@@ -37,7 +37,7 @@ Each unit's branch is `sdlc/<unit name>`. A trailer in the branch's last commit 
 
 This keeps the system stateless: the state is the branch on the fork, which anyone can inspect. It also gives "push only when the content changed" without comparing trees.
 
-**A failed attempt is remembered with a marker commit.** When the agent's apply attempt fails (its run ends in an error, what it left is refused or changes nothing, or its change fails the check), the run pushes to `sdlc/<unit>` an empty commit on the scanned commit. Its tree is the base's, so nothing unchecked is ever pushed. Its trailers are the usual ones, and its `Sdlc-Step` is the agent's step with `failed` set to `agent_error`, `refused` or `check_failed`: a closed set in the system's own words, never the agent's text. For example:
+**A failed attempt is remembered with a marker commit.** When the agent's apply attempt fails (the agent stops itself, what it left is refused or changes nothing, or its change fails the check), the run pushes to `sdlc/<unit>` an empty commit on the scanned commit. Its tree is the base's, so nothing unchecked is ever pushed. Its trailers are the usual ones, and its `Sdlc-Step` is the agent's step with `failed` set to `agent_error`, `refused` or `check_failed`: a closed set in the system's own words, never the agent's text. For example:
 
 ```
 Record a failed attempt at lifecycle-go-1.25 (agent)
@@ -50,6 +50,10 @@ Sdlc-Step: {"claude_code_version":"...","failed":"check_failed","image":"...@sha
 ```
 
 No PR is opened or updated for it. A marker is always the branch's last commit, and a branch whose marker changes files, or whose step without `failed` changes nothing, is unreadable. When the unit has an open PR, its branch is a checked change from an earlier commit or for other targets. The run then pushes no marker: the PR keeps its checked change, as for any change that fails (the branch and its PR are left as they are), and the next run attempts the unit again. That repeats the cost while such a PR stays open, which `--max-agent-units` bounds. A changed base or changed targets rebuild as usual, which allows a new attempt.
+
+A marker means "the agent tried and failed", so a failure that may be transient never pushes one. A run that ends in an error is the agent's failure only when the agent itself stopped: at its turns or its budget (`error_max_turns`, `error_max_budget_usd`), or at the run's timeout. Claude Code exits 1 for those, with its JSON result, so a non-zero exit is still read, against the same strict schema and session id. Any other error is recorded with the agent's step without `failed`, and no marker: a container that couldn't run, an API or proxy error, or a result that can't be read. So is a check that failed only with what it couldn't tell, such as during a Renovate outage. The next run then gives the unit to the agent again. The agent could fake such an error to avoid a marker, but that only buys a retry, which the cap on agent units and the budget bound, and it relaxes no gate. A unit refused before the agent runs, for its prompt or a missing token, doesn't count toward the cap.
+
+The rule that a PR the maintainer closed stays closed is planned next. Once it is built, it must also stop the marker from overwriting the branch of a closed PR.
 
 The repair of task 6.3 reuses the marker: a repair that fails pushes an empty commit with role `repair` and `failed` on top of the delivered change, with `Sdlc-Repair: true`. The PR's diff stays the delivered change, and `Sdlc-Repair` then means "a repair was attempted, successful or not", so no further repair is made.
 

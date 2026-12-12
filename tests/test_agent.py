@@ -126,8 +126,11 @@ def answer(session, **changes):
 class Fake:
     """A sandbox runner that edits the workspace as a test says, and answers as it says."""
 
-    def __init__(self, edit=None, *, stdout=None, returncode=0, refused=(), error=None):
+    def __init__(
+        self, edit=None, *, stdout=None, returncode=0, refused=(), error=None, timed_out=False
+    ):
         self.edit = edit or bump
+        self.timed_out = timed_out
         self.stdout = stdout
         self.returncode = returncode
         self.refused = None if refused is None else list(refused)
@@ -140,7 +143,7 @@ class Fake:
         self.edit(workspace)
         session = command[command.index("--session-id") + 1]
         if self.error is not None:
-            return agent.Ran(IMAGE, "2.1.336", None, self.error, self.refused)
+            return agent.Ran(IMAGE, "2.1.336", None, self.error, self.refused, self.timed_out)
         stdout = self.stdout(session) if callable(self.stdout) else self.stdout
         stdout = answer(session) if stdout is None else stdout
         return agent.Ran(IMAGE, "2.1.336", Result(self.returncode, stdout, ""), None, self.refused)
@@ -386,10 +389,78 @@ def test_a_result_that_doesnt_validate_is_an_error_step(checkout, stdout, return
 
 
 def test_a_run_that_failed_is_an_error_step_and_unknown_refusals_stay_unknown(checkout):
-    made = run(checkout, Fake(error="the agent ran out of time after 2700 seconds", refused=None))
+    timeout = "the agent ran out of time after 2700 seconds"
+    made = run(checkout, Fake(error=timeout, refused=None, timed_out=True))
     assert isinstance(made, agent.Refused)
-    assert made.step["result"] == {"error": "the agent ran out of time after 2700 seconds"}
+    assert made.step["result"] == {"error": timeout}
     assert made.step["refused_hosts"] is None
+    # The run's timeout is the agent's own stop: a failed attempt.
+    assert made.step["failed"] == "agent_error"
+
+
+def test_a_container_that_couldnt_run_isnt_a_failed_attempt(checkout):
+    base = git(checkout, "rev-parse", "HEAD")
+    made = run(checkout, Fake(error="the agent's container couldn't run"))
+    assert isinstance(made, agent.Refused)
+    assert made.step["result"] == {"error": "the agent's container couldn't run"}
+    assert made.step["this_run"] and "failed" not in made.step
+    assert "isn't remembered" in made.stopped.stopped["detail"]
+    assert unchanged(checkout, base)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode", "error", "failed"),
+    [
+        # Claude Code exits 1 with its JSON result at its turns or its budget.
+        (
+            lambda s: answer(s, subtype="error_max_turns", is_error=True),
+            1,
+            "the agent stopped with error_max_turns",
+            "agent_error",
+        ),
+        (
+            lambda s: answer(s, subtype="error_max_budget_usd", is_error=True),
+            1,
+            "the agent stopped with error_max_budget_usd",
+            "agent_error",
+        ),
+        (
+            lambda s: answer(s, subtype="error_max_turns"),
+            0,
+            "the agent stopped with error_max_turns",
+            "agent_error",
+        ),
+        # An API or proxy error, or one during execution, may be transient.
+        (lambda s: answer(s, is_error=True), 1, "the agent exited with code 1", None),
+        (
+            lambda s: answer(s, subtype="error_during_execution", is_error=True),
+            1,
+            "the agent exited with code 1",
+            None,
+        ),
+        (lambda s: answer(s, is_error=True), 0, "the agent stopped with an error", None),
+        # A stop that doesn't validate, or is of another session, is only the exit code.
+        (
+            lambda s: answer(s, subtype="error_max_turns", num_turns="7"),
+            1,
+            "the agent exited with code 1",
+            None,
+        ),
+        (
+            lambda s: answer("0c3e1a52-1b2c-4d5e-8f90-123456789abc", subtype="error_max_turns"),
+            1,
+            "the agent exited with code 1",
+            None,
+        ),
+        ("not json", 2, "the agent exited with code 2", None),
+        ("x" * (agent.OUTPUT_LIMIT + 1), 1, "the agent exited with code 1", None),
+    ],
+)
+def test_only_the_agents_own_stop_is_a_failed_attempt(checkout, stdout, returncode, error, failed):
+    made = run(checkout, Fake(stdout=stdout, returncode=returncode))
+    assert isinstance(made, agent.Refused)
+    assert made.step["result"] == {"error": error}
+    assert made.step.get("failed") == failed
 
 
 def test_a_sandbox_that_cant_start_refuses_without_a_step(checkout):

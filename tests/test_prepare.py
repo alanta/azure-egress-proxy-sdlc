@@ -701,6 +701,100 @@ def test_an_agent_change_that_fails_its_check_is_remembered(repos, checked):
     assert "failed its check" in again["stopped"]["detail"]
 
 
+def test_an_agent_change_whose_check_is_only_unknown_isnt_remembered(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    checked["passes"] = False
+    checked["unknown"] = True  # every failure is one the check couldn't establish
+    scan = scan_of(repo, breaking=True)
+    fake = Fake(agent_bump)
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert unit["outcome"] == "check_failed"
+    assert "isn't remembered" in unit["stopped"]["detail"]
+    [step] = unit["steps"]
+    assert "failed" not in step and "marker" not in unit
+    assert on_fork(fork_path) is None and github.writes() == []
+
+    # The next run gives the unit to the agent again.
+    checked["unknown"] = False
+    checked["passes"] = True
+    [again] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert len(fake.calls) == 2 and again["outcome"] == "checks_unknown"
+
+
+def test_a_container_that_couldnt_run_isnt_remembered(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = scan_of(repo, breaking=True)
+    fake = Fake(agent_bump, error="the agent's container couldn't run")
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake)
+    assert unit["outcome"] == "apply_failed"
+    assert "isn't remembered" in unit["stopped"]["detail"]
+    [step] = unit["steps"]
+    assert step["this_run"] and "failed" not in step and "marker" not in unit
+    assert on_fork(fork_path) is None and github.writes() == []
+
+    [again] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump))
+    assert again["outcome"] == "checks_unknown"
+
+
+def max_turns(session):
+    """Claude Code's JSON result when the agent stopped at its turns; it exits 1 with it."""
+    from test_agent import answer
+
+    return answer(session, subtype="error_max_turns", is_error=True)
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        {"error": "the agent ran out of time after 2700 seconds", "timed_out": True},
+        {
+            "returncode": 1,
+            "stdout": max_turns,
+        },
+    ],
+    ids=["timeout", "max-turns"],
+)
+def test_the_agents_own_stop_is_remembered(repos, checked, fake):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump, **fake))
+    assert unit["outcome"] == "apply_failed"
+    assert unit["steps"][0]["failed"] == "agent_error"
+    assert unit["marker"] == {"state": "pushed"} and unit["branch"]["state"] == "marked"
+    assert marker_trailers(fork_path)["step"]["failed"] == "agent_error"
+
+    [again] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump))
+    assert again["outcome"] == "already_attempted"
+
+
+def test_a_unit_refused_before_the_agent_runs_isnt_counted(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    first = scan["selection"]["units"][0]
+    too_long = first | {
+        "name": "long",
+        "targets": [first["targets"][0] | {"version": "9" * 201}],
+    }
+    scan["selection"]["units"] = [too_long, first | {"name": "one"}]
+    fake = Fake(agent_bump)
+    runs = []
+    units = run_once(repo, fork_path, FakeGitHub(), scan, runs, runner=fake, max_agents=1)
+    assert [u["outcome"] for u in units] == ["apply_failed", "checks_unknown"]
+    assert "longer than 200" in units[0]["stopped"]["detail"]
+    assert len(fake.calls) == 1 and runs[0].given == 1
+
+
 def test_a_moved_main_attempts_a_remembered_unit_again(repos, checked):
     from test_agent import Fake
 

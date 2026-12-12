@@ -78,7 +78,7 @@ AGENT_ERROR = "agent_error"
 REFUSED = "refused"
 CHECK_FAILED = "check_failed"
 FAILED_ATTEMPTS = {
-    AGENT_ERROR: ("apply_failed", "the agent's run ended in an error"),
+    AGENT_ERROR: ("apply_failed", "the agent stopped at its turns, its budget or its timeout"),
     REFUSED: ("apply_failed", "what the agent left was refused, or it changed nothing"),
     CHECK_FAILED: ("check_failed", "the agent's change failed its check"),
 }

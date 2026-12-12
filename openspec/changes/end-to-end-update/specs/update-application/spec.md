@@ -47,7 +47,7 @@ A breaking unit SHALL be applied by a coding agent, in a single attempt per scan
 
 A run SHALL give the agent at most a set number of breaking units that need a change, two unless the run says otherwise, in the selection's order. Every other breaking unit that needs a change SHALL be recorded as deferred to a later run, with the reason, and SHALL NOT be attempted.
 
-An attempt that fails, because the agent's run ends in an error, what it left is refused, or its change fails the check, SHALL be remembered on the unit's branch on the fork by a marker commit: an empty commit on the scanned commit, whose trailers record the base, the targets and the failed attempt in the system's own words, never the agent's. A later run that finds the marker, for the same scanned commit and targets, SHALL NOT give the unit to the agent again, and SHALL record it as already attempted, with the earlier outcome.
+An attempt that fails, because the agent stops itself at its turns, its budget or the run's timeout, what it left is refused, or its change fails the check, SHALL be remembered on the unit's branch on the fork by a marker commit: an empty commit on the scanned commit, whose trailers record the base, the targets and the failed attempt in the system's own words, never the agent's. A failure that may be transient, such as a container that couldn't run, an API error, or a check that could only say what it couldn't establish, SHALL NOT be remembered. A later run that finds the marker, for the same scanned commit and targets, SHALL NOT give the unit to the agent again, and SHALL record it as already attempted, with the earlier outcome.
 
 #### Scenario: A lifecycle move
 
@@ -63,6 +63,11 @@ An attempt that fails, because the agent's run ends in an error, what it left is
 
 - **WHEN** the agent's change for a unit fails its check
 - **THEN** the change isn't delivered, an empty marker commit on the scanned commit is pushed to the unit's branch, and no PR is opened or updated for it
+
+#### Scenario: A failure that may be transient
+
+- **WHEN** the agent's container couldn't run, or its change's check failed only with what it couldn't establish
+- **THEN** no marker is pushed, and the next run gives the unit to the agent again
 
 #### Scenario: A later run finds the marker
 

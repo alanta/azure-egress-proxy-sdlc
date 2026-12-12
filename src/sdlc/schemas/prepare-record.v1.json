@@ -453,7 +453,7 @@
                 "refused",
                 "check_failed"
               ],
-              "description": "Set when this agent attempt failed: its run ended in an error (agent_error), what it left was refused or it changed nothing (refused), or its change failed its check (check_failed). The system's own words, never the agent's. A step read from a branch with it is a marker commit's: the commit changes nothing, and is the branch's last."
+              "description": "Set when this agent attempt failed: the agent stopped at its turns, its budget or its timeout (agent_error), what it left was refused or it changed nothing (refused), or its change failed its check (check_failed). The system's own words, never the agent's. A step read from a branch with it is a marker commit's: the commit changes nothing, and is the branch's last."
             }
           }
         }

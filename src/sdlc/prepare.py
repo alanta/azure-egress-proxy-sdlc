@@ -12,12 +12,15 @@ For each unit, in a disposable checkout of the scanned commit:
 - a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token.
 
 The agent gets a breaking unit only when it needs a rebuild: at most `max_agent_units` of them
-per run, in the selection's order, and only those `agent_units` names when it is set. Any other
-is deferred to a later run, with the reason. An agent attempt that fails, by an error, a
-refusal or a failed check, is remembered on the fork by a marker commit (`branch.commit_marker`)
-on `sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. A later run that
-finds the marker, with the same base and targets, doesn't give the unit to the agent again: it
-records the unit as already attempted, with the earlier outcome.
+per run, in the selection's order, and only those `agent_units` names when it is set; a unit
+refused before the agent runs doesn't count. Any other is deferred to a later run, with the
+reason. An agent attempt that fails, by the agent's own stop, a refusal or a check that failed
+definitely, is remembered on the fork by a marker commit (`branch.commit_marker`) on
+`sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. An error that may
+be transient, such as a container that couldn't run or a check that could only say what it
+couldn't tell, is never remembered: the next run tries again. A later run that finds the
+marker, with the same base and targets, doesn't give the unit to the agent again: it records
+the unit as already attempted, with the earlier outcome.
 
 Nothing is pushed until GitHub confirms that Actions is off on the fork (`deliver.actions_off`).
 Every unit ends with an outcome; a failure to read the fork, push or open the PR is a failed
@@ -63,6 +66,10 @@ NOT_RECHECKED = (
     "The fork's branch couldn't be checked again, so what it does is unknown; it is left as it "
     "is, and so is its PR."
 )
+UNKNOWN_CHECK = (
+    "the change's check couldn't tell whether it passes ({failures} unknown); that may be "
+    "transient, so it isn't remembered and the next run tries again"
+)
 REPAIRED_FAILED = (
     "The fork's branch carries a repair and failed its check again. It isn't rebuilt, which "
     "would drop the repair; it is left as it is, and so is its PR."
@@ -101,6 +108,12 @@ class Run:
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
+
+    def counted_runner(self, workspace: Path, command: list[str], token: str) -> agent.Ran:
+        """The agent's runner, counting the unit as given to the agent once it is called: a
+        unit refused before then, such as for its prompt or a missing token, isn't."""
+        self.given += 1
+        return self.agent_runner(workspace, command, token)
 
     def gives_agent(self, unit_name: str) -> bool:
         return self.agent_units is None or unit_name in self.agent_units
@@ -254,7 +267,6 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
             deferred = AGENT_UNITS_SPENT.format(count=run.max_agent_units)
         if deferred is not None:
             return _kept(entry, kept) | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
-        run.given += 1
     try:
         branch.start(checkout, name, scanned)
         if unit["breaking"]:
@@ -265,7 +277,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 scanned,
                 token=run.claude_token,
                 known_tokens=run.tokens(),
-                runner=run.agent_runner,
+                runner=run.counted_runner,
             )
             if isinstance(made, agent.Refused):
                 stopped = made.stopped
@@ -275,6 +287,8 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 }
                 if made.step is None:  # the agent didn't run: nothing to remember
                     return failed
+                if "failed" not in made.step:  # may be transient: not remembered
+                    return failed | {"steps": [made.step]}
                 return _mark(checkout, run, failed | {"steps": [made.step]}, unit, existing)
             applied: Any = made
         else:
@@ -296,6 +310,8 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         failed = _kept(entry, kept) | {"outcome": CHECK_FAILED, "stopped": stopped}
         if not unit["breaking"]:
             return failed
+        if not _definite(checked):  # only what it couldn't tell: may be transient
+            return failed | {"stopped": {"detail": UNKNOWN_CHECK.format(failures=failures)}}
         step = entry["steps"][0] | {"failed": "check_failed"}
         return _mark(checkout, run, failed | {"steps": [step]}, unit, existing)
     expected = existing.commit if existing is not None else None

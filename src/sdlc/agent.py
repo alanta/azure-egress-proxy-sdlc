@@ -35,9 +35,14 @@ words, naming at most a count or a path that is plainly a path (`_name`).
 
 What is taken back is committed by the host, with the agent's step in its trailer; the check
 then gates it like any other change. An attempt that fails comes back with its step's `failed`
-set (`prepare_record.FAILED_ATTEMPTS`), so a marker commit can remember it. The proxy's
-refusals are read once the proxy has stopped, and are kept in the record only, as host names,
-never in a commit or a PR.
+set (`prepare_record.FAILED_ATTEMPTS`), so a marker commit can remember it. A run that ends
+in an error is a failed attempt only when the agent itself stopped: at its turns or its budget
+(`AGENT_STOPS`), or at the run's timeout. Any other error, such as a container that couldn't
+run, an API or proxy error, or a result that can't be read, may be transient: its step comes
+back without `failed`, so nothing remembers it and the next run tries again. The agent could
+fake such an error to avoid a marker; that only buys a retry, which the cap on agent units and
+the budget bound, and it relaxes no gate. The proxy's refusals are read once the proxy has
+stopped, and are kept in the record only, as host names, never in a commit or a PR.
 """
 
 import hashlib
@@ -106,8 +111,18 @@ RESULT_SCHEMA = {
         "modelUsage": {"type": "object", "maxProperties": 16},
     },
 }
+# What a unit stopped by an error that may be transient says: no marker remembers it.
+NOT_REMEMBERED = "it may be transient, so it isn't remembered and the next run tries again"
+# What parse_result says of a result it can't read.
+OUTPUT_TOO_LONG = "the agent's output is too long to be its JSON result"
+NOT_JSON = "the agent's output isn't a JSON result"
+NOT_THE_FORM = "the agent's JSON result doesn't have the expected form"
+OTHER_SESSION = "the agent's JSON result is of another session"
 # Subtypes Claude Code reports for a run that didn't succeed, which the record may name.
 STOPPED_SUBTYPES = ("error_max_turns", "error_during_execution", "error_max_budget_usd")
+# The subtypes of the agent's own stops, at its turns or its budget: a failed attempt, never a
+# transient error. Claude Code exits 1 for them, with its JSON result.
+AGENT_STOPS = ("error_max_turns", "error_max_budget_usd")
 
 
 @dataclass(frozen=True)
@@ -115,7 +130,8 @@ class Ran:
     """What a run of the agent left, apart from its workspace.
 
     `result` is None when the run itself failed, and `error` then says how, in the system's
-    words. `refused` is None when the proxy's refusals couldn't be read: unknown, not none.
+    words; `timed_out` says that the run's timeout stopped it, which is the agent's own stop.
+    `refused` is None when the proxy's refusals couldn't be read: unknown, not none.
     """
 
     image: str  # the agent image, pinned by digest
@@ -123,6 +139,7 @@ class Ran:
     result: Result | None
     error: str | None
     refused: list[str] | None
+    timed_out: bool = False
 
 
 # Runs a command in the agent's sandbox on a workspace, with the Claude token.
@@ -138,6 +155,7 @@ def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
             raise SandboxError("the sandbox has no agent image")
         result: Result | None = None
         error: str | None = None
+        timed_out = False
         try:
             result = box.run(workspace, command, token=token, timeout=TIMEOUT)
         except SandboxError as failure:
@@ -152,7 +170,7 @@ def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
             refused: list[str] | None = box.refused_when_stopped()
         except SandboxError:
             refused = None
-        return Ran(box.agent.pinned, sandbox.CLAUDE_CODE_VERSION, result, error, refused)
+        return Ran(box.agent.pinned, sandbox.CLAUDE_CODE_VERSION, result, error, refused, timed_out)
 
 
 @cache
@@ -245,31 +263,39 @@ def command(text: str, session: str) -> list[str]:
     ]
 
 
-def parse_result(result: Result, session: str) -> dict[str, Any]:
+def parse_result(result: Result, session: str) -> tuple[dict[str, Any], bool]:
     """The step's result from the agent's output: its turns, cost and session id, or an error
-    in the system's words. Nothing the agent wrote is quoted."""
-    if result.returncode != 0:
-        return {"error": f"the agent exited with code {result.returncode}"}
+    in the system's words, and whether that error is the agent's own stop (`AGENT_STOPS`).
+    Nothing the agent wrote is quoted.
+
+    Claude Code exits 1 with its JSON result when the run ends in an error, its own stops
+    included, so a non-zero exit is read too: a valid result of this session with one of
+    `AGENT_STOPS` is that stop; anything else is the exit code, which may be transient."""
+    exited = {"error": f"the agent exited with code {result.returncode}"}
     if len(result.stdout) > OUTPUT_LIMIT:
-        return {"error": "the agent's output is too long to be its JSON result"}
+        return exited if result.returncode else {"error": OUTPUT_TOO_LONG}, False
     try:
         data = json.loads(result.stdout, parse_constant=_no_constant)
     except (ValueError, RecursionError):
-        return {"error": "the agent's output isn't a JSON result"}
+        return exited if result.returncode else {"error": NOT_JSON}, False
     if not _result_validator().is_valid(data):
-        return {"error": "the agent's JSON result doesn't have the expected form"}
+        return exited if result.returncode else {"error": NOT_THE_FORM}, False
     subtype = data["subtype"]
+    if data["session_id"] != session:
+        return exited if result.returncode else {"error": OTHER_SESSION}, False
+    if subtype in AGENT_STOPS:
+        return {"error": f"the agent stopped with {subtype}"}, True
+    if result.returncode:
+        return exited, False
     if subtype != "success" or data["is_error"]:
         said = subtype if subtype in STOPPED_SUBTYPES else "an error"
-        return {"error": f"the agent stopped with {said}"}
-    if data["session_id"] != session:
-        return {"error": "the agent's JSON result is of another session"}
+        return {"error": f"the agent stopped with {said}"}, False
     if MODEL not in data.get("modelUsage", {}):
-        return {"error": f"the agent's JSON result doesn't show the pinned model {MODEL}"}
+        return {"error": f"the agent's JSON result doesn't show the pinned model {MODEL}"}, False
     cost = data["total_cost_usd"]
     if isinstance(cost, bool) or not math.isfinite(cost):
-        return {"error": "the agent's JSON result doesn't have the expected form"}
-    return {"turns": data["num_turns"], "cost_usd": round(cost, 6), "session_id": session}
+        return {"error": NOT_THE_FORM}, False
+    return {"turns": data["num_turns"], "cost_usd": round(cost, 6), "session_id": session}, False
 
 
 def _no_constant(name: str) -> Any:
@@ -291,7 +317,8 @@ class Applied:
 @dataclass(frozen=True)
 class Refused:
     """Nothing is committed and the checkout is as it was. `step` is the agent's step, when
-    the agent ran, with no changed files: what it left wasn't taken."""
+    the agent ran, with no changed files: what it left wasn't taken. It has `failed` when the
+    attempt failed, and none when its run ended in an error that may be transient."""
 
     stopped: Stopped
     step: dict[str, Any] | None
@@ -316,7 +343,8 @@ def apply_unit(
     it left, and commit it as the agent's step.
 
     Any error but the agent's own resets the checkout and is raised again, except a sandbox
-    that couldn't be started, which refuses the unit without a step."""
+    that couldn't be started, which refuses the unit without a step. A run that ended in an
+    error other than the agent's own stop refuses it with a step without `failed`."""
     first = unit["targets"][0]["dependency"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
@@ -330,6 +358,10 @@ def apply_unit(
     try:
         with sandbox.workspace(checkout) as work:
             ran = runner(work, command(text, session), token)
+            if ran.result is not None:
+                result, own_stop = parse_result(ran.result, session)
+            else:
+                result, own_stop = {"error": ran.error or "the agent didn't run"}, ran.timed_out
             step = {
                 "kind": "agent",
                 "role": "apply",
@@ -337,17 +369,16 @@ def apply_unit(
                 "image": ran.image,
                 "claude_code_version": ran.claude_code_version,
                 "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                "result": (
-                    parse_result(ran.result, session)
-                    if ran.result is not None
-                    else {"error": ran.error or "the agent didn't run"}
-                ),
+                "result": result,
             }
             refused = _listed(ran.refused)
             seen = {"refused_hosts": refused, "changed_files": []}
-            if "error" in step["result"]:
-                detail = f"the agent's run failed: {step['result']['error']}"
-                return Refused(_stopped(detail, first), _failed(step | seen, AGENT_ERROR))
+            if "error" in result:
+                detail = f"the agent's run failed: {result['error']}"
+                if own_stop:
+                    return Refused(_stopped(detail, first), _failed(step | seen, AGENT_ERROR))
+                detail += f"; {NOT_REMEMBERED}"
+                return Refused(_stopped(detail, first), step | seen | {"this_run": True})
             try:
                 changed = take_back(work, checkout, tokens, workflow_lines)
             except (SandboxError, OSError) as error:
