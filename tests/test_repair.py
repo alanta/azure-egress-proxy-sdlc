@@ -3,6 +3,7 @@ bounded, and the delivered change's diff."""
 
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -134,7 +135,7 @@ def test_get_reads_at_most_max_bytes(monkeypatch):
 
     class Answer:
         status = 200
-        headers = ()
+        headers: ClassVar[dict] = {}
 
         def __init__(self, body):
             self.body = body
