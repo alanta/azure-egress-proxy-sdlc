@@ -79,7 +79,7 @@ The decision has been made to adopt option 2: the factory escalates only the fou
 
 **Resolving an item.** Only the maintainer resolves an escalation, outside the factory: by a change to the subject or its policy, to this repository's configuration, or to the fork's settings. The factory picks up the changed inputs on its next run. It never resolves an escalation itself.
 
-**The spending cap** is $5 of agent cost per prepare run. Above it, the factory starts no further agent work in that run and escalates the units that needed it.
+**The spending limits** are $5 of agent cost per prepare run, and at most $1.50 per agent step within it. A step's budget is the smaller of $1.50 and what is left of the run's cap, and a step starts only when at least $0.50 is left. Once no step can start, the factory starts no further agent work in that run and escalates the units that needed it. A step of $1.50 keeps one unit from spending the whole run's cap, and leaves room for at least three full steps.
 
 **Decisions about the factory itself** follow the same categories. When a design needs a new tool, host, toolchain download or permission, that item is put to the maintainer as an open question with options and a recommendation, and the factory decides the rest of the design.
 
@@ -91,7 +91,7 @@ The decision has been made to adopt option 2: the factory escalates only the fou
 
 ### Potential next steps
 * Show the "Needs the maintainer" list in the status issue (`factory-visibility`).
-* Revisit the cap once the run history shows what agent work costs.
+* Revisit the cap and the step budget once the run history shows what agent work costs.
 
 ## Links
 * [ADR-0002: Deterministic decisions, agent work](ADR-0002-deterministic-decisions-agent-work.md)

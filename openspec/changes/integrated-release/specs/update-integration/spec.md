@@ -140,6 +140,20 @@ A failed check of the integration that also failed on the scanned commit SHALL b
 - **WHEN** govulncheck fails on the integration and on the scanned commit, for a vulnerability no unit fixes
 - **THEN** the integration isn't releasable, and the record lists the check as a failure `main` already has, needing the maintainer
 
+### Requirement: Take every gate's result from the code
+
+Every result a decision rests on, a change's check, its local verification, the CI of a commit on the fork or the subject, and the release dry run, SHALL be produced by the system's code or read by it from GitHub for that commit. The agent's result text, its log, and any file it writes SHALL NOT be evidence, and no decision SHALL parse them. From the agent's runtime the system SHALL read only the step's stop reason and its cost, which can fail an attempt or lower what is left of the spending cap, and never pass a gate.
+
+#### Scenario: The agent says CI will pass
+
+- **WHEN** the agent's result says the integration's checks pass
+- **THEN** the run reads the tip's CI from GitHub and decides from that alone
+
+#### Scenario: A commit's CI is read
+
+- **WHEN** a check run on the integration's tip passed on the fork
+- **THEN** the run records it from GitHub's check runs for that commit, read with the read-only token
+
 ### Requirement: Decide when the integration is releasable
 
 The integration SHALL be releasable only when it holds at least one unit, every check on its tip on the fork is complete and none failed, the release dry run on its tip succeeded, and no failure blocks the release. Anything unknown or pending SHALL make it not releasable, and the record SHALL say what it waits for.

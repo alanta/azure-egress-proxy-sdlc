@@ -119,7 +119,7 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 A unit's change SHALL get at most one repair, before it joins the integration branch: when its check failed on a target or derived target not reached, or its verification definitely failed, the change carries no repair yet, and the run can give the agent a unit within its spending cap. The agent SHALL get the unit, the change's diff against the commit it was built on, and the failed check or the failed verification commands with their output, each bounded in size, stripped of escape and control characters and put in the prompt as data.
 
-The repair SHALL be contained, taken back, checked and verified exactly as an agent's apply, and committed as a repair step. A repaired change that passes SHALL join the integration branch with the repair. A repair that fails, because the agent stops itself, what it left is refused, its change fails the check, or its verification definitely fails, SHALL leave the unit out of the integration: an empty marker commit on the scanned commit in the unit's branch SHALL record the failed attempt, and a later run for the same scanned commit, targets and reasons SHALL record the unit as already attempted. A failure that may be transient SHALL NOT be remembered. A failure no repair may address, such as a workflow changed beyond the rule or a dependency outside the unit changed, SHALL leave the unit out without a repair.
+The repair SHALL be contained, taken back, checked and verified exactly as an agent's apply, and committed as a repair step. A repaired change that passes SHALL join the integration branch with the repair. A repair that fails, because the agent stops itself, what it left is refused, its change fails the check, or its verification definitely fails, SHALL leave the unit out of the integration: an empty marker commit on the scanned commit in the unit's branch SHALL record the failed attempt, and a later run for the same scanned commit, targets and reasons SHALL record the unit as already attempted. A failure that may be transient SHALL NOT be remembered. A failure no repair may address, such as a workflow changed beyond the rule, a dependency outside the unit changed, or a path outside the agent's footprint or a protected path changed, SHALL leave the unit out without a repair.
 
 A repair SHALL count toward the agent's units per run like an apply. One the run doesn't give the agent SHALL leave the unit out of this run without a marker, recorded as deferred or held for spending, with the reason. The integration's own repair after a CI failure is in `update-integration`.
 
@@ -150,9 +150,48 @@ A repair SHALL count toward the agent's units per run like an apply. One the run
 
 ### Requirement: Contain the agent
 
-The agent SHALL run in a sandbox that holds no credential for GitHub or the subject repository. Its network access SHALL be limited to the model's API and the package registries the build needs. It SHALL NOT push, open PRs or change anything outside its checkout.
+The agent SHALL run in a sandbox that holds no credential for GitHub or the subject repository. Its network access SHALL be limited to the model's API and the package registries the build needs. It SHALL NOT push, open PRs or change anything outside its checkout. Its container SHALL mount only a copy of the checkout, a fresh home volume, a memory `/tmp` and a read-only hosts file: never the run folder, a record, the report or the host's checkout. Nothing under `.git` SHALL be taken back.
+
+What the agent left SHALL be compared with the commit the change was built on, and the attempt SHALL be refused when it added, changed or removed a path outside the unit's footprint, or a protected path. The footprint SHALL be:
+- the files that declare the unit's targets and derived targets in the base inventory;
+- `go.sum` and `packages.lock.json` files in the unit's scopes;
+- for a unit with a Go scope, the files that declare the Go toolchain;
+- `.go` files under the unit's Go scopes and `.cs` files under its NuGet scopes;
+- for the integration's repair, the union of the footprints of the units below it.
+
+The protected paths SHALL be: each file a check in the verification policy names in its command; the verification policy file; and test files, which are `*_test.go` files, anything under a `testdata` directory, and anything under a directory named `test` or `tests` or ending in `Tests`. A lock file, and a file that declares one of the unit's targets or derived targets, SHALL NOT count as protected. The check and the workflow rule still judge what changed within the footprint.
 
 The agent MAY change a file under `.github/workflows/` only by replacing a target's version on that target's recorded declaration line, and by replacing, on a comment line, occurrences of a target's current version with that target's version, for any target of the unit, derived targets included: each changed line SHALL equal its base line with those replacements, and a changed comment line SHALL be a comment before and after. Any other workflow change, an added or removed line or workflow included, SHALL refuse the unit, which is then not delivered.
+
+#### Scenario: The agent fixes code for a breaking upgrade
+
+- **WHEN** the agent applies `go-proxy` and changes `proxy/go.mod`, `proxy/go.sum` and `proxy/server.go`
+- **THEN** the change is taken back and goes to the checks
+
+#### Scenario: The agent writes outside the footprint
+
+- **WHEN** the agent applying `go-proxy` also changes `src/ControlPlane/Program.cs`
+- **THEN** the attempt is refused, naming the path, and the unit is left out with its marker, without a repair
+
+#### Scenario: The agent changes a test
+
+- **WHEN** the agent applying `go-proxy` changes `proxy/config_test.go`
+- **THEN** the attempt is refused, naming the path as protected, and the unit is left out with its marker, without a repair
+
+#### Scenario: The agent changes a check script
+
+- **WHEN** the verification policy declares `python3 scripts/ci/check-go-toolchain.py`, and the agent changes `scripts/ci/check-go-toolchain.py`
+- **THEN** the attempt is refused, naming the path as protected
+
+#### Scenario: A target declared in a test project
+
+- **WHEN** a unit's target is declared in `src/Portal.Tests/Portal.Tests.csproj`, and the agent changes that file and `src/Portal.Tests/packages.lock.json`
+- **THEN** both are taken back and go to the checks
+
+#### Scenario: The agent writes a record
+
+- **WHEN** the agent looks for the run folder or a record in its sandbox
+- **THEN** neither is there, and nothing it writes outside the checkout is kept
 
 #### Scenario: The agent tries to push
 
@@ -181,7 +220,7 @@ The agent MAY change a file under `.github/workflows/` only by replacing a targe
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version, saying no tagged release reaches the fix. Until the path allowlist of issue #50 exists, a unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version, saying no tagged release reaches the fix. A unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes: the agent's footprint limits where it writes, and its code changes are functional changes for the maintainer to read.
 
 #### Scenario: The agent raises a workflow's target
 

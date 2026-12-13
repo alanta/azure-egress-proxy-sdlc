@@ -39,12 +39,17 @@ Verification SHALL run, for each Go module whose `go.mod`, `go.sum` or Go files 
 
 ### Requirement: Run the checks the subject declares
 
-Verification SHALL also run each check that the subject's verification policy declares and whose path globs match a changed path. The policy SHALL be read from the scanned commit, or from a trial file given to the run, and never from the change itself. A policy that can't be read or holds an unknown key SHALL fail the run before anything is applied.
+Verification SHALL also run each check that the subject's verification policy declares and whose path globs match a changed path. The policy SHALL be read from the scanned commit, or from a trial file given to the run, and never from the change itself. Each file that a check's command names SHALL be copied from the scanned commit into the disposable tree before the check runs, so that the check runs the scanned commit's copy. A policy that can't be read or holds an unknown key SHALL fail the run before anything is applied.
 
 #### Scenario: The toolchain consistency script
 
 - **WHEN** the policy declares `python3 scripts/ci/check-go-toolchain.py` for `proxy/go.mod`, `**/Dockerfile*` and `.github/workflows/**`, and a change raises the `go` directive in `proxy/go.mod` without moving `proxy/Dockerfile`
 - **THEN** the script runs, fails, and verification fails, naming it
+
+#### Scenario: A change edits a check script
+
+- **WHEN** a change's tree holds a `scripts/ci/check-go-toolchain.py` that differs from the scanned commit's
+- **THEN** verification runs the scanned commit's copy of the script
 
 #### Scenario: A change edits the policy
 
@@ -71,9 +76,14 @@ A change whose verification isn't passed SHALL NOT join the integration branch. 
 
 ### Requirement: Give the agent the same checks
 
-The agent's apply and repair prompts SHALL list the verification commands that would run for the unit, and SHALL ask the agent to run them before it stops. The agent's sandbox SHALL get the same Go toolchain setting, and its egress allowlist SHALL keep the package registries those commands need. What the agent says about its own runs SHALL NOT count as verification.
+The agent's apply and repair prompts SHALL list the verification commands that would run for the unit, and SHALL ask the agent to run them before it stops. The agent's sandbox SHALL get the same Go toolchain setting, and its egress allowlist SHALL keep the package registries those commands need. The system SHALL run verification itself, in a container of its own, on the tree taken back from the agent, whatever the agent ran. Nothing the agent says or writes about its own runs, in its result, its log or a file, SHALL count as verification or be read for a decision.
 
 #### Scenario: The agent says the build passed
 
 - **WHEN** the agent ran `go build ./...` in its sandbox and says it passed
-- **THEN** the system still verifies the change itself before it joins the branch
+- **THEN** the system still verifies the change itself, in its own container, before it joins the branch
+
+#### Scenario: The agent writes a verification log
+
+- **WHEN** the agent leaves a file in the checkout that says every check passed
+- **THEN** the file is only part of the change, and verification's result comes from the system's own run

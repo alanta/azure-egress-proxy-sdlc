@@ -52,12 +52,22 @@ Each "needs review" reason of a unit in the integration SHALL be a review escala
 
 ### Requirement: Hold agent work above the spending cap
 
-The run's agent spending SHALL be the sum of the cost of its agent steps so far. An agent step SHALL start only while spending is below the cap, which is $5 per run unless the run is given another, with a budget no larger than what is left of it. Once the cap is reached, each unit that still needs the agent SHALL be held for this run as a spending escalation, without a marker. A step whose cost can't be read SHALL make spending unknown, and no further agent step SHALL start.
+The run's agent spending SHALL be the sum of the cost of its agent steps so far, and what is left SHALL be the cap minus that. The cap SHALL be $5 per run, and the step budget $1.50, unless the run is given others. An agent step SHALL start only when at least $0.50 is left, with a budget of the smaller of the step budget and what is left. Once no step can start, each unit that still needs the agent SHALL be held for this run as a spending escalation, without a marker. A step whose cost can't be read SHALL make spending unknown, and no further agent step SHALL start. The record SHALL name the cap, the step budget, the minimum and the spending.
 
-#### Scenario: The cap is reached
+#### Scenario: Less than a step's budget is left
 
-- **WHEN** the agent's apply of `go-proxy` cost $4.20, and `gomod-minor-patch`'s verification then fails and would need a repair
-- **THEN** the repair gets a budget of at most $0.80, and when nothing is left, `gomod-minor-patch` is held as spending for this run, without a marker
+- **WHEN** the run's agent steps so far cost $1.50, $1.50 and $1.40, and `gomod-minor-patch`'s verification then fails and would need a repair
+- **THEN** the repair gets a budget of $0.60
+
+#### Scenario: Too little is left
+
+- **WHEN** the run's agent steps so far cost $4.60, and a breaking unit comes next
+- **THEN** no agent step starts, and the unit is held as spending for this run, without a marker
+
+#### Scenario: A step's budget
+
+- **WHEN** nothing has been spent, and the agent applies `go-proxy`
+- **THEN** its budget is $1.50
 
 #### Scenario: Routine units go on
 

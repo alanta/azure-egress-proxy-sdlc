@@ -26,12 +26,13 @@ It builds on `end-to-end-update`, which hasn't been archived yet.
   - plus the subject's own fast checks, declared in a verification policy.
 
   The agent gets the same commands and may run them itself. The registries they need stay on the sandbox's allowlist.
-- **The subject's CI and a release dry run run on the fork.** Actions is enabled on the fork under a guard (open question 1). The subject's `ci.yml` runs through a PR inside the fork, from `sdlc/integration` into `sdlc/base`, which holds the scanned commit. `release.yml` runs as a snapshot build, dispatched on the integration branch, which builds and publishes nothing outside the fork.
+- **The subject's CI and a release dry run run on the fork.** Actions is enabled on the fork under a guard, as the maintainer decided. The subject's `ci.yml` runs through a PR inside the fork, from `sdlc/integration` into `sdlc/base`, which holds the scanned commit. `release.yml` runs as a snapshot build, dispatched on the integration branch, which builds and publishes nothing outside the fork.
 - **CI failures are handled deterministically.** Failed checks are compared with the CI of `main`. A readable failure that `main` doesn't have gets one repair of the integration. If CI still fails, the run searches the unit prefixes of the branch for the first unit whose addition makes those checks fail, and leaves that unit out.
 - **One release PR.** When the integration branch has at least one unit, the subject's CI on the fork is green and the release dry run succeeded, the run puts that commit on `sdlc/release` and opens or updates one PR into the subject's `main`. It is titled from its targets, lists each unit with its evidence, marks breaking and functional changes `[needs review]`, and names what was left out or held. A release PR the maintainer closes declines its units for their targets.
-- **Escalations are raised deterministically.** An item in one of ADR-0003's categories is held out of the release, or for a breaking or functional change marked on the release PR, and listed as needing the maintainer in the record and the report. The status issue that `factory-visibility` designs carries it to the maintainer. Agent spending is capped at $5 per run, as the maintainer decided; above it, no further agent work starts in that run.
+- **Escalations are raised deterministically.** An item in one of ADR-0003's categories is held out of the release, or for a breaking or functional change marked on the release PR, and listed as needing the maintainer in the record and the report. The status issue that `factory-visibility` designs carries it to the maintainer. Agent spending is capped at $5 per run and $1.50 per agent step, as the maintainer decided; once too little is left, no further agent work starts in that run.
+- **Evidence comes from code.** Every gate result, the check, local verification, CI and the dry run, is produced or read by deterministic code; what the agent says is never evidence. The scripts that judge a change run from the scanned commit, the agent may not change tests, check scripts or the verification policy, and it may write only within its unit's footprint: the declarations, lock files and the source of the unit's modules. The run folder and records aren't in its sandbox.
 - **Agent comments.** The agent's prompt asks it to update comments next to the versions it changes, and the workflow rule allows those comment lines.
-- **Out of scope:** NuGet packages that only appear in lock files ([#57](https://github.com/alanta/azure-egress-proxy-sdlc/issues/57)), which the next change takes on (design decision 13). Also out: running tests locally, the path allowlist of #50, and how the maintainer is notified, which `factory-visibility` designs.
+- **Out of scope:** NuGet packages that only appear in lock files ([#57](https://github.com/alanta/azure-egress-proxy-sdlc/issues/57)), which the next change takes on (design decision 13). Also out: running tests locally, a path allowlist for the "needs review" rule (#50 for the applier; the agent's footprint is #50 for the agent), and how the maintainer is notified, which `factory-visibility` designs.
 
 ## Capabilities
 
@@ -42,7 +43,7 @@ It builds on `end-to-end-update`, which hasn't been archived yet.
 
 ### Modified Capabilities
 - `update-selection`: merges security and lifecycle units per module, prefers tagged releases over pseudo-versions, names merged units by module, and shows the order.
-- `update-application`: each unit starts from the integration state below it; derived toolchain targets in the applier and the check; the one repair runs locally after a failed verification; the agent may update version comments in workflows; pseudo-version targets are marked for review.
+- `update-application`: each unit starts from the integration state below it; derived toolchain targets in the applier and the check; the one repair runs locally after a failed verification; the agent may update version comments in workflows; the agent writes only within its unit's footprint and never to tests, check scripts or the verification policy; pseudo-version targets are marked for review.
 - `update-delivery`: one release PR replaces the draft PR per unit; Actions runs on the fork under a guard; CI is read from the fork and from the release PR; failed checks are compared with `main`'s CI and split into readable and unreadable; the maintainer's close of a release PR declines its units; new outcomes.
 
 `update-application` and `update-delivery` come from `end-to-end-update`. That change must be archived before this one can be.
@@ -59,8 +60,8 @@ It builds on `end-to-end-update`, which hasn't been archived yet.
   - `ci` and `repair`: base comparison and readability;
   - the agent's prompts;
   - `scan-record.v4` and the next prepare record version.
-- **Fork settings:** Actions enabled with the guard of open question 1, applied once and checked by every run. No new token scope: the machine account's classic token already covers pushing, PRs inside its fork and dispatching a workflow there.
-- **Sandbox image:** `python3` for the subject's scripts, and a Go toolchain pinned per module by the code (open questions 2 and 3). The allowlist doesn't change.
+- **Fork settings:** Actions enabled on both forks with the guard of design decision 8, applied once and checked by every run. No new token scope: the machine account's classic token already covers pushing, PRs inside its fork and dispatching a workflow there.
+- **Sandbox image:** `python3` for the subject's scripts, pinned to its exact Debian version, and the exact Go release the check accepted for a module, set by the code and fetched through the module proxy (the maintainer's decisions in design.md). The allowlist doesn't change.
 - **Policy:** a trial verification policy, `policies/azure-egress-proxy.verify.json5`, which declares `scripts/ci/check-go-toolchain.py`. It stands in for `.github/update-verify.json5` in the subject until the maintainer adopts one.
 - **Subject:**
   - one release PR from `sdlc/release` replaces the draft PRs per unit; the factory's open unit PRs are closed, naming the release PR;

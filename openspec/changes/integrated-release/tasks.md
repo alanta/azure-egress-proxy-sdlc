@@ -2,20 +2,20 @@
 
 This change builds on `end-to-end-update`. Stack on its branch until it merges.
 
-Every task that changes logic gets a read-only review round after its implementation, with the strongest model for the selection, the check, the trailers, the integration's keep-and-carry, the search, the releasable decision, the escalations, the fork guard and the CI classification. Fix what the review finds before ticking the task.
+Every task that changes logic gets a read-only review round after its implementation, with the strongest model for the selection, the check, the trailers, the integration's keep-and-carry, the search, the releasable decision, the escalations, the fork guard, the CI classification, and the evidence rules: the agent's footprint, the protected paths, and where every gate result comes from. Fix what the review finds before ticking the task.
 
 ## 1. Prerequisites
 
 - [ ] 1.1 Once `end-to-end-update` has merged, archive it in a PR of its own, then rebase this branch on `main`. Verify that `openspec validate integrated-release --strict` no longer says archive would refuse the `update-application` and `update-delivery` deltas.
-- [ ] 1.2 The maintainer answers the open questions in design.md (fork Actions, Go toolchain downloads, `python3` in the image). Rewrite the specs, design and tasks for each answer that differs from the recommendation, before groups 5 and 6 start. Verify that design.md records each answer as a decision with its reason.
-- [ ] 1.3 Once open question 1 is answered: write the commands that apply the fork guard (design decision 8) in `docs/running-a-prepare.md`, and have the maintainer apply them to `alanta-factory/azure-egress-proxy` and `alanta-factory/azure-egress-proxy-scratch`. Verify through the API, with the machine token, that only `ci.yml` and `release.yml` are active, the default workflow token is read-only, Actions can't approve PRs, and there are no secrets, variables or environments.
+- [x] 1.2 The maintainer decides the questions in ADR-0003's categories (fork Actions, Go toolchain downloads, `python3` in the image, the agent's step budget), before groups 5 and 6 start. Verify that design.md records each as a decision with its reason and the options set aside, and that the specs and tasks follow it.
+- [ ] 1.3 Write the commands that apply the fork guard (design decision 8) in `docs/running-a-prepare.md`, and have the maintainer apply them to `alanta-factory/azure-egress-proxy` and `alanta-factory/azure-egress-proxy-scratch`. Verify through the API, with the machine token, that only `ci.yml` and `release.yml` are active, the default workflow token is read-only, Actions can't approve PRs, and there are no secrets, variables or environments.
 - [ ] 1.4 Open a PR on the subject, from a worktree branched from `origin/main`, that makes a snapshot build of `release.yml` run the `images` job with `push: false` instead of skipping it. The maintainer reviews it. Verify, on the scratch fork once 1.3 is done, that a dispatched snapshot builds every image and pushes none.
 
 ## 2. Records
 
 - [ ] 2.1 Define `scan-record.v4` and the next prepare record version (design decision 14; `v2`, or `v3` when `factory-visibility`'s `v2` has landed).
   - **scan-record.v4:** unit scopes, `pseudo_version` on targets, and the order.
-  - **prepare record:** per unit its position, outcome, how it joined, the commit it was built on, derived targets, verification, repair and marker; the integration with its CI and failed-check classes, its repair, the search, the dry run and the releasable decision; the release PR; the escalations; the run's agent spending and the cap.
+  - **prepare record:** per unit its position, outcome, how it joined, the commit it was built on, derived targets, verification, repair and marker; the integration with its CI and failed-check classes, its repair, the search, the dry run and the releasable decision; the release PR; the escalations; the run's agent spending, the cap, the step budget and the minimum.
 
   Keep the earlier versions readable. Verify with schema tests that a record with each new field and outcome is accepted, and that these are rejected: a `held` unit without its escalation, a `verify_failed` unit without a verification, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run.
 
@@ -53,21 +53,37 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 5. Verification
 
-- [ ] 5.1 Add `python3` to the agent image, pinned to its Debian package version, and set the Go toolchain per module from the code (decision 6, as open questions 2 and 3 are answered). Verify against the built image:
+- [ ] 5.1 Add `python3` to the agent image, pinned to its Debian package version, and set the Go toolchain per module from the code (decision 6; the maintainer's decisions 2 and 3). Verify against the built image:
   - in a container without any token, `go build ./...` of a module with `go 1.27.5` that the check accepted runs with go1.27.5, fetched through the proxy;
   - a module asking for a version the code didn't accept doesn't fetch it, and the result names the version;
   - `python3 --version` runs; `curl https://example.com` still fails;
-  - the record names the image digest.
+  - the record names the image digest and the `python3` package version.
 
   Note on #54 what the verification container holds.
 - [ ] 5.2 Load the verification policy (decision 6): from `.github/update-verify.json5` at the scanned commit, or from `--trial-verify <file>`, strictly, failing the run before anything is applied on an unknown key or a wrong type. Add the trial `policies/azure-egress-proxy.verify.json5` with `check-go-toolchain.py`. Verify with tests: the trial file loads; an unknown key fails before any apply; a policy changed on the branch is ignored.
-- [ ] 5.3 Implement verification: the Go and .NET commands for the paths changed since the commit the change was built on, and the declared checks whose globs match. Run each as an argument list in the sandbox image without a credential, on a disposable copy of the whole tree, with the time limits. Record each command's state, its excerpt (cleaned, redacted and bounded), the Go version and the hosts the proxy refused, and render them in the report. Verify with tests on a fake runner for passed, failed, timeout and a container that didn't start, and on which commands are chosen for a Go-only, a .NET-only and a workflow-only change. Also verify with one container test: a fixture Go module whose `go.sum` is incomplete fails `go mod tidy -diff`.
-- [ ] 5.4 List the unit's verification commands in the `apply` and `repair` prompts. Ask the agent to run them before it stops, and to update comments next to the versions it changes. Give the agent's sandbox the same Go toolchain setting. Verify with prompt tests that a Go unit's prompt lists its commands and the comment instruction, and that the prompt's hash changes.
+- [ ] 5.3 Implement verification: the Go and .NET commands for the paths changed since the commit the change was built on, and the declared checks whose globs match. Run each as an argument list in the sandbox image without a credential, on a disposable copy of the whole tree, with the time limits. Copy each file a declared check's command names from the scanned commit into the disposable tree before the check runs (decision 15). Run verification in its own container after the copy-back, whatever the agent ran. Record each command's state, its excerpt (cleaned, redacted and bounded), the Go version and the hosts the proxy refused, and render them in the report. Verify with tests on a fake runner:
+  - passed, failed, timeout and a container that didn't start;
+  - which commands are chosen for a Go-only, a .NET-only and a workflow-only change;
+  - a tree whose `scripts/ci/check-go-toolchain.py` differs from the scanned commit's runs the scanned commit's copy;
+  - a fake agent that says its build passed, and leaves a file claiming every check passed, still gets the system's own verification, and the result comes only from it.
+
+  Also verify with one container test: a fixture Go module whose `go.sum` is incomplete fails `go mod tidy -diff`.
+- [ ] 5.4 List the unit's verification commands in the `apply` and `repair` prompts. Ask the agent to run them before it stops, and to update comments next to the versions it changes. Name the unit's footprint and the protected paths, and say that a write outside the one or to the other refuses the attempt. Give the agent's sandbox the same Go toolchain setting. Verify with prompt tests that a Go unit's prompt lists its commands, the comment instruction, its footprint and the protected paths, and that the prompt's hash changes.
 - [ ] 5.5 Allow comment lines in workflows to change by version replacement in the copy-back's workflow rule (decision 12). Verify with tests:
   - `the 1.25 line` becoming `the 1.27 line` is taken back;
   - any other change to a comment refuses the unit;
   - versions match only whole, so `11.25` and `1.250` don't count;
   - an added or removed comment line refuses the unit.
+- [ ] 5.6 Limit what the copy-back takes from the agent to the unit's footprint, and refuse the protected paths (decision 15, "Contain the agent"): compare with the commit the change was built on; work out the footprint from the unit's targets, derived targets, scopes and the base inventory, and for the integration repair from the units below it; refuse an attempt that adds, changes or removes a path outside it or a protected one, naming the path, as a failure no repair may address. Verify with tests on a fixture copy of the subject:
+  - `go-proxy` changing `proxy/go.mod`, `proxy/go.sum`, `proxy/Dockerfile`, a `go-version` line and `proxy/server.go` is taken back;
+  - a `.cs` file, or a `.go` file outside `proxy/`, for `go-proxy` is refused;
+  - `proxy/config_test.go`, a file under `testdata`, `src/ControlPlane.Tests/ApiTests.cs`, `scripts/ci/check-go-toolchain.py` and `.github/update-verify.json5` are each refused as protected; an added or deleted file there too;
+  - a target's `Portal.Tests.csproj` line and its `packages.lock.json` are taken back;
+  - a batch unit without a scope may change only its declarations and lock files;
+  - an integration repair may change the source of any unit's scope below it, and nothing else;
+  - a refused unit is left out with its marker and gets no repair; a refused integration repair leaves nothing on the branch.
+
+  Also verify with a test on the container's command line that it mounts only the workspace, the home volume, the memory `/tmp` and the hosts file, and never the run folder.
 
 ## 6. Integration
 
@@ -87,10 +103,17 @@ Every task that changes logic gets a read-only review round after its implementa
 - [ ] 6.8 Search for the unit that breaks CI (decision 9): work out the highest known passing and lowest known failing prefix from the prefixes' CI, move `sdlc/trial` to the prefix halfway (with its PR inside the fork into `sdlc/base`), one per run, and leave the culprit out as `ci_failed` with a marker naming the checks. Verify with tests on recorded CI per prefix: four units with the second breaking take two rounds and blame the second; a pending prefix tests nothing else; a passing unit prefix under a failing tip blames the integration repair; skipped checks count as passing; the same CI results always give the same next prefix.
 - [ ] 6.9 Decide releasability (decision 10): at least one unit, every check on the tip complete without a failure, the dry run passed, and no blocking failure; otherwise record what it waits for. Verify with tests for each condition alone, and for pending and unknown results.
 
+- [ ] 6.10 Review the evidence path as a whole, read-only, with the strongest model, once 5.3, 5.6, 6.5, 6.6 and 6.8 are done (decision 15): for each gate (check, verification, CI, dry run), where its result comes from, whether any text the agent wrote reaches a decision, whether the agent can change what judges it, and whether anything outside the footprint is taken back. Add a test for each gap it finds, then fix it. Verify with a test where a fake agent's result text, log and a file in the checkout all claim success while the change fails its verification and its CI: the unit is left out, and the record holds no word of the agent's claim.
+
 ## 7. Escalation
 
 - [ ] 7.1 Derive the escalations from the record (decision 11, `update-escalation`): supply chain from added declarations, refused hosts and refused toolchains; permissions from the guard and token scopes; review from each "needs review" reason; spending from the cap. Hold supply chain units with a `held` marker, and render "Needs the maintainer" in the report. Verify with tests: each detector on a fixture record; a held unit doesn't join and is listed again on the next run without being attempted; the same record gives the same list; agent text raises nothing.
-- [ ] 7.2 Enforce the $5 per-run spending cap (decision 11): start an agent step only below the cap, with a budget no larger than what is left; hold the units that still need the agent for this run without a marker; stop agent work when a cost can't be read; add `--agent-cap-usd`. Verify with tests on a fake agent: a $4.20 apply leaves a repair a budget of $0.80; at the cap the next agent unit is held and a routine unit goes on; an unreadable cost stops agent work; the record shows spending and the cap.
+- [ ] 7.2 Enforce the spending limits (decision 11; the maintainer's decision 4): $5 per run and $1.50 per step. Start an agent step only when at least $0.50 is left, with a budget of the smaller of $1.50 and what is left; hold the units that still need the agent for this run without a marker; stop agent work when a cost can't be read; add `--agent-cap-usd` (default 5) and `--agent-step-usd` (default 1.50), replacing the fixed $5 step budget. Verify with tests on a fake agent:
+  - the first step's budget is $1.50;
+  - after steps of $1.50, $1.50 and $1.40, a repair gets $0.60;
+  - with $4.60 spent, the next agent unit is held and a routine unit goes on;
+  - an unreadable cost stops agent work;
+  - the record shows the spending, the cap, the step budget and the minimum.
 
 ## 8. Delivery
 

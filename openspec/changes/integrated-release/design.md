@@ -12,10 +12,11 @@ See proposal.md, "Why", for the runs this change answers and the maintainer's di
   - **Repairs.** A change whose CI definitely failed gets one repair.
 - **The check gates every change.** It re-runs the scan's inventory on the branch, without lookups. Every target must be reached and nothing else may change. The applier may raise the Go directive through `go mod tidy`. A diff policy marks changes `[needs review]`.
 - **The agent works in a sandbox.**
-  - Claude Code in the agent image: Go 1.27.4 with `GOTOOLCHAIN=local`, and the .NET 10 SDK. Each step has a $5 budget, and a run gives the agent at most two units (`--max-agent-units`). The record keeps each step's cost.
+  - Claude Code in the agent image: Go 1.27.4 with `GOTOOLCHAIN=local`, and the .NET 10 SDK. Each step has a $5 budget, which decision 11 lowers, and a run gives the agent at most two units (`--max-agent-units`). The record keeps each step's cost.
   - An internal network whose only way out is tinyproxy with an allowlist: the model API, `api.nuget.org`, `proxy.golang.org`, `sum.golang.org` and `storage.googleapis.com`. The proxy's log names every refused host.
-  - Its files come back through a strict copy-back. It may change a workflow only on a target's line, by its version.
-- **Actions is disabled on the fork,** and every run confirms that before it pushes.
+  - Its files come back through a strict copy-back. It may change a workflow only on a target's line, by its version. Elsewhere it may change any regular file outside `.git`, apart from the files that steer git; links and special files are refused.
+  - Its container mounts only a copy of the checkout, without its remotes, a fresh home volume and a read-only hosts file.
+- **Actions is disabled on the fork,** and every run confirms that before it pushes. That is the state this change starts from; decision 8 replaces it with Actions enabled under a guard, which every run checks before it pushes.
 
 The subject's workflows, read at `e93d706`:
 
@@ -117,7 +118,7 @@ A unit's change gets at most one repair, before it joins the branch.
 
 **When a repair runs.** The change's check definitely failed on a reason a repair can address (a target not reached, a derived target behind), or its verification definitely failed, and the change carries no repair yet. The agent gets the `repair` prompt with the failed check or the failed commands (name, command, exit code and excerpt). What it leaves is taken back, committed as a repair step (`Sdlc-Repair: true`), checked and verified again.
 
-**When the repair fails**, or no repair can run because the check refused something no repair may change (a workflow edit beyond the rule, a dependency outside the unit), the unit is left out:
+**When the repair fails**, or no repair can run because something was refused that no repair may change (a workflow edit beyond the rule, a dependency outside the unit, a path outside the agent's footprint or a protected path, decision 15), the unit is left out:
 - an empty marker is pushed to `sdlc/<unit>`, on the scanned commit, with the outcome (`apply_failed`, `check_failed` or `verify_failed`) and `Sdlc-Repair: true` when a repair was spent;
 - a later run for the same scanned commit, targets and reasons records the unit as `already_attempted`, without spending anything;
 - the next candidate builds on the state without the unit.
@@ -161,7 +162,7 @@ A declaration on another line is left alone. The scan reports it as inconsistent
 **What**, for the paths the change touches compared with the commit it was built on:
 - **Go:** for each module whose `go.mod`, `go.sum` or `.go` files changed, in the module's directory: `go mod tidy -diff`, `go build ./...` and `go vet ./...`.
 - **.NET:** when a NuGet declaration, a lock file, an MSBuild input or a `.cs` file changed, for each solution that contains a changed file, found as `apply.py` finds it: `dotnet restore --locked-mode`, then `dotnet build --no-restore`.
-- **The subject's declared checks:** each check in the verification policy whose `paths` globs match a changed path.
+- **The subject's declared checks:** each check in the verification policy whose `paths` globs match a changed path. Each argument of a check's `run` that names a file in the scanned commit is copied from the scanned commit into the disposable tree before the check runs, so a check always runs the maintainer's script (decision 15).
 
 Commands run as argument lists, never through a shell, at the checkout's root unless the policy names a directory. Each has a 10-minute timeout, and a change's verification 30 minutes in all.
 
@@ -169,11 +170,11 @@ Commands run as argument lists, never through a shell, at the checkout's root un
 
 **The result** of each command is its name, command, exit code, duration and state: passed (exit 0), failed (another exit code) or unknown (the container didn't run, a time limit, the runtime failed). A failed command keeps an excerpt: escape and control characters stripped, token values redacted, the last 8,000 characters and 32,000 for all together. It goes to the record and a repair prompt, never to a PR. Verification is failed when a command failed, unknown when none failed but one is unknown, and passed otherwise.
 
-**The Go toolchain** (open question 2). Each Go command runs with `GOTOOLCHAIN` set by the code: `local` when the module asks for a Go the image has, else the exact release the module asks for (its `toolchain` directive, else its `go` directive, as the smallest release at or above it), which the check accepted for this change or its base. The go command fetches that release as the `golang.org/toolchain` module through `proxy.golang.org`, verified against `sum.golang.org`, both on the allowlist already. `auto`, which would follow whatever a `go.mod` says, is never set. The record names the `go version` each module was verified with. The agent's sandbox gets the same setting for its unit.
+**The Go toolchain** (maintainer's decision 2 below). Each Go command runs with `GOTOOLCHAIN` set by the code: `local` when the module asks for a Go the image has, else the exact release the module asks for (its `toolchain` directive, else its `go` directive, as the smallest release at or above it), which the check accepted for this change or its base. The go command fetches that release as the `golang.org/toolchain` module through `proxy.golang.org`, verified against `sum.golang.org`, both on the allowlist already. `auto`, which would follow whatever a `go.mod` says, is never set. The record names the `go version` each module was verified with. The agent's sandbox gets the same setting for its unit.
 
-**The image** adds `python3`, a Debian package pinned to its exact version, for the subject's scripts (open question 3). The allowlist doesn't change.
+**The image** adds `python3`, the Debian package pinned to its exact version, for the subject's scripts, and the record names the image's digest (maintainer's decision 3 below). The allowlist doesn't change.
 
-**The agent gets the same commands.** The `apply` and `repair` prompts list the unit's verification commands, tell the agent to run them before it stops, and say that the system runs them again after it. What the agent says about its own runs counts for nothing.
+**The agent gets the same commands.** The `apply` and `repair` prompts list the unit's verification commands, tell the agent to run them before it stops, and say that the system runs them again after it. The code runs them itself, in a container of its own after the copy-back, whatever the agent ran (decision 15).
 
 **The wider surface (#54).** Verification and the agent run the subject's code and code an agent or a package wrote, with egress only to the registry hosts. Verification holds no secret. The maintainer accepted this surface for the agent's builds, and #54 records it.
 
@@ -201,7 +202,7 @@ The branch is force-pushed only when its tree or commits differ from the fork's.
 
 **Reading results.** The CI of a commit is read from the fork's check runs on that commit, with the scan's read-only token (a fine-grained token reads any public repository). The latest run of each check name counts. The dry run is the latest `workflow_dispatch` run of `release.yml` whose head commit is the tip. Each is passed, failed, pending or unknown, as CI results are today.
 
-**The guard** (open question 1). GitHub can't enable Actions for one branch: it is on or off per repository, and each workflow can be disabled on its own. So the guard is a set of fork settings, applied once and checked by every run before it pushes:
+**The guard** (maintainer's decision 1 below). GitHub can't enable Actions for one branch: it is on or off per repository, and each workflow can be disabled on its own. So the guard is a set of fork settings, applied once and checked by every run before it pushes:
 - Actions enabled, with only `ci.yml` and `release.yml` active: `deploy.yml` and `allowlist.yml` are disabled through the API, and `images.yml` is only called. Any other active workflow fails the guard.
 - the default workflow token is read-only, and Actions may not create or approve PRs;
 - the fork has no Actions secrets, variables or environments;
@@ -286,7 +287,7 @@ A unit held for `supply_chain` leaves a marker with `held` and the category, lik
 
 **How the maintainer resolves an item.** Outside the factory: by a change to the subject or its policy, or to this repository's configuration (the allowlist, the image, the expected token scopes, the cap), or by fixing the fork's settings. The next run sees the changed inputs. The factory never resolves an escalation itself.
 
-**The spending cap** is decided by the maintainer: $5 of agent cost per prepare run. The run's spending is the sum of the `cost_usd` of its agent steps so far. An agent step starts only while spending is below the cap, and its budget is the smaller of the per-step $5 and what is left of the cap, so a run never goes over it. Once the cap is reached, every unit that still needs the agent (a breaking apply, a unit repair, the integration repair) is held as `spending` for this run, and the run goes on with the units that don't. A step whose cost can't be read makes spending unknown, and no further agent step starts. The cap is `--agent-cap-usd`, default 5. `--max-agent-units` stays.
+**The spending limits** are decided by the maintainer: $5 of agent cost per prepare run, and at most $1.50 per agent step within it (maintainer's decision 4 below). The run's spending is the sum of the `cost_usd` of its agent steps so far, and what is left is the cap minus that. An agent step starts only when at least $0.50 is left, and its budget, Claude Code's `--max-budget-usd`, is the smaller of $1.50 and what is left. A step with less would most likely stop at its budget before it finishes, which spends the money and gives nothing. So with nothing spent a step gets $1.50, after three such steps the fourth gets $0.50, and then no step starts. Once no step can start, every unit that still needs the agent (a breaking apply, a unit repair, the integration repair) is held as `spending` for this run, and the run goes on with the units that don't. A step whose cost can't be read makes spending unknown, and no further agent step starts. The cap is `--agent-cap-usd`, default 5, and the step budget `--agent-step-usd`, default 1.50; the $0.50 minimum is fixed, and the record names all three. `--max-agent-units` stays. The cap limits what the run gives out; the record shows what each step reports it spent.
 
 ### 12. The agent keeps nearby comments current
 
@@ -309,11 +310,54 @@ The five NuGet security fixes on the subject, Aspire.\*, MessagePack and Microso
 - the integration: scanned commit, tip, groups, its CI with each failed check's class and readability, the integration repair, the search (each tested prefix and its result, the culprit), the dry run and the outputs it built, and whether it is releasable with the reasons when it isn't;
 - the release PR: its number and what the run did (opened, updated, kept, closed, or none, with the reason);
 - the escalations;
-- the run's agent spending and the cap.
+- the run's agent spending, the cap, the step budget and the minimum.
 
 The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a verification, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
 
 **Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used.
+
+### 15. Evidence comes from code, not from the agent
+
+The maintainer asked whether an agent could fake the evidence a release rests on. These rules make sure it can't, each in its simplest real form.
+
+**Every gate result is produced or read by code.**
+- The check is the code's own re-scan of the taken-back tree (decision 5).
+- Local verification is run by the code, in a container of its own, on the tree after the copy-back, even when the agent ran the same commands in its sandbox (decision 6).
+- CI and the dry run are read by the code from GitHub's check runs and workflow runs for the commit, with the read-only token (decision 8).
+
+The agent's result text, its log, and any file it writes that claims a result are never evidence, and no decision parses them. From Claude Code's result the code reads only what Claude Code itself writes: the step's stop reason and its cost. A stop can only fail the attempt, and a cost can only lower what is left of the cap, so neither can pass a gate.
+
+**The agent can't reach the records.** Its container mounts only the workspace, a copy of the checkout without its remotes, plus a fresh home volume, a memory `/tmp` and a read-only hosts file. The run folder, the scan and prepare records, the report, the host's checkout and every credential stay outside it. Nothing under `.git` is taken back, and only the host writes the `Sdlc-*` trailers.
+
+**What judges a change runs from the scanned commit.** The code builds the verification commands itself, and reads the verification policy from the scanned commit or the trial file (decision 6). Each file that a declared check's `run` names is copied from the scanned commit into the verification's disposable tree before the check runs. A change can't weaken the scripts that judge it locally.
+
+**Protected paths are refused, not marked for review.** CI on the fork has to run the branch's own copies of its tests, check scripts and workflows; nothing can make it run the scanned commit's. So an agent's change to any of these refuses the attempt:
+- a file that a declared check's `run` names, such as `scripts/ci/check-go-toolchain.py`;
+- the verification policy, `.github/update-verify.json5`;
+- a test file: a `*_test.go` file, anything under a `testdata` directory, and anything under a directory named `test` or `tests` or ending in `Tests`, such as `src/ControlPlane.Tests/`. Only a lock file, and a file that declares one of the unit's targets or derived targets, may change there; the check still judges what changes in them;
+- a workflow beyond the rule of "Contain the agent", as today.
+
+*Why refuse.* Marking such a change for review and escalating it would still let a weakened test or script turn CI green, and the release would be called releasable on evidence only a careful reader could see through. Telling a test fixed for a renamed API from a test whose assertion was weakened takes judgement, which the code can't give. The cost: a breaking upgrade that also needs a test changed can't be made by the agent. Its unit is left out with `apply_failed`, naming the path, and the release PR lists it as left out; the maintainer makes that change by hand. Fixes to the code under test still go through, by the footprint below.
+
+**The agent's footprint.** The copy-back compares what the agent left with the commit the change was built on, and refuses the attempt when a path outside the unit's footprint was added, changed or removed. The footprint is:
+- the files that declare the unit's targets and derived targets, in the base inventory;
+- the ecosystem's lock and sum files in the unit's scopes: `go.sum`, `packages.lock.json`;
+- for a unit with a Go scope, the files that declare the Go toolchain, which the scan's "Go toolchain" alias matches; the check still decides which of their versions may move, and the workflow rule which lines;
+- the source files in the unit's scopes, by the ecosystem's extension: `.go` under a Go scope, `.cs` under a NuGet scope;
+- for the integration repair, the union of the footprints of the units on the branch below it.
+
+Protected paths are never in it. A unit without a scope, such as a batch unit of images or actions, gets only its declarations and lock files.
+
+*Why the module's source is in it.* A breaking upgrade, such as a lifecycle move or a major version, often needs the code that calls the dependency changed. Declarations and lock files alone would send every such unit to the maintainer. Source outside the unit's scopes, build files that don't declare a target, Dockerfiles that declare no target and everything else stay out.
+
+A refused attempt is a failure no repair may address, as a workflow changed beyond the rule is: the unit is left out with a marker. A repair that writes outside the footprint fails, and an integration repair that does leaves nothing on the branch.
+
+This is #50's path allowlist for the agent: it limits where the agent writes. The "needs review" rule for paths stays as it is, and a change with an agent step is still marked "needs review": an agent's code change is a functional change under ADR-0003.
+
+**Alternatives:**
+- **Mark protected changes `[needs review]` and escalate them.** Lets real test fixes through, but a green CI on the fork would no longer be evidence on its own.
+- **Run CI with the scanned commit's tests.** It would need a subject workflow that checks out two commits, and a change to the subject for each kind of check.
+- **Only declarations and lock files.** Every breaking upgrade that needs a code change would go to the maintainer.
 
 ## Decisions on the earlier open questions
 
@@ -322,12 +366,10 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 1. **A failed check whose base result is unknown counts as possibly new.** The subject's path-gated jobs are skipped on `main`'s scheduled runs, so otherwise a broken image build would never be repaired. The cost is at most one wasted repair per integration. (Decision 9.)
 2. **NuGet security units merge per central package file now.** It is generic and pure, and one `no_applier_yet` entry is clearer than five. (Decision 1.)
 3. **#57 waits for the next change.** It changes the check's "no new declaration" rule, which is also an escalation trigger, and needs its own review. (Decision 13.)
-4. **The Go toolchain in the sandbox** is in ADR-0003's supply chain category, so it stays open: open question 2 below.
+4. **The Go toolchain in the sandbox** is in ADR-0003's supply chain category, so the maintainer decided it: decision 2 of the next section.
 5. **The subject declares its checks in its own file,** `.github/update-verify.json5`, with a trial copy here. Renovate rejects keys it doesn't know, and running every `scripts/ci/*` would guess what is cheap and safe. Adopting the file in the subject is a PR the maintainer reviews. (Decision 6.)
 6. **How fine a footprint is** no longer applies: units don't stack, they land one by one on the integration branch.
 7. **A planned lower without a change** no longer applies. Its successor here: a unit left out makes the next one build on the state without it. (Decision 4.)
-
-The maintainer has also decided the spending cap: $5 of agent cost per prepare run (decision 11).
 
 ## Risks / Trade-offs
 
@@ -338,7 +380,7 @@ The maintainer has also decided the spending cap: $5 of agent cost per prepare r
 - [A flaky check can make the search blame an innocent unit] → It is retried as soon as `main` moves, and the record names the checks it was blamed for.
 - [The scanned commit is assumed to pass the failing set] → Only checks that aren't `pre_existing` are in it. A `base_unknown` check that actually fails on `main` can make the search blame the first unit; the record shows it, and it is retried on the next `main`.
 - [A failure `main` already has blocks every release] → It is listed as needing the maintainer. That is the maintainer's rule: a PR to `main` passes its validations.
-- [Workflows run on the fork with a token that `release.yml` raises to write] → The guard of decision 8, the workflow rule, and a fork that holds nothing else. Open question 1.
+- [Workflows run on the fork with a token that `release.yml` raises to write] → The guard of decision 8, the workflow rule, and a fork that holds nothing else. The maintainer accepted it (maintainer's decision 1).
 - [The dry run doesn't build images until the subject adopts the `release.yml` change] → CI's image jobs build them where their paths changed, and the record says which outputs the dry run covered.
 - [Verification runs subject and upstream code with egress to the registries (#54)] → No credential in it, and the agent's exposure is as it was.
 - [An external app's check on the release PR, such as Aikido, can turn it red] → It is listed as unreadable and left to the maintainer, never repaired blind.
@@ -346,33 +388,26 @@ The maintainer has also decided the spending cap: $5 of agent cost per prepare r
 ## Migration Plan
 
 1. Archive `end-to-end-update` first. This change modifies `update-application` and `update-delivery`, which that archive creates.
-2. The maintainer answers the open questions below, and applies the fork guard of open question 1 to both forks, or has the factory's documented commands apply it. Until then, Actions stays disabled and every run stops before pushing.
+2. The maintainer re-enables Actions on both forks with the guard of decision 8, by the commands documented in `docs/running-a-prepare.md`. Until then, every run finds the guard unmet and pushes nothing.
 3. The factory opens the subject PR for `release.yml`'s snapshot images. The dry run covers the binaries until it merges.
 4. Records move to `scan-record.v4` and the next prepare record version. Older records stay readable.
 5. The first run closes the factory's open unit PRs and builds `sdlc/integration`. Old unit branches stay on the fork; their next marker replaces their content.
 6. The maintainer can adopt the trial verification policy as `.github/update-verify.json5`. Until then, `--trial-verify` supplies it.
 7. **Rollback:** disable Actions on the fork again and run the previous version. It closes the release PR's units as unknown branches by its own rules; `sdlc/integration`, `sdlc/base`, `sdlc/trial` and `sdlc/release` stay on the fork unused.
 
-## Open Questions
+## Decisions the maintainer took
 
-These fall in ADR-0003's categories, so the maintainer decides. Each has a recommendation, and the specs and tasks follow it; a different answer changes the named requirement or task.
+These fall in ADR-0003's categories, so the maintainer decided them, on 13-Dec-2026, each as the design recommended. The options set aside are kept with the reason.
 
-1. **Re-enable Actions on the forks** (permissions, repository settings, workflow permissions). Needed for CI and the dry run on the fork (decision 8).
-   - (a) Enable it with the guard of decision 8: only `ci.yml` and `release.yml` active, read-only default token, no PR approvals by Actions, no secrets, variables or environments, SHA-pinned actions where GitHub offers it; checked by every run, which pushes nothing when it fails.
-   - (b) Keep Actions off. Then CI first runs on the PR to `main`, which the maintainer ruled out.
-   - (c) As (a), but without `release.yml`: no dry run, so "releasable" rests on CI alone.
-
-   **Recommended: (a).** GitHub can't limit Actions to one branch; the guard limits which workflows run, what they can reach, and which branches start them. (`update-delivery` "Push only to the fork"; task 1.3.)
-2. **Go toolchain downloads in the sandbox** (supply chain). Needed to build a module that asks for a newer Go than the image's, such as the lifecycle target 1.27.5 (decision 6).
-   - (a) `GOTOOLCHAIN=auto`: whatever a `go.mod` asks for.
-   - (b) An exact release set by the code: only the toolchain the module asks for after a check that accepted it, through the module proxy and verified against the checksum database, recorded per module. Never `auto`.
-   - (c) Rebuild the image for every Go patch release.
-   - (d) Keep `local`, and record verification as unknown when the image's Go is too old.
-
-   **Recommended: (b).** (a) lets an agent's `go.mod` pick the download; (c) lags behind every lifecycle target; (d) leaves a lifecycle unit out of every release until the image moves. (`update-verification` "Run the ecosystem's cheap checks for what changed"; task 5.1.)
-3. **`python3` in the sandbox image** (new build tool), to run the subject's `scripts/ci/check-go-toolchain.py`.
-   - (a) The Debian package, pinned to its exact version, in the agent image, with the image digest recorded.
-   - (b) A separate pinned Python image for declared checks.
-   - (c) No Python locally: the toolchain consistency check runs only in CI on the fork.
-
-   **Recommended: (a).** One image to pin and record; (c) finds the #56 failure a CI round later. (Task 5.1.)
+1. **Actions is re-enabled on both forks, with the guard of decision 8** (permissions, repository settings, workflow permissions). Only `ci.yml` and `release.yml` are active; the default token is read-only; Actions can't create or approve PRs; the forks hold no secrets, variables or environments; actions are SHA-pinned where GitHub offers it. Every run checks the guard before it pushes, and pushes nothing when it isn't met.
+   - Set aside: keeping Actions off, so that CI first runs on the PR to `main`, which the maintainer ruled out; and the guard without `release.yml`, which leaves "releasable" resting on CI alone.
+   - GitHub can't limit Actions to one branch; the guard limits which workflows run, what they can reach, and which branches start them. (`update-delivery` "Push only to the fork"; task 1.3.)
+2. **The code sets the exact Go release; never `GOTOOLCHAIN=auto`** (supply chain). Once the check accepted a module's `toolchain` or `go` directive for a change or its base, the code sets `GOTOOLCHAIN` to that exact release. The go command fetches it through `proxy.golang.org`, verifies it against `sum.golang.org`, and the record names the version per module.
+   - Set aside: `auto`, which lets an agent's `go.mod` pick the download; rebuilding the image for every Go patch release, which lags behind every lifecycle target; and keeping `local` with verification unknown when the image's Go is too old, which leaves a lifecycle unit out of every release until the image moves.
+   - (`update-verification` "Run the ecosystem's cheap checks for what changed"; task 5.1.)
+3. **`python3` is the Debian package in the agent image, pinned to its exact version, with the image digest recorded** (new build tool), to run the subject's `scripts/ci/check-go-toolchain.py`.
+   - Set aside: a separate pinned Python image for declared checks, a second image to pin and record; and no Python locally, which finds the #56 failure a CI round later.
+   - (Task 5.1.)
+4. **Agent spending: $5 per prepare run, and at most $1.50 per agent step within it** (spending). A step's budget is the smaller of $1.50 and what is left of the cap, and a step starts only when at least $0.50 is left (decision 11).
+   - A step of $5 could spend the whole run's cap on one unit. $1.50 lets a run give the agent at least three full steps, such as one breaking apply, its repair and the integration repair.
+   - (`update-escalation` "Hold agent work above the spending cap"; task 7.2.)
