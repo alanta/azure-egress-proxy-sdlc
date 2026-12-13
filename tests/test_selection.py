@@ -2,6 +2,7 @@ import copy
 import json
 import subprocess
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -143,6 +144,7 @@ def test_a_record_classified_with_another_policy_is_refused():
 
 PROPS = "nuget:Directory.Packages.props:"
 GO_MOD = "gomod:proxy/go.mod:"
+PROXY = {"ecosystem": "go", "directory": "proxy"}
 RUNTIME_HOLD = "NuGet packages stay on the .NET runtime's major"
 
 
@@ -182,15 +184,17 @@ def test_a_reachable_and_an_unreachable_vulnerability_both_get_a_unit():
             GO_MOD + "golang.org/x/crypto", "GO-2", "v0.56.0", reachability="not_reachable"
         )
     )
-    found = units(record.select(), "security")
-    assert targets(found["security-go-golang.org-x-net"]) == {
-        GO_MOD + "golang.org/x/net": "v0.60.0"
+    # Both are selected, in the unit of the module they share.
+    [unit] = record.select()["units"]
+    assert unit["name"] == "go-proxy" and unit["reasons"] == ["security"]
+    assert targets(unit) == {
+        GO_MOD + "golang.org/x/crypto": "v0.56.0",
+        GO_MOD + "golang.org/x/net": "v0.60.0",
     }
-    assert targets(found["security-go-golang.org-x-crypto"]) == {
-        GO_MOD + "golang.org/x/crypto": "v0.56.0"
-    }
-    [advisory] = found["security-go-golang.org-x-crypto"]["evidence"]["advisories"]
-    assert advisory["advisory"] == "GO-2" and advisory["reachability"] == "not_reachable"
+    assert [(a["advisory"], a["reachability"]) for a in unit["evidence"]["advisories"]] == [
+        ("GO-2", "not_reachable"),
+        ("GO-1", "reachable"),
+    ]
 
 
 def test_the_smallest_candidate_that_reaches_the_fix_is_the_target():
@@ -308,8 +312,8 @@ def test_a_standard_library_vulnerability_selects_the_go_directive():
         )
     )
     [unit] = record.select()["units"]
-    assert unit["name"] == "security-golang-version-go"
-    assert unit["subject"] == {"ecosystem": "golang-version", "name": "go"}
+    assert unit["name"] == "go-proxy"
+    assert unit["subject"] == {"scope": PROXY}
     assert targets(unit) == {GO_MOD + "go": "1.26.9"}
     assert unit["evidence"]["advisories"][0]["source"] == "govulncheck"
 
@@ -498,9 +502,9 @@ def test_a_line_nearing_its_end_moves_to_a_supported_line():
         "go", "1.25", "nearing_end_of_life", [GO_MOD + "go"], end_of_life="2026-12-01", **GO_LINES
     )
     [unit] = record.select()["units"]
-    assert unit["name"] == "lifecycle-go-1.25"
+    assert unit["name"] == "go-proxy"
     assert unit["reasons"] == ["lifecycle"]
-    assert unit["subject"] == {"product": "go", "line": "1.25"}
+    assert unit["subject"] == {"scope": PROXY}
     assert targets(unit) == {GO_MOD + "go": "1.27.2"}
     assert unit["evidence"] == {
         "lifecycle": [
@@ -583,8 +587,8 @@ def test_an_ending_go_line_carries_the_standard_library_vulnerabilities():
         record.vulnerability(GO_MOD + "go", advisory, "1.26.9", source="govulncheck")
     selection = record.select()
     [unit] = selection["units"]
-    assert unit["name"] == "lifecycle-go-1.25"
-    assert unit["reasons"] == ["lifecycle", "security"]
+    assert unit["name"] == "go-proxy"
+    assert unit["reasons"] == ["security", "lifecycle"]
     # 1.27.2 is on a supported line and past 1.26.9.
     assert targets(unit) == {GO_MOD + "go": "1.27.2"}
     assert [a["advisory"] for a in unit["evidence"]["advisories"]] == [
@@ -603,7 +607,7 @@ def test_the_lifecycle_target_also_reaches_every_fix():
         .vulnerability(GO_MOD + "go", "GO-1", "1.27.1", reached_by=["1.27.1"])
     )
     [unit] = record.select()["units"]
-    assert unit["reasons"] == ["lifecycle", "security"]
+    assert unit["reasons"] == ["security", "lifecycle"]
     assert targets(unit) == {GO_MOD + "go": "1.27.1"}
 
 
@@ -615,7 +619,7 @@ def test_without_a_candidate_that_does_both_the_fix_is_a_unit_of_its_own():
     )
     selection = record.select()
     [unit] = selection["units"]
-    assert unit["name"] == "security-golang-version-go"
+    assert unit["name"] == "go-proxy" and unit["reasons"] == ["security"]
     assert targets(unit) == {GO_MOD + "go": "1.25.15"}
     [warning] = reports(selection, "early_warning")
     assert warning["detail"] == (
@@ -706,12 +710,12 @@ def test_a_dependency_on_two_ending_lines():
     selection = two_ending_lines("1.27-alpine3.22").select()
     [unit] = selection["units"]
     # The image stays with the other declarations of the Go toolchain.
-    assert unit["name"] == "lifecycle-go-1.25"
+    assert unit["name"] == "go-proxy"
     assert unit["reasons"] == ["lifecycle"]
     assert targets(unit) == {GOLANG: "1.27-alpine3.22", GO_MOD + "go": "1.27.2"}
     assert [(e["product"], e["line"]) for e in unit["evidence"]["lifecycle"]] == [
-        ("go", "1.25"),
         ("alpine-linux", "3.20"),
+        ("go", "1.25"),
     ]
     assert selection["not_prepared"] == []
 
@@ -924,11 +928,7 @@ def test_a_later_scan_with_newer_targets_keeps_the_unit_names():
 
     earlier = scan("1.27.2", "v0.60.0", "v1.23.3")
     later = scan("1.27.5", "v0.62.0", "v1.23.4")
-    assert [u["name"] for u in earlier["units"]] == [
-        "security-go-golang.org-x-net",
-        "lifecycle-go-1.25",
-        "gomod-minor-patch",
-    ]
+    assert [u["name"] for u in earlier["units"]] == ["go-proxy", "gomod-minor-patch"]
     assert [u["name"] for u in later["units"]] == [u["name"] for u in earlier["units"]]
     assert [u["targets"] for u in later["units"]] != [u["targets"] for u in earlier["units"]]
 
@@ -1139,3 +1139,136 @@ def test_a_version_that_cant_be_ordered_comes_after_those_that_can():
     [unit] = record.select(THIRD)["units"]
     # Newest for the batch: still the version the order knows.
     assert targets(unit) == {PROPS + "Serilog": "1.4.0"}
+
+
+SCAN_E93D706 = (
+    Path(__file__).parents[1]
+    / "fixtures"
+    / "azure-egress-proxy"
+    / "runs"
+    / "e93d706-20261213T071159Z"
+    / "record.json"
+)
+
+
+def test_the_units_of_e93d706_merge_per_module():
+    record = json.loads(SCAN_E93D706.read_text())
+    earlier = record["selection"]["units"]
+    selection = select(
+        copy.deepcopy(record), Policy(record["policy"], "{}", "{}"), date(2026, 12, 13)
+    )
+
+    def union(prefix):
+        return sorted(
+            (t for u in earlier if u["name"].startswith(prefix) for t in u["targets"]),
+            key=lambda t: t["dependency"],
+        )
+
+    go, nuget = selection["units"]
+    # The three Go security units and the Go 1.25 lifecycle unit share proxy/go.mod.
+    assert go["name"] == "go-proxy"
+    assert set(go["reasons"]) == {"security", "lifecycle"}
+    assert go["subject"] == {"scope": PROXY}
+    assert go["scopes"] == [PROXY]
+    assert go["targets"] == union(("security-go-", "lifecycle-go-"))
+    assert go["breaking"] is True
+    assert go["evidence"]["advisories"] == sorted(
+        (
+            a
+            for u in earlier
+            if u["name"].startswith(("security-go-", "lifecycle-go-"))
+            for a in u["evidence"]["advisories"]
+        ),
+        key=lambda a: (a["dependency"], a["advisory"]),
+    )
+    # The five NuGet security units are all under the root's Directory.Packages.props.
+    assert nuget["name"] == "nuget-root"
+    assert nuget["reasons"] == ["security"]
+    assert nuget["scopes"] == [{"ecosystem": "nuget", "directory": "."}]
+    assert nuget["targets"] == union("security-nuget-")
+    assert nuget["breaking"] is False
+
+
+def go_vulnerability():
+    return (
+        Record()
+        .dependency(GO_MOD + "golang.org/x/net", "v0.58.0", ecosystem="go")
+        .candidate(GO_MOD + "golang.org/x/net", "minor", "v0.60.0")
+        .vulnerability(GO_MOD + "golang.org/x/net", "GO-1", "v0.60.0")
+    )
+
+
+def test_a_batch_unit_in_the_same_module_stays_apart():
+    record = (
+        go_vulnerability()
+        .dependency(GO_MOD + "azcore", "v1.23.1", ecosystem="go")
+        .candidate(GO_MOD + "azcore", "patch", "v1.23.3", group="gomod-minor-patch")
+    )
+    security, batch = record.select(THIRD)["units"]
+    assert (security["name"], security["reasons"]) == ("go-proxy", ["security"])
+    assert targets(security) == {GO_MOD + "golang.org/x/net": "v0.60.0"}
+    assert (batch["name"], batch["reasons"]) == ("gomod-minor-patch", ["batch"])
+    assert targets(batch) == {GO_MOD + "azcore": "v1.23.3"}
+    # The batch unit is in the module all the same, but not named after it.
+    assert batch["scopes"] == [PROXY]
+    assert "scope" not in batch["subject"]
+
+
+def test_units_without_a_scope_arent_merged():
+    alpine = "dockerfile:proxy/Dockerfile:docker.io/library/alpine"
+    nginx = "dockerfile:proxy/Dockerfile:docker.io/library/nginx"
+    record = (
+        Record()
+        .dependency(alpine, "3.22.1", ecosystem="docker")
+        .candidate(alpine, "patch", "3.22.2")
+        .vulnerability(alpine, "CVE-1", "3.22.2")
+        .dependency(nginx, "1.29.0", ecosystem="docker")
+        .candidate(nginx, "patch", "1.29.1")
+        .vulnerability(nginx, "CVE-2", "1.29.1")
+    )
+    units = record.select()["units"]
+    assert [u["name"] for u in units] == [
+        "security-docker-docker.io-library-alpine",
+        "security-docker-docker.io-library-nginx",
+    ]
+    assert [u["scopes"] for u in units] == [[], []]
+    assert [targets(u) for u in units] == [{alpine: "3.22.2"}, {nginx: "1.29.1"}]
+
+
+def test_nuget_files_without_a_central_file_are_scoped_to_their_own_directory():
+    tool = "nuget:src/Tool/Tool.csproj:Serilog"
+    record = (
+        Record()
+        .dependency(tool, "1.2.3")
+        .candidate(tool, "patch", "1.2.5")
+        .vulnerability(tool, "GHSA-1", "1.2.5")
+    )
+    [unit] = record.select()["units"]
+    assert unit["scopes"] == [{"ecosystem": "nuget", "directory": "src/Tool"}]
+    assert unit["name"] == branch_name("nuget-src/Tool")
+
+
+def test_a_modules_unit_keeps_its_name_when_a_lifecycle_reason_joins():
+    [before] = go_vulnerability().select()["units"]
+    record = (
+        go_vulnerability()
+        .dependency(GO_MOD + "go", "1.25.14", ecosystem="golang-version")
+        .candidate(GO_MOD + "go", "minor", "1.27.2")
+        .lifecycle("go", "1.25", "end_of_life", [GO_MOD + "go"], **GO_LINES)
+    )
+    [after] = record.select()["units"]
+    assert before["name"] == after["name"] == "go-proxy"
+    assert (before["reasons"], after["reasons"]) == (["security"], ["security", "lifecycle"])
+    assert targets(after) == {GO_MOD + "golang.org/x/net": "v0.60.0", GO_MOD + "go": "1.27.2"}
+
+
+def test_the_same_inputs_give_the_same_merged_units():
+    record = json.loads(SCAN_E93D706.read_text())
+    policy = Policy(record["policy"], "{}", "{}")
+    first = select(copy.deepcopy(record), policy, date(2026, 12, 13))
+    assert select(copy.deepcopy(record), policy, date(2026, 12, 13)) == first
+    # Nor does the order the scan wrote its entries in change them.
+    shuffled = copy.deepcopy(record)
+    for key in ("inventory", "candidates", "vulnerabilities", "lifecycle"):
+        shuffled[key].reverse()
+    assert select(shuffled, policy, date(2026, 12, 13))["units"] == first["units"]

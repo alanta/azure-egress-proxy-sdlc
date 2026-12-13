@@ -10,7 +10,8 @@ It returns a JSON-serialisable section for the record, in a stable order:
 - `date`: the scan's date, which the batch window and release ages are measured against;
 - `defaults`: the batch window and minimum release age in use;
 - `batch_window`: whether the window is open on that date, and when the next one opens;
-- `units`: what to prepare, each with its name, reasons, targets, breaking mark and evidence;
+- `units`: what to prepare, in order, each with its name, position, reasons, targets, breaking
+  mark, scopes and evidence;
 - `not_prepared`: every reason that didn't become a unit, and why.
 
 Only in-scope candidates are ever targets, whatever the reason, so the policy's holds always
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sdlc import lifecycle, native, osv
+from sdlc import lifecycle, native, osv, scope
 from sdlc.policy import Policy
 
 # The batch window: these days of every month, inclusive. It starts on the first, so the next
@@ -107,15 +108,21 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
 
     not_prepared: list[dict[str, Any]] = []
     fixes = _security_fixes(record, entries, candidates, not_prepared)
+    scopes = scope.scopes(record["inventory"])
     # A lifecycle unit takes over the security fixes of its dependencies, so it goes first.
     units = _lifecycle_units(record, entries, candidates, fixes, today, not_prepared)
     units += _security_units(fixes, entries, today)
+    units = _merged(units, scopes)
     in_units = {t["dependency"] for unit in units for t in unit["targets"]}
     # A security reason that is only reported doesn't keep its dependency out of the batch,
     # but its batch unit names the report.
     open_reports = [r for r in not_prepared if r["reason"] == SECURITY and "dependency" in r]
     units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared)
-    units = _named(units)
+    units = sorted(_named(units, scopes), key=lambda u: (REASONS.index(u["reasons"][0]), u["name"]))
+    units = [
+        {"name": u["name"], "position": i + 1} | {k: v for k, v in u.items() if k != "name"}
+        for i, u in enumerate(units)
+    ]
 
     return {
         "date": today.isoformat(),
@@ -127,7 +134,7 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
             "minimum_release_age_days": MINIMUM_RELEASE_AGE_DAYS,
         },
         "batch_window": batch_window(today),
-        "units": sorted(units, key=lambda u: (REASONS.index(u["reasons"][0]), u["name"])),
+        "units": units,
         "not_prepared": sorted(not_prepared, key=_report_order),
     }
 
@@ -604,7 +611,79 @@ def _batch_units(
     return units
 
 
-def _named(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _scopes(unit: dict[str, Any], scopes: dict[str, scope.Scope | None]) -> list[scope.Scope]:
+    """The scopes of a unit's targets, sorted."""
+    return sorted({s for t in unit["targets"] if (s := scopes[t["dependency"]]) is not None})
+
+
+def _merged(
+    units: list[dict[str, Any]], scopes: dict[str, scope.Scope | None]
+) -> list[dict[str, Any]]:
+    """Security and lifecycle units whose targets share a scope, transitively, as one unit
+    named after its first scope (design decision 1).
+
+    A unit with a scope takes the scope's name even when nothing merges with it, so that its
+    name stays the same when a second reason arrives. It takes every target, reason and piece
+    of evidence of its parts; targets can't clash, since each dependency is in one unit
+    already. A unit without a scope stays as it is.
+    """
+    # Union-find over the units, joined through the scopes they share.
+    parent = list(range(len(units)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: dict[scope.Scope, int] = {}
+    for i, unit in enumerate(units):
+        for found in _scopes(unit, scopes):
+            if found in owner:
+                parent[root(i)] = root(owner[found])
+            else:
+                owner[found] = i
+    groups: dict[int, list[dict[str, Any]]] = {}
+    kept = []
+    for i, unit in enumerate(units):
+        if _scopes(unit, scopes):
+            groups.setdefault(root(i), []).append(unit)
+        else:
+            kept.append(unit)
+    for parts in groups.values():
+        first = min(s for part in parts for s in _scopes(part, scopes))
+        reasons = {r for part in parts for r in part["reasons"]}
+        advisories = [a for part in parts for a in part["evidence"].get("advisories", [])]
+        lines = {
+            (e["product"], e["line"]): e
+            for part in parts
+            for e in part["evidence"].get("lifecycle", [])
+        }
+        evidence: dict[str, Any] = {}
+        if advisories:
+            evidence["advisories"] = sorted(
+                advisories, key=lambda a: (a["dependency"], a["advisory"])
+            )
+        if lines:
+            evidence["lifecycle"] = [lines[key] for key in sorted(lines)]
+        kept.append(
+            {
+                "name": scope.name(first),
+                "reasons": sorted(reasons, key=REASONS.index),
+                "subject": {"scope": scope.as_record(first)},
+                "targets": sorted(
+                    (t for part in parts for t in part["targets"]),
+                    key=lambda t: t["dependency"],
+                ),
+                "evidence": evidence,
+            }
+        )
+    return kept
+
+
+def _named(
+    units: list[dict[str, Any]], scopes: dict[str, scope.Scope | None]
+) -> list[dict[str, Any]]:
     """Each unit with a name safe for a branch, and its breaking mark.
 
     A name comes only from the unit's reason and its group, package or line, never from its
@@ -629,7 +708,14 @@ def _named(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finished["breaking"] = LIFECYCLE in unit["reasons"] or any(
                 t["update_type"] == "major" for t in unit["targets"]
             )
-            named.append(finished | {"targets": unit["targets"], "evidence": unit["evidence"]})
+            named.append(
+                finished
+                | {
+                    "targets": unit["targets"],
+                    "scopes": [scope.as_record(s) for s in _scopes(unit, scopes)],
+                    "evidence": unit["evidence"],
+                }
+            )
     return named
 
 

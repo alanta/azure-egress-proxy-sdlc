@@ -4,9 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.record import validate_record
+from sdlc import record as scan_record
 
-FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.json"
+
+def validate_record(record, version="3"):
+    """Most of these tests describe the rules of version 3, which version 4 keeps; version 4's
+    own are at the end, and say so."""
+    return scan_record.validate_record(record, version=version)
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.v3.json"
 FIXTURE_V2 = Path(__file__).parent / "fixtures" / "records" / "valid.v2.json"
 FIXTURE_V1 = Path(__file__).parent / "fixtures" / "records" / "valid.v1.json"
 AT = "2026-10-09T09:00:00+00:00"
@@ -700,7 +707,7 @@ def test_every_name_the_selection_makes_passes_the_schema():
         assert problems == [], (text, problems)
 
 
-FIXTURE_V4 = Path(__file__).parent / "fixtures" / "records" / "valid.v4.json"
+FIXTURE_V4 = Path(__file__).parent / "fixtures" / "records" / "valid.json"
 GO_PROXY = {"ecosystem": "go", "directory": "proxy"}
 
 

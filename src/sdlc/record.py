@@ -8,7 +8,10 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-SCHEMA_VERSION = "3"
+from sdlc import scope
+from sdlc.selection import branch_name
+
+SCHEMA_VERSION = "4"
 
 
 @cache
@@ -291,6 +294,7 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
                 problems.append(f"$.selection.not_prepared[{i}]: unknown dependency id {dep_id!r}")
     if record["schema_version"] not in ("1", "2", "3"):
         problems += _order_problems(selection["units"])
+        problems += _scope_problems(record)
     return problems
 
 
@@ -305,6 +309,40 @@ def _order_problems(units: list[dict[str, Any]]) -> list[str]:
         keys = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
         if keys != sorted(keys):
             problems.append(f"{path}.scopes: not sorted")
+    return problems
+
+
+def _scope_problems(record: dict[str, Any]) -> list[str]:
+    """From version 4: each unit lists the scopes of its targets; security and lifecycle units
+    that share a scope are one unit, named after its first scope, and only such a unit is."""
+    problems = []
+    scopes = scope.scopes(record["inventory"])
+    owners: dict[scope.Scope, int] = {}
+    for i, unit in enumerate(record["selection"]["units"]):
+        path = f"$.selection.units[{i}]"
+        found = sorted(
+            {s for t in unit["targets"] if (s := scopes.get(t["dependency"])) is not None}
+        )
+        listed = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
+        if sorted(set(listed)) != found:
+            problems.append(f"{path}.scopes: not the scopes of its targets")
+        named = "scope" in unit["subject"]
+        if "batch" in unit["reasons"] or not found:
+            if named:
+                problems.append(f"{path}.subject: only a security or lifecycle unit with a scope")
+            continue
+        for each in found:
+            if each in owners:
+                problems.append(
+                    f"{path}: shares the scope {scope.name(each)!r} with "
+                    f"$.selection.units[{owners[each]}], so they are one unit"
+                )
+            owners.setdefault(each, i)
+        subject = unit["subject"].get("scope")
+        if subject is None or (subject["ecosystem"], subject["directory"]) != found[0]:
+            problems.append(f"{path}.subject: not its first scope")
+        elif not unit.get("name_collision") and unit["name"] != branch_name(scope.name(found[0])):
+            problems.append(f"{path}.name: not the name of its first scope")
     return problems
 
 

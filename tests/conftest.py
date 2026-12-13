@@ -14,7 +14,7 @@ def record_from():
 
     def as_record(inventory):
         return {
-            "schema_version": "3",
+            "schema_version": "4",
             "subject": {
                 "repository": "alanta/azure-egress-proxy",
                 "ref": "main",

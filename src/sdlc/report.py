@@ -367,6 +367,23 @@ def _would_prepare(view: _View) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
+SCOPE_KINDS = {"go": ("Go module", "Go module at the root"), "nuget": ("NuGet packages under",) * 2}
+
+
+def _scopes(scopes: list[dict[str, str]]) -> str:
+    """A unit's scopes: the Go modules and central package files its targets belong to."""
+    if not scopes:
+        return "none"
+    shown = []
+    for s in scopes:
+        named, at_root = SCOPE_KINDS[s["ecosystem"]]
+        if s["directory"] == ".":
+            shown.append(at_root if s["ecosystem"] == "go" else f"{at_root} the root")
+        else:
+            shown.append(f"{named} {text(s['directory'])}")
+    return "; ".join(shown)
+
+
 def _released(target: dict[str, Any]) -> str:
     """The day a target was released, which stays the same from scan to scan, unlike its age."""
     return text(target["released_at"][:10]) if "released_at" in target else "unknown"
@@ -382,6 +399,8 @@ def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
         f"- **Reason:** {reasons}",
         f"- **Breaking:** {'yes' if unit['breaking'] else 'no'}",
     ]
+    if "scopes" in unit:  # from version 4
+        lines.append(f"- **Scopes:** {_scopes(unit['scopes'])}")
     if unit.get("name_collision"):
         lines.append("- **Name:** changed to tell it apart from another unit with the same name")
     rows = []
