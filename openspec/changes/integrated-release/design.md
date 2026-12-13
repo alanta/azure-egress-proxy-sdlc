@@ -1,0 +1,378 @@
+# Design
+
+## Context
+
+See proposal.md, "Why", for the runs this change answers and the maintainer's direction. The system as `end-to-end-update` built it:
+
+- **Selection is pure.** It works from the scan record, the policy and the date only. One dependency is in at most one unit, and the unit's name is stable across scans.
+- **Each unit is one branch and one PR.** The branch is `sdlc/<unit>` on the machine account's fork, and the draft PR goes into `main`.
+  - **Trailers.** The branch's commits carry `Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Reasons`, `Sdlc-Repair` and `Sdlc-Step`. Only the host writes them.
+  - **Marker commits.** Empty commits with `[skip ci]` that remember a failed agent attempt or a failed repair, so a later run with the same base and targets records the unit as already attempted.
+  - **Closed PRs.** A PR the maintainer closed stays closed for the same targets. A PR whose unit is gone is closed with a comment.
+  - **Repairs.** A change whose CI definitely failed gets one repair.
+- **The check gates every change.** It re-runs the scan's inventory on the branch, without lookups. Every target must be reached and nothing else may change. The applier may raise the Go directive through `go mod tidy`. A diff policy marks changes `[needs review]`.
+- **The agent works in a sandbox.**
+  - Claude Code in the agent image: Go 1.27.4 with `GOTOOLCHAIN=local`, and the .NET 10 SDK. Each step has a $5 budget, and a run gives the agent at most two units (`--max-agent-units`). The record keeps each step's cost.
+  - An internal network whose only way out is tinyproxy with an allowlist: the model API, `api.nuget.org`, `proxy.golang.org`, `sum.golang.org` and `storage.googleapis.com`. The proxy's log names every refused host.
+  - Its files come back through a strict copy-back. It may change a workflow only on a target's line, by its version.
+- **Actions is disabled on the fork,** and every run confirms that before it pushes.
+
+The subject's workflows, read at `e93d706`:
+
+- **`ci.yml`** runs on `pull_request` (any base branch), on `push` to `main` only, and on a weekly schedule. Its token is `contents: read`. A `changes` job filters paths against the PR's base, and most jobs are gated on it: the proxy image and the app images (through `images.yml` with `push: false`), the mock IdP, Go toolchain consistency, actionlint, govulncheck, the .NET build and tests, Bicep and shellcheck. A change to `ci.yml` itself runs them all. "CI result" fails when any job failed. The schedule run skips the path-gated jobs.
+- **`release.yml`** runs on a `v*` tag push and on `workflow_dispatch` with the inputs `tag` and `snapshot` (default true). It asks for `contents: write` and `packages: write`. A snapshot builds the Linux binaries and uploads them as a workflow artifact, and publishes nothing. Its `images` job runs only when it pushes, so a snapshot builds no image.
+- **`images.yml`** is called by both, and pushes to GHCR only when its caller says so.
+- **`deploy.yml`** (dispatch) and **`allowlist.yml`** (push to `main`) ask for `id-token: write` to sign in to Azure.
+- `scripts/ci/check-go-toolchain.py` fails when `proxy/go.mod`, any `golang:` image in a Dockerfile and any `go-version:` in a workflow are on different Go lines. govulncheck scans the whole `proxy` module and fails on any reachable finding; on `e93d706` it fails.
+
+The planning rule in AGENTS.md applies: each part is the simplest version that is still real.
+
+## Goals / Non-Goals
+
+**Goals:**
+- A PR to the subject's `main` is releasable when it opens: the subject's CI passed on its commit, the release dry run succeeded, and every unit in it passed its check and local verification.
+- The factory works on its fork without the maintainer, apart from ADR-0003's categories, and records every decision it takes.
+- Deterministic code decides the order, what joins the integration, what is left out, when the branch is releasable, and every PR action (ADR-0002). The agent applies breaking units and makes repairs.
+- The state stays on the fork's branches, the PRs and the commits' CI, with no database.
+
+**Non-Goals:**
+- Running tests locally, or a local copy of the subject's whole CI. CI on the fork is the validation of record.
+- Merging, approving or tagging anything on the subject. The maintainer merges the release PR and cuts the release.
+- How the maintainer is told about escalations. `factory-visibility` designs the status issue; this change only produces the list.
+- NuGet packages that only appear in lock files (decision 13).
+- A Go directive raise by the agent outside a lifecycle unit. It still fails the check.
+
+## Decisions
+
+### 1. Security and lifecycle units merge per module, in selection
+
+Selection gives each target a **scope**, worked out from the scan record alone:
+- **Go (`gomod`):** the directory of the target's `go.mod`.
+- **NuGet:** the directory of the nearest `Directory.Packages.props` at or above the target's file, among the files the scan read. Without one, it's the directory of the target's file. This covers targets that only appear in a lock file too.
+- **Every other source:** no scope.
+
+**How units merge.** Security and lifecycle units that share a scope merge into one unit. Merging is transitive, so a lifecycle unit that spans two modules joins both. The merged unit takes:
+- the union of the targets, which can't clash, because each dependency is already in one unit;
+- the union of the reasons and the evidence;
+- a breaking mark when any part is breaking.
+
+**The merged unit's name** is `<ecosystem>-<scope>`, with the repository root as `root`: `go-proxy`, or `nuget-root`. A unit that merges more than one scope takes the first scope in sorted order. A security or lifecycle unit with a scope always takes the scope's name, even when nothing merges with it, so that its name doesn't change when a second reason arrives.
+
+A lifecycle unit's targets without a scope, such as `go-version` in the workflows and the `golang` image, come along with it, as `lifecycle-go-1.25` already holds them.
+
+**Batch units keep their policy groups.** They change monthly, and keeping them apart means a batch unit that breaks the integration is left out on its own, without taking a security fix with it.
+
+On the subject at `e93d706`, the four Go units become `go-proxy`, with reasons `lifecycle` and `security`. It is breaking because of the lifecycle reason, so the agent applies it. Its targets are Go 1.27.5; the `golang` image and the three `go-version` lines at 1.27; and `klauspost/compress`, `x/crypto` and `x/net` at their fixes. The five NuGet units become `nuget-root`.
+
+**Why still merge, now that every unit lands on one branch.** The module is the unit of work the maintainer chose. A module's fixes are only judged together, by govulncheck, so leaving one out while keeping another gains nothing. Every rule downstream works per unit (trailers, markers, the one repair, declining), and merging leaves all of them as they are.
+
+### 2. A security target is a tagged release when one reaches the fix
+
+Among the in-scope candidates that reach every fix on a declaration, selection orders tagged releases before pseudo-versions, then takes the smallest update, as today: the key is (pseudo-version, update type, version).
+
+A pseudo-version is recognised by Go's own syntax, `module.IsPseudoVersion`:
+
+```
+vX.0.0-yyyymmddhhmmss-abcdef123456
+vX.Y.Z-pre.0.yyyymmddhhmmss-abcdef123456
+vX.Y.(Z+1)-0.yyyymmddhhmmss-abcdef123456
+```
+
+Each form may end in `+incompatible`. Only Go module versions can be pseudo-versions.
+
+When only a pseudo-version reaches the fix, it is still the target. The target then carries `pseudo_version: true`, and the diff policy marks the change `[needs review]`, with "no tagged release reaches the fix" as the reason. A security fix shouldn't wait for a tag, and a reviewer should see that it pins a commit.
+
+### 3. Units are integrated one by one on `sdlc/integration`
+
+**Order.** Selection orders the units by their most urgent reason (security, then lifecycle, then batch), then by name. The scan record keeps the order, and "Would prepare" shows each unit's position.
+
+**Candidates.** A run's candidates are the selected units in order, minus:
+- units declined by the maintainer (decision 10);
+- units with a marker for the same scanned commit, targets and reasons: already attempted, left out or held (decisions 4 and 11);
+- units the run can't give the agent: deferred by `--max-agent-units`, as today, or held once the run's spending cap is reached (decision 11);
+- units without an applier (`no_applier_yet`).
+
+**The branch.** `sdlc/integration` on the fork is the scanned commit with each candidate's change on top, in order. Each candidate's change is made on the integration's state so far, the *commit it was built on*:
+1. apply: the deterministic applier, or the agent for a breaking unit;
+2. check, against the commit it was built on (decision 5);
+3. verify, on the whole tree (decision 6);
+4. when the check or verification definitely failed: the unit's one repair (decision 4).
+
+A unit that passes joins the branch, and the next candidate builds on it. A unit that doesn't is left out (decision 4), and the next candidate builds on the state without it. A unit whose verification is unknown is left out of this run without a marker, so the next run tries again.
+
+**Trailers.** Every commit of a unit's change carries `Sdlc-Unit: <name>` with the existing trailers. The reader walks the branch from its tip down to the `Sdlc-Base` commit and splits it into *groups*: consecutive commits with the same `Sdlc-Unit`. Each group is one unit's change, judged by the existing rules for steps, repairs and who made them. A commit without the trailers, a group that repeats a unit, or a base that isn't an ancestor makes the branch unreadable, and it is rebuilt from the scanned commit. The name `integration` is reserved for the integration repair (decision 9); selection never gives it to a unit.
+
+**Prefixes.** The commit at the top of each group is that group's *prefix*: the scanned commit with every unit up to that one. The search of decision 9 tests prefixes.
+
+**Markers move off the PR branches.** `sdlc/<unit>` no longer carries a change or a PR. It carries only markers, empty commits on the scanned commit, as today, with the reason the unit was left out or held. Nothing runs on a push to it.
+
+**Alternatives:**
+- **A PR per unit, stacked where units overlap** (this change's first draft). Rejected by the maintainer: each PR would still reach `main` before the whole is releasable.
+- **Rebuild the branch from scratch every run.** Simpler, but the agent would redo every breaking unit on every run, at its cost. Decision 7 keeps what holds.
+- **Let the agent order or choose the units.** That breaks ADR-0002.
+
+### 4. A unit that fails gets one repair; then it is left out and recorded
+
+A unit's change gets at most one repair, before it joins the branch.
+
+**When a repair runs.** The change's check definitely failed on a reason a repair can address (a target not reached, a derived target behind), or its verification definitely failed, and the change carries no repair yet. The agent gets the `repair` prompt with the failed check or the failed commands (name, command, exit code and excerpt). What it leaves is taken back, committed as a repair step (`Sdlc-Repair: true`), checked and verified again.
+
+**When the repair fails**, or no repair can run because the check refused something no repair may change (a workflow edit beyond the rule, a dependency outside the unit), the unit is left out:
+- an empty marker is pushed to `sdlc/<unit>`, on the scanned commit, with the outcome (`apply_failed`, `check_failed` or `verify_failed`) and `Sdlc-Repair: true` when a repair was spent;
+- a later run for the same scanned commit, targets and reasons records the unit as `already_attempted`, without spending anything;
+- the next candidate builds on the state without the unit.
+
+A failure that may be transient (the container didn't start, a time limit, an unreadable result) leaves no marker, as today. A change that adds a declaration its base doesn't have, or that met a refused host, isn't left out but held (decision 11).
+
+**Deferred and unknown.** When the run can't give the agent the repair, the unit is left out of this run as deferred, without a marker. When verification is unknown, the same.
+
+For a breaking unit, the agent's apply and its repair count as two of the run's agent units.
+
+**Why a unit is the only suspect.** The state below it passed its check and verification already. The same commands on the same tree give the same answer, so a new failure belongs to the unit that was added.
+
+### 5. Derived toolchain targets follow a Go directive raise made by the applier
+
+A pure function works out the derived targets. Its inputs are the inventory of the commit the change was built on, and the Go directive raises that the check accepts (the applier's first step, in Go's version order).
+
+For each raise of a module's `go` from A to B, the function looks at every declaration that the scan's "Go toolchain" alias matches, apart from `go.mod` files. A declaration whose line (major.minor) is A's, and isn't B's, gets a derived target:
+- its version becomes B at the declaration's own precision, so `1.25` becomes `1.26`, and `1.25.3` becomes `1.26.0`;
+- its prefix and suffix stay, so `1.25-alpine` becomes `1.26-alpine`, and `1.25.x` becomes `1.26.x`.
+
+A declaration on another line is left alone. The scan reports it as inconsistent already.
+
+**The applier** calls the function right after `go mod tidy` and edits each derived target's recorded line in the same step, by the same exact replacement it uses for targets. The step lists the derived targets. Two cases stop the unit:
+- **A derived declaration pinned by digest** (`@sha256:`): the new digest would need a registry lookup, so the unit stops as `no_applier_yet`, naming that declaration.
+- **Two raises in one change to different lines:** the unit stops as `apply_failed`.
+
+**The check doesn't trust the step's list.** It calls the same function with its own base inventory and the raises it accepted, and requires every derived target to be at its derived version. A derived declaration counts as a target for "no other dependency changed". The record and the release PR's body list each derived target with the raise that caused it. The content-exact rule for Dockerfiles and MSBuild inputs treats a derived target's line as a target's line.
+
+**The check, the diff policy and the Go directive's cause all compare with the commit the change was built on,** not with the scanned commit. The earlier units' targets and raises belong to them.
+
+**Only the applier's raise derives targets.** In a lifecycle unit, the directive and the toolchain declarations are targets already. An agent's raise of a directive that isn't its target still fails.
+
+**Alternatives:** let the agent move the Dockerfile in a repair (the agent choosing a version, against ADR-0002); accept any `golang` tag change alongside a raise (not a check at all).
+
+### 6. Verification builds each change in the sandbox, without a credential
+
+**When it runs.** After a change passes its check, before it joins the branch: a newly built unit, a repaired one, a carried one (decision 7) and the integration repair. A kept prefix isn't verified again.
+
+**Where.** In the agent's image, on the sandbox's internal network behind the same proxy and allowlist. The container gets no credential at all, not even the Claude token, and works on a disposable copy of the tree.
+
+**What**, for the paths the change touches compared with the commit it was built on:
+- **Go:** for each module whose `go.mod`, `go.sum` or `.go` files changed, in the module's directory: `go mod tidy -diff`, `go build ./...` and `go vet ./...`.
+- **.NET:** when a NuGet declaration, a lock file, an MSBuild input or a `.cs` file changed, for each solution that contains a changed file, found as `apply.py` finds it: `dotnet restore --locked-mode`, then `dotnet build --no-restore`.
+- **The subject's declared checks:** each check in the verification policy whose `paths` globs match a changed path.
+
+Commands run as argument lists, never through a shell, at the checkout's root unless the policy names a directory. Each has a 10-minute timeout, and a change's verification 30 minutes in all.
+
+**The verification policy** is a JSON5 file with `checks`, a list of `name`, `run` (an argument list), `paths` (globs, required) and, optionally, `directory`. An unknown key or a wrong type fails the run before anything is applied. It is read from the subject at the scanned commit, as `.github/update-verify.json5`, never from the branch, so a change can't rewrite its own checks. `--trial-verify <file>` stands in for it, as `--trial-policy` does. The trial, `policies/azure-egress-proxy.verify.json5`, declares `python3 scripts/ci/check-go-toolchain.py` for `proxy/go.mod`, `**/Dockerfile*` and `.github/workflows/**`.
+
+**The result** of each command is its name, command, exit code, duration and state: passed (exit 0), failed (another exit code) or unknown (the container didn't run, a time limit, the runtime failed). A failed command keeps an excerpt: escape and control characters stripped, token values redacted, the last 8,000 characters and 32,000 for all together. It goes to the record and a repair prompt, never to a PR. Verification is failed when a command failed, unknown when none failed but one is unknown, and passed otherwise.
+
+**The Go toolchain** (open question 2). Each Go command runs with `GOTOOLCHAIN` set by the code: `local` when the module asks for a Go the image has, else the exact release the module asks for (its `toolchain` directive, else its `go` directive, as the smallest release at or above it), which the check accepted for this change or its base. The go command fetches that release as the `golang.org/toolchain` module through `proxy.golang.org`, verified against `sum.golang.org`, both on the allowlist already. `auto`, which would follow whatever a `go.mod` says, is never set. The record names the `go version` each module was verified with. The agent's sandbox gets the same setting for its unit.
+
+**The image** adds `python3`, a Debian package pinned to its exact version, for the subject's scripts (open question 3). The allowlist doesn't change.
+
+**The agent gets the same commands.** The `apply` and `repair` prompts list the unit's verification commands, tell the agent to run them before it stops, and say that the system runs them again after it. What the agent says about its own runs counts for nothing.
+
+**The wider surface (#54).** Verification and the agent run the subject's code and code an agent or a package wrote, with egress only to the registry hosts. Verification holds no secret. The maintainer accepted this surface for the agent's builds, and #54 records it.
+
+**Alternatives:** run the checks on the host (agent-written code outside the sandbox); rely on the agent running them (on #142 it didn't, and its word is no gate).
+
+### 7. When `main` moves, the branch keeps what holds and carries the rest
+
+Each run compares the integration branch it finds with this run's candidates:
+- **Same scanned commit:** the longest run of groups from the bottom whose units, targets and reasons equal the candidates in order is kept as it is, without checking or verifying again. From the first difference on, the remaining candidates are built (decision 3).
+- **`main` moved:** the branch is rebuilt on the new scanned commit. For each candidate in order, a group with the same unit, targets and reasons on the old branch is *carried*: its commits are cherry-picked onto the state so far, then checked and verified as a new change. A candidate that can't be carried (no such group, a conflict, or a failed check or verification) is built from scratch, with the applier or the agent.
+
+A carried unit keeps its repair and doesn't get another. A unit built from scratch on a new scanned commit gets a fresh repair, as any rebuild does. The integration repair (decision 9) is carried, last, only when every unit below it was carried or kept.
+
+The branch is force-pushed only when its tree or commits differ from the fork's. A push that doesn't change the tip starts nothing.
+
+**Why carry.** Rebuilding a breaking unit means another agent run. Cherry-picking costs nothing, and the check and verification judge the result as they would a new change. Routine units could simply be re-applied, but one rule for every unit is simpler.
+
+### 8. The subject's CI and a release dry run run on the fork
+
+**CI.** The run keeps `sdlc/base` on the fork at the scanned commit, and one PR inside the fork, from `sdlc/integration` into `sdlc/base`. The subject's `ci.yml` runs on it through its own `pull_request` trigger, with its paths filtered against the scanned commit, as a PR to `main` would. No subject workflow changes for this. The fork's `main` is never written, so `ci.yml`'s and `allowlist.yml`'s `push` triggers never fire there. A second PR inside the fork, from `sdlc/trial` into `sdlc/base`, runs CI on a prefix during the search (decision 9).
+
+**The release dry run.** Once CI is green on the integration's tip, the run dispatches `release.yml` on `sdlc/integration` with `snapshot: true` and no tag, unless a dry run for that commit exists. It builds the Linux binaries and uploads them as an artifact on the fork. GitHub requires a dispatched workflow to exist on the default branch; the fork's `main` has `release.yml`, and the run checks that.
+
+**The subject change this needs.** A snapshot build of `release.yml` builds no image today, so the dry run doesn't cover the images. The factory opens a PR on the subject for the maintainer to review: in a snapshot, run the `images` job with `push: false` instead of skipping it. Until it merges, the dry run covers the binaries, the images are covered by CI's `Proxy image` and `App images` jobs where their paths changed, and the record and the release PR say which outputs the dry run built.
+
+**Reading results.** The CI of a commit is read from the fork's check runs on that commit, with the scan's read-only token (a fine-grained token reads any public repository). The latest run of each check name counts. The dry run is the latest `workflow_dispatch` run of `release.yml` whose head commit is the tip. Each is passed, failed, pending or unknown, as CI results are today.
+
+**The guard** (open question 1). GitHub can't enable Actions for one branch: it is on or off per repository, and each workflow can be disabled on its own. So the guard is a set of fork settings, applied once and checked by every run before it pushes:
+- Actions enabled, with only `ci.yml` and `release.yml` active: `deploy.yml` and `allowlist.yml` are disabled through the API, and `images.yml` is only called. Any other active workflow fails the guard.
+- the default workflow token is read-only, and Actions may not create or approve PRs;
+- the fork has no Actions secrets, variables or environments;
+- actions must be pinned to a full commit SHA, where GitHub offers that setting.
+
+A run whose guard check fails, or can't read a setting, pushes nothing to the fork, and raises a `permissions` escalation naming the setting (decision 11).
+
+**What the guard can't do.** A workflow's own `permissions:` can raise the fork's token above the read-only default: `release.yml` gets `contents: write` and `packages: write` on the fork. What runs is the subject's own workflow text, though: the agent may change a workflow only on a target's version line and its comments, and the check refuses anything else. The fork's token reaches only the fork and its packages, and the fork holds nothing else. Azure's federated credentials name the subject, not the fork, so `id-token: write` would gain nothing there even if `deploy.yml` ran. Only these branches start a workflow: `sdlc/integration` and `sdlc/trial` through their PRs, and the dispatch. `sdlc/release`, `sdlc/base` and the marker branches start nothing.
+
+**Alternatives:**
+- **Add `workflow_dispatch` to `ci.yml` in the subject.** Its path filter would then compare with the fork's stale default branch. A subject change for less.
+- **Keep Actions off and rely on the release PR's CI on the subject.** Then the PR to `main` is the first place CI runs, which the maintainer ruled out.
+- **Keep the fork's `main` in step with the subject and target it.** Every sync would run `ci.yml` and `allowlist.yml` on the fork's `main`.
+
+### 9. A failed CI on the integration gets one repair, then a search for the unit that broke it
+
+**Classifying failures.** Each failed check on the integration's tip is classified against the CI of the scanned commit on the subject, read with the read-only token, the latest run of each name counting:
+- **`pre_existing`:** the same-named check failed on the base;
+- **`new`:** it passed there;
+- **`base_unknown`:** otherwise, such as a path-gated job skipped on the base.
+
+And as **readable** (a GitHub Actions check run, whose log can be read) or **unreadable** (any other app, such as Aikido on the subject). A base whose CI can't be read makes every check `base_unknown`. Pending or unknown CI is never acted on.
+
+**The integration repair.** When at least one failed check is readable and not `pre_existing`, and the branch carries no integration repair, the agent gets one repair of the whole integration, with those checks' output (bounded, cleaned, as data) and the others by name and group only. Its result is a group of its own, `Sdlc-Unit: integration` with `Sdlc-Repair: true`, on top of the units. It is checked against the commit below it (no dependency may change, workflows only by the rule) and verified, then pushed, and CI runs again. A repair that fails leaves nothing on the branch; the run goes on to the search.
+
+**The search.** When the integration's CI still fails on checks that aren't `pre_existing` (call them the failing set), the run looks for the first prefix that fails them:
+- the scanned commit counts as passing the failing set, since none of it is `pre_existing`;
+- a prefix fails when one of the failing set failed on it, and passes when each of them passed or was skipped;
+- the CI of every prefix is read from its commit; the run takes the lowest known failing prefix and the highest known passing one below it, tests the prefix halfway between them by moving `sdlc/trial` to it, and stops for this run. A later run reads the result and goes on;
+- when the two are adjacent, the unit at the top of the failing prefix is the culprit. When the units all pass and only the tip with the integration repair fails, the repair is the culprit.
+
+The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` naming the failing checks. The branch is rebuilt without it (decision 7 keeps the groups below), the integration repair is dropped, and CI runs again. With n units, finding a culprit takes about log₂ n CI rounds, one per run.
+
+**Pre-existing failures.** A failure that the base already has, and that no unit fixes, blocks the release: the maintainer ruled that a PR to `main` must pass its validations. It starts no repair and no search. The record and the report list it as blocking, and it goes on the maintainer's list as "main fails a check the factory can't fix".
+
+**Why this way.** Code decides who is left out, from CI results on fixed commits (ADR-0002). The search needs no state of its own: GitHub keeps each commit's check runs, so every run can work out where the search stands. A flaky check can make the search blame the wrong unit; that unit is retried as soon as `main` moves, and the record shows the checks it was blamed for.
+
+### 10. The release PR opens only for a releasable branch
+
+**Releasable** means all of:
+- the integration has at least one unit;
+- every check on its tip is complete and none failed, on the fork;
+- the release dry run on its tip succeeded;
+- no unit in it is held or declined (they never join, by decision 3).
+
+**Opening and updating.** When the tip is releasable and differs from `sdlc/release`, the run force-pushes the tip to `sdlc/release` and opens one PR from it into the subject's `main`, or updates the open one. The PR is opened ready for review, not as a draft: what it holds has already passed. The run never approves or merges it.
+
+**Title.** `[needs review] ` when any unit or change in it needs review, then `Update <package> to <version>`, with `and <n> more` when it moves more packages. The package is the first package among all its units' targets in order of package name; derived targets don't count, a package's name is its scan name without the file, and the Go directive is `Go`. Names and versions are cut to 80 characters with any character outside `[A-Za-z0-9._/@:+-]` replaced by `_`, and the title to 200. For example: `[needs review] Update Go to 1.27.5 and 3 more`.
+
+**Body**, rendered from the record through the existing sanitising: each unit with its reasons, evidence, targets and derived targets, who made the change, and each "needs review" reason; the validation (each unit's local verification, the fork's CI run, the dry run and the outputs it built); what was left out, with its outcome; and what is held for the maintainer, by category, pointing to the status issue.
+
+**Breaking and functional changes** stay in the release and are marked: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target and any path the diff policy flags each give a "needs review" reason, listed per unit in the body.
+
+**While the branch isn't releasable**, the open release PR is left as it is, at the last releasable commit. Only a releasable commit ever reaches `sdlc/release`.
+
+**Closing.** The run closes the open release PR, with a comment giving the reason, when no unit it holds is still selected and the integration has nothing releasable to replace it with, such as after its updates reached `main` another way. A batch unit's absence outside its window doesn't count as gone, as today.
+
+**The maintainer's close.** A release PR closed without merging, by anyone but the machine account with its closing comment, *declines* every unit on its head for the targets recorded there: a declined unit doesn't join the integration until its targets change. The most recent release PR that held a unit decides. When who closed it, or the units on its head, can't be read, the close is respected and the record says why. The maintainer can reopen the PR to take it back; an open release PR is handled as usual. The closed PR is never reopened by the run, and the next release PR holds only units that weren't declined.
+
+**The release PR's CI on the subject** is read like any PR's. It awaits the maintainer's approval while the machine account is a first-time contributor. A readable failure there counts as a failure of the integration's tip (decision 9). An unreadable one is listed apart and acted on by no one but the maintainer.
+
+**Alternatives:**
+- **A draft release PR.** It would say "not ready" about a commit that has passed everything the factory can run.
+- **Freeze the release PR while it's open.** A new security fix would then wait for the maintainer. Updating it to the next releasable commit keeps it current, and its body says what changed.
+
+### 11. Escalations follow ADR-0003
+
+[ADR-0003](../../../docs/adr/ADR-0003-escalation-policy.md) sets the policy: the maintainer is involved only for new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending above a cap. Everything else the factory decides and records.
+
+**How an escalation is raised.** A pure function over the run's record gives the list. Each item has its category, what it concerns (a unit or a setting), the reason and the evidence. Items come only from enumerated facts the code observed, never from agent or upstream text:
+
+| Category | Raised when | What is held |
+|---|---|---|
+| `supply_chain` | a change adds a declaration (dependency, image, action) its base doesn't have; the sandbox proxy refused a host during the unit's agent step or verification; a module asks for a Go toolchain the guard of decision 6 doesn't allow | the unit |
+| `permissions` | the fork's guard check fails or can't be read (decision 8); the machine token's scopes differ from the expected `repo, workflow` | every push this run |
+| `review` | a unit or change with a "needs review" reason (decision 10) | nothing: listed on the release PR |
+| `spending` | this run's agent spending has reached the cap, or can't be worked out | the unit that needs the agent, for this run |
+
+A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
+
+**Where the list goes.** The prepare record and its report carry it, in a "Needs the maintainer" section, and the release PR's body names the held units. The status issue that `factory-visibility` designs is the channel to the maintainer: its "What needs you" list reads this one. This change designs no notification.
+
+**How the maintainer resolves an item.** Outside the factory: by a change to the subject or its policy, or to this repository's configuration (the allowlist, the image, the expected token scopes, the cap), or by fixing the fork's settings. The next run sees the changed inputs. The factory never resolves an escalation itself.
+
+**The spending cap** is decided by the maintainer: $5 of agent cost per prepare run. The run's spending is the sum of the `cost_usd` of its agent steps so far. An agent step starts only while spending is below the cap, and its budget is the smaller of the per-step $5 and what is left of the cap, so a run never goes over it. Once the cap is reached, every unit that still needs the agent (a breaking apply, a unit repair, the integration repair) is held as `spending` for this run, and the run goes on with the units that don't. A step whose cost can't be read makes spending unknown, and no further agent step starts. The cap is `--agent-cap-usd`, default 5. `--max-agent-units` stays.
+
+### 12. The agent keeps nearby comments current
+
+The `apply` and `repair` prompts ask the agent to update comments next to a version it changes when they name the old version. On #142, the comment "the 1.25 line" sat above `go-version: '1.27'`.
+
+The workflow rule in "Contain the agent" gains one allowance. A line under `.github/workflows/` that isn't a target's recorded line may change when it is a comment line before and after (its first non-blank character is `#`), and equals its base line with occurrences of a target's current version replaced by that target's version, for any target of the unit, derived targets included. Occurrences are matched as whole versions: not preceded or followed by a digit, or by a `.` followed by a digit. Lines are still never added or removed.
+
+The deterministic applier leaves comments alone. A version in a comment is too loose a match to change without judgement.
+
+### 13. NuGet packages only in lock files wait for the next change
+
+The five NuGet security fixes on the subject, Aspire.\*, MessagePack and Microsoft.Bcl.Cryptography, are transitive. They appear only in `packages.lock.json`, so the applier has no line to edit (#57). Every way to fix them (CPM transitive pinning, a direct `PackageReference`, raising the parent package) adds a declaration the base doesn't have, which the check refuses and decision 11 would escalate. Changing that needs its own design and review, in a separate change, `nuget-transitive-fixes`, right after this one. Until then, `nuget-root` is a single `no_applier_yet` unit that names its lock-only targets.
+
+### 14. Records, report and moving from the unit PRs
+
+**`scan-record.v4`** adds each unit's scopes, `pseudo_version` on targets, and the order.
+
+**The next prepare record version** (`prepare-record.v2`, or `v3` when `factory-visibility`'s v2 lands first) has:
+- per unit: its position, its outcome (`integrated`, `apply_failed`, `check_failed`, `verify_failed`, `ci_failed`, `no_applier_yet`, `already_attempted`, `deferred`, `held` or `closed_by_maintainer`), how it joined (`kept`, `carried` or `built`), the commit it was built on, its check with derived targets, its verification, its repair, and its marker;
+- the integration: scanned commit, tip, groups, its CI with each failed check's class and readability, the integration repair, the search (each tested prefix and its result, the culprit), the dry run and the outputs it built, and whether it is releasable with the reasons when it isn't;
+- the release PR: its number and what the run did (opened, updated, kept, closed, or none, with the reason);
+- the escalations;
+- the run's agent spending and the cap.
+
+The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a verification, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
+
+**Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used.
+
+## Decisions on the earlier open questions
+
+The first draft left seven questions open. Under ADR-0003, the factory decides those outside its categories, and they are recorded here with the reason.
+
+1. **A failed check whose base result is unknown counts as possibly new.** The subject's path-gated jobs are skipped on `main`'s scheduled runs, so otherwise a broken image build would never be repaired. The cost is at most one wasted repair per integration. (Decision 9.)
+2. **NuGet security units merge per central package file now.** It is generic and pure, and one `no_applier_yet` entry is clearer than five. (Decision 1.)
+3. **#57 waits for the next change.** It changes the check's "no new declaration" rule, which is also an escalation trigger, and needs its own review. (Decision 13.)
+4. **The Go toolchain in the sandbox** is in ADR-0003's supply chain category, so it stays open: open question 2 below.
+5. **The subject declares its checks in its own file,** `.github/update-verify.json5`, with a trial copy here. Renovate rejects keys it doesn't know, and running every `scripts/ci/*` would guess what is cheap and safe. Adopting the file in the subject is a PR the maintainer reviews. (Decision 6.)
+6. **How fine a footprint is** no longer applies: units don't stack, they land one by one on the integration branch.
+7. **A planned lower without a change** no longer applies. Its successor here: a unit left out makes the next one build on the state without it. (Decision 4.)
+
+The maintainer has also decided the spending cap: $5 of agent cost per prepare run (decision 11).
+
+## Risks / Trade-offs
+
+- [One release PR puts every update behind the slowest one] → A unit that fails is left out instead of holding the rest, and a held one is listed, not waited for. The release PR is updated as soon as a new releasable commit exists.
+- [A release takes several runs: push, CI, dry run, then the PR] → Runs are started by hand today. Each run advances what it can, and the record says what it waits for.
+- [A lifecycle reason makes the whole merged unit breaking, so the agent also does its routine security bumps] → More agent work, and always `[needs review]`. Runs will show whether the applier should do the routine part first.
+- [Cherry-picking a carried unit onto a new `main` can give a change that passes the check for the wrong reason] → It is checked and verified as a new change, and CI runs on the result.
+- [A flaky check can make the search blame an innocent unit] → It is retried as soon as `main` moves, and the record names the checks it was blamed for.
+- [The scanned commit is assumed to pass the failing set] → Only checks that aren't `pre_existing` are in it. A `base_unknown` check that actually fails on `main` can make the search blame the first unit; the record shows it, and it is retried on the next `main`.
+- [A failure `main` already has blocks every release] → It is listed as needing the maintainer. That is the maintainer's rule: a PR to `main` passes its validations.
+- [Workflows run on the fork with a token that `release.yml` raises to write] → The guard of decision 8, the workflow rule, and a fork that holds nothing else. Open question 1.
+- [The dry run doesn't build images until the subject adopts the `release.yml` change] → CI's image jobs build them where their paths changed, and the record says which outputs the dry run covered.
+- [Verification runs subject and upstream code with egress to the registries (#54)] → No credential in it, and the agent's exposure is as it was.
+- [An external app's check on the release PR, such as Aikido, can turn it red] → It is listed as unreadable and left to the maintainer, never repaired blind.
+
+## Migration Plan
+
+1. Archive `end-to-end-update` first. This change modifies `update-application` and `update-delivery`, which that archive creates.
+2. The maintainer answers the open questions below, and applies the fork guard of open question 1 to both forks, or has the factory's documented commands apply it. Until then, Actions stays disabled and every run stops before pushing.
+3. The factory opens the subject PR for `release.yml`'s snapshot images. The dry run covers the binaries until it merges.
+4. Records move to `scan-record.v4` and the next prepare record version. Older records stay readable.
+5. The first run closes the factory's open unit PRs and builds `sdlc/integration`. Old unit branches stay on the fork; their next marker replaces their content.
+6. The maintainer can adopt the trial verification policy as `.github/update-verify.json5`. Until then, `--trial-verify` supplies it.
+7. **Rollback:** disable Actions on the fork again and run the previous version. It closes the release PR's units as unknown branches by its own rules; `sdlc/integration`, `sdlc/base`, `sdlc/trial` and `sdlc/release` stay on the fork unused.
+
+## Open Questions
+
+These fall in ADR-0003's categories, so the maintainer decides. Each has a recommendation, and the specs and tasks follow it; a different answer changes the named requirement or task.
+
+1. **Re-enable Actions on the forks** (permissions, repository settings, workflow permissions). Needed for CI and the dry run on the fork (decision 8).
+   - (a) Enable it with the guard of decision 8: only `ci.yml` and `release.yml` active, read-only default token, no PR approvals by Actions, no secrets, variables or environments, SHA-pinned actions where GitHub offers it; checked by every run, which pushes nothing when it fails.
+   - (b) Keep Actions off. Then CI first runs on the PR to `main`, which the maintainer ruled out.
+   - (c) As (a), but without `release.yml`: no dry run, so "releasable" rests on CI alone.
+
+   **Recommended: (a).** GitHub can't limit Actions to one branch; the guard limits which workflows run, what they can reach, and which branches start them. (`update-delivery` "Push only to the fork"; task 1.3.)
+2. **Go toolchain downloads in the sandbox** (supply chain). Needed to build a module that asks for a newer Go than the image's, such as the lifecycle target 1.27.5 (decision 6).
+   - (a) `GOTOOLCHAIN=auto`: whatever a `go.mod` asks for.
+   - (b) An exact release set by the code: only the toolchain the module asks for after a check that accepted it, through the module proxy and verified against the checksum database, recorded per module. Never `auto`.
+   - (c) Rebuild the image for every Go patch release.
+   - (d) Keep `local`, and record verification as unknown when the image's Go is too old.
+
+   **Recommended: (b).** (a) lets an agent's `go.mod` pick the download; (c) lags behind every lifecycle target; (d) leaves a lifecycle unit out of every release until the image moves. (`update-verification` "Run the ecosystem's cheap checks for what changed"; task 5.1.)
+3. **`python3` in the sandbox image** (new build tool), to run the subject's `scripts/ci/check-go-toolchain.py`.
+   - (a) The Debian package, pinned to its exact version, in the agent image, with the image digest recorded.
+   - (b) A separate pinned Python image for declared checks.
+   - (c) No Python locally: the toolchain consistency check runs only in CI on the fork.
+
+   **Recommended: (a).** One image to pin and record; (c) finds the #56 failure a CI round later. (Task 5.1.)

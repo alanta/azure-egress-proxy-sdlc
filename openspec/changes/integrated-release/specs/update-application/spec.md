@@ -28,17 +28,17 @@ When the applier's `go mod tidy` raises a module's `go` directive from one Go li
 
 ### Requirement: Start every unit from the scanned commit
 
-Each unit's change SHALL be made on a fresh branch in a disposable checkout, from the commit of `main` that the scan described or, for a unit stacked on another, from that unit's change on that commit, as `update-sequencing` decides. Nothing from an earlier run's branch SHALL carry over into the change.
+Each run SHALL build the integration from the commit of `main` that the scan described, in a disposable checkout. Each unit's change SHALL be made on the integration's state so far, the commit it was built on: the scanned commit with every earlier unit that joined, as `update-integration` decides. Nothing from an earlier run's branch SHALL carry over into a change, apart from a unit that `update-integration` keeps or carries.
 
-#### Scenario: A unit already has a branch
+#### Scenario: A unit already has a change from an earlier run
 
-- **WHEN** a unit's branch from an earlier run exists, and `main` has moved since
-- **THEN** the change is made again from the newly scanned commit
+- **WHEN** a unit's change from an earlier run exists on the integration branch, and `main` has moved since
+- **THEN** its change is carried onto the newly scanned commit and checked and verified again, or made again from it
 
-#### Scenario: A stacked unit
+#### Scenario: A unit after another
 
-- **WHEN** a unit is stacked on `go-proxy`, whose change on the scanned commit is on the fork
-- **THEN** the unit's change is made on top of `go-proxy`'s change
+- **WHEN** `gomod-minor-patch` comes after `go-proxy`, which joined the integration
+- **THEN** its change is made on top of `go-proxy`'s change
 
 ### Requirement: Check every change deterministically
 
@@ -46,7 +46,7 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be the deterministic applier's step, whose only edits are its targets' recorded lines before `go mod tidy` runs and its derived targets' recorded lines after it, and that step SHALL be the change's first. Who made a step SHALL be read from its commit's trailers, which only the host writes: the agent's files are taken back without `.git`, and the host commits them. The `toolchain` directive MAY also be removed, as Go's tooling removes it once it is redundant: only when the same applier step raises `go` in the same file to at least the toolchain's version. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), or an order stricter than it that never takes a lowering for a raise, and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, any other removal of `toolchain`, adding a `go` directive the base didn't have, a move by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and every removal with no new version; a raise or removal SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
 
-The change SHALL be compared with the commit it was built on: the scanned commit, or for a stacked unit the change below it.
+The change SHALL be compared with the commit it was built on, so that only the unit's own commits count as its change. A change that adds a declaration of a dependency, image or action that the commit it was built on doesn't have SHALL fail the check, naming the declaration as added, so that `update-escalation` can hold it. The integration's repair has no targets: it SHALL pass only when no declared dependency changed.
 
 A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
@@ -63,7 +63,7 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 #### Scenario: The update needs a newer language version
 
 - **WHEN** the applier's `go mod tidy` raises the `go` directive in `go.mod` from 1.25.14 to 1.26.0, because the updated module needs Go 1.26.0
-- **THEN** the change passes the check, the record lists the raise with the file, the directive, 1.25.14 and 1.26.0, and the change is marked "needs review", with the PR body saying why
+- **THEN** the change passes the check, the record lists the raise with the file, the directive, 1.25.14 and 1.26.0, and the change is marked "needs review", with the release PR's body saying why
 
 #### Scenario: The derived targets follow the raise
 
@@ -88,7 +88,7 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 #### Scenario: Go's tooling drops a redundant toolchain line
 
 - **WHEN** the base's `go.mod` has `go 1.21.0` and `toolchain go1.22.3`, and the applier's `go mod tidy` raises `go` to 1.24.0 and drops the toolchain line
-- **THEN** the change passes the check, the record lists the `go` raise and the toolchain's removal from `go1.22.3`, and the report and PR body say the toolchain line was removed as redundant after raising `go` to 1.24.0
+- **THEN** the change passes the check, the record lists the `go` raise and the toolchain's removal from `go1.22.3`, and the report and the release PR's body say the toolchain line was removed as redundant after raising `go` to 1.24.0
 
 #### Scenario: A change removes the toolchain line otherwise
 
@@ -105,6 +105,11 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 - **WHEN** a step of the agent raises the `go` directive in `go.mod`
 - **THEN** the change fails the check, naming the directive and the step
 
+#### Scenario: The agent adds a dependency
+
+- **WHEN** the re-scan shows a `PackageReference` that the commit the change was built on doesn't declare
+- **THEN** the change fails the check, naming the declaration as added
+
 #### Scenario: The agent raised another dependency
 
 - **WHEN** the re-scan shows a dependency outside the unit at a different version
@@ -112,70 +117,36 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 ### Requirement: Repair a failed unit once
 
-A change SHALL get at most one repair, whichever comes first: after its verification failed before any push, or after its PR's CI failed.
+A unit's change SHALL get at most one repair, before it joins the integration branch: when its check failed on a target or derived target not reached, or its verification definitely failed, the change carries no repair yet, and the run can give the agent a unit within its spending cap. The agent SHALL get the unit, the change's diff against the commit it was built on, and the failed check or the failed verification commands with their output, each bounded in size, stripped of escape and control characters and put in the prompt as data.
 
-When a change's verification definitely failed, and the run can give the agent a unit, the agent SHALL get one repair attempt before anything is pushed, with the failed verification commands and their output. A repaired change that passes its check and its verification SHALL be delivered with the repair. When the repair fails, nothing of the change SHALL be pushed: an empty marker commit on the commit the change was built on SHALL record the failed repair, unless the unit has an open PR, and a later run for the same base, targets and stack SHALL record the unit as already attempted.
+The repair SHALL be contained, taken back, checked and verified exactly as an agent's apply, and committed as a repair step. A repaired change that passes SHALL join the integration branch with the repair. A repair that fails, because the agent stops itself, what it left is refused, its change fails the check, or its verification definitely fails, SHALL leave the unit out of the integration: an empty marker commit on the scanned commit in the unit's branch SHALL record the failed attempt, and a later run for the same scanned commit, targets and reasons SHALL record the unit as already attempted. A failure that may be transient SHALL NOT be remembered. A failure no repair may address, such as a workflow changed beyond the rule or a dependency outside the unit changed, SHALL leave the unit out without a repair.
 
-When a unit's PR has definitely failed CI checks, and its branch on the fork has the scanned commit, the unit's targets and stack, passes its check again, and carries no repair yet, the run SHALL give the agent one repair attempt, but only when at least one failed check is readable and doesn't also fail on the base, as "Compare failed checks with the base's CI" in `update-delivery` says. CI that is pending or unknown SHALL NOT be repaired. A repair SHALL count toward the agent's units per run like an apply; one the run doesn't give the agent SHALL be recorded as deferred, with the reason.
+A repair SHALL count toward the agent's units per run like an apply. One the run doesn't give the agent SHALL leave the unit out of this run without a marker, recorded as deferred or held for spending, with the reason. The integration's own repair after a CI failure is in `update-integration`.
 
-The agent SHALL get the unit, the change's diff against the commit it was built on, and the output of the failed checks that start the repair, each bounded in size, and the output stripped of escape and control characters and put in the prompt as data. Failed checks that are pre-existing or unreadable SHALL be listed by name, conclusion and group only. The output SHALL be read with a read-only credential, never the machine account's token. When it can't be read, the agent SHALL still get the failed checks' names and conclusions, and the record SHALL say the output was unavailable.
-
-The repair SHALL be contained, taken back, checked and verified exactly as an agent's apply. A repaired change that passes its check and verification SHALL be delivered on top of the delivered change, recorded as a repair. A repair of a delivered change that fails, because the agent stops itself, what it left is refused, its change fails the check, or its verification fails, SHALL be remembered by an empty marker commit on top of the delivered change that records the repair, so the PR's change stays as it was. A failure that may be transient SHALL NOT be remembered. A unit whose branch carries a repair or its marker, and whose CI still fails, SHALL be reported as failed, without another attempt.
-
-#### Scenario: Verification fails before the push
+#### Scenario: Verification fails
 
 - **WHEN** a routine Go unit's change passes its check, and `go build ./...` fails in its verification
-- **THEN** nothing is pushed, the agent gets one repair with the failed command and its output, and the repaired change is checked and verified before it is pushed
-
-#### Scenario: The local repair fails
-
-- **WHEN** the repair of a change whose verification failed doesn't pass its own verification
-- **THEN** nothing of the change is pushed, no PR is opened, an empty marker commit on the commit the change was built on records the failed repair, and the next run for the same base, targets and stack records the unit as already attempted
-
-#### Scenario: A change repaired locally fails CI
-
-- **WHEN** a change that was repaired before its push has a failed CI check
-- **THEN** no further repair is made, and the unit is reported as failed
-
-#### Scenario: CI fails after a routine update
-
-- **WHEN** a routine unit's PR has a failed check that passed on the base, and no repair yet
-- **THEN** the agent gets one attempt, with the unit, the diff and the failed check's output, and its result goes to the checks
-
-#### Scenario: Every failure is pre-existing
-
-- **WHEN** a unit's PR fails only "Scan proxy module for reachable vulnerabilities" and "CI result", and both also fail on the scanned commit
-- **THEN** no repair is made, and the record says every failed check also fails on the base
-
-#### Scenario: Only an unreadable check is new
-
-- **WHEN** a unit's only failed check that isn't pre-existing comes from another app, such as "Aikido Security: check code"
-- **THEN** no repair is made, and the record says only checks the system can't read failed
-
-#### Scenario: CI is still running
-
-- **WHEN** a unit's PR has a check that is pending, or its checks can't be read
-- **THEN** no repair is made
-
-#### Scenario: The failed check's output can't be read
-
-- **WHEN** a unit's PR has a failed GitHub Actions check whose log GitHub doesn't give
-- **THEN** the agent gets the check's name and conclusion only, and the record says the output was unavailable
+- **THEN** the agent gets one repair with the failed command and its output, and the repaired change is checked and verified before it joins the branch
 
 #### Scenario: The repair fails
 
-- **WHEN** the agent's repair of a delivered change is refused, or fails its check or its verification
-- **THEN** nothing of it is delivered, an empty marker commit on top of the delivered change is pushed to the unit's branch, and the unit is reported as failed
+- **WHEN** the repair of a change whose verification failed doesn't pass its own verification
+- **THEN** the unit doesn't join the branch, the next unit is built on the state without it, an empty marker commit on the scanned commit in the unit's branch records the failed repair, and the next run for the same scanned commit, targets and reasons records the unit as already attempted
 
-#### Scenario: CI fails after a repair
+#### Scenario: A derived target is behind
 
-- **WHEN** a unit's PR still fails after its repair, or its branch ends in the marker of a failed repair
-- **THEN** the unit is reported as failed, and no further attempt is made
+- **WHEN** an agent's apply raises a lifecycle unit's `go` directive but leaves a `go-version` target on the old line, so the check fails on that target
+- **THEN** the agent gets one repair with the failed check
+
+#### Scenario: A change outside the unit
+
+- **WHEN** an agent's change raises a dependency that isn't the unit's target
+- **THEN** no repair is made, and the unit is left out with its marker
 
 #### Scenario: The run gives the agent no more units
 
-- **WHEN** a unit's PR has a failed check that would start a repair, or its verification failed, and the run has given the agent as many units as it may
-- **THEN** no repair is made, nothing new is pushed, and the unit's repair is recorded as deferred, with the reason
+- **WHEN** a unit's verification failed, and the run has given the agent as many units as it may
+- **THEN** no repair is made, the unit doesn't join the branch, no marker is pushed, and the unit's repair is recorded as deferred, with the reason
 
 ### Requirement: Contain the agent
 
@@ -210,7 +181,7 @@ The agent MAY change a file under `.github/workflows/` only by replacing a targe
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version, saying no tagged release reaches the fix. Until the path allowlist of issue #50 exists, a change whose branch carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version, saying no tagged release reaches the fix. Until the path allowlist of issue #50 exists, a unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes.
 
 #### Scenario: The agent raises a workflow's target
 
@@ -229,7 +200,7 @@ A change that touches a file that steers CI, deployment, the build or dependency
 
 #### Scenario: The agent made part of the change
 
-- **WHEN** a unit's branch carries an agent step, applying or repairing, and every changed path is one the policy otherwise accepts
+- **WHEN** a unit's change carries an agent step, applying or repairing, and every changed path is one the policy otherwise accepts
 - **THEN** the change is marked "needs review"
 
 #### Scenario: A target line changes more than its version
@@ -240,4 +211,4 @@ A change that touches a file that steers CI, deployment, the build or dependency
 #### Scenario: A pseudo-version target
 
 - **WHEN** a routine security unit's target for `golang.org/x/crypto` is a pseudo-version, because no tagged release reaches the fix
-- **THEN** the change is marked "needs review", and the PR body says no tagged release reaches the fix
+- **THEN** the change is marked "needs review", and the release PR's body says no tagged release reaches the fix

@@ -1,0 +1,74 @@
+## Purpose
+
+Update escalation decides, deterministically and from what the run observed, which items need the maintainer under the escalation policy of ADR-0003, holds them out of the release, and lists them, so that the factory decides everything else on its own.
+
+## ADDED Requirements
+
+### Requirement: Raise escalations from observed facts only
+
+Each run SHALL derive its escalations from the prepare record alone, each with its category (supply chain, permissions, review or spending), what it concerns (a unit or a setting), the reason and the evidence. An escalation SHALL be raised only from facts the system's code observed, and never from agent or upstream text. The same record SHALL always give the same escalations.
+
+#### Scenario: Two runs with the same record
+
+- **WHEN** the escalations are derived twice from the same prepare record
+- **THEN** both give the same items in the same order
+
+#### Scenario: The agent asks for the maintainer
+
+- **WHEN** the agent's output says a change needs the maintainer's approval
+- **THEN** no escalation is raised from it
+
+### Requirement: Hold new tools and supply chain changes
+
+A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it.
+
+#### Scenario: The agent adds a package
+
+- **WHEN** the check names a `PackageReference` as added by a unit's change
+- **THEN** the unit is held as supply chain, naming the package, it doesn't join the integration, and the release goes on without it
+
+#### Scenario: A refused host
+
+- **WHEN** the sandbox proxy refused `dl.example.org` during a unit's verification
+- **THEN** the unit is held as supply chain, naming the host
+
+### Requirement: Stop pushing on a permissions problem
+
+A permissions escalation SHALL be raised, and nothing SHALL be pushed to the fork in the run, when the fork's guard check fails or a setting can't be read, or when the machine account token's scopes differ from the expected ones. The escalation SHALL name the setting or scope.
+
+#### Scenario: A broader token
+
+- **WHEN** GitHub reports the machine token's scopes as `repo, workflow, admin:org`
+- **THEN** nothing is pushed, and a permissions escalation names `admin:org`
+
+### Requirement: Show breaking and functional changes for review
+
+Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, and a path the diff policy flags. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
+
+#### Scenario: A lifecycle move
+
+- **WHEN** `go-proxy` joins the integration with the lifecycle reason, applied by the agent
+- **THEN** it stays in the release, the release PR is titled with `[needs review]`, and its body lists the breaking unit and the agent's change as reasons
+
+### Requirement: Hold agent work above the spending cap
+
+The run's agent spending SHALL be the sum of the cost of its agent steps so far. An agent step SHALL start only while spending is below the cap, which is $5 per run unless the run is given another, with a budget no larger than what is left of it. Once the cap is reached, each unit that still needs the agent SHALL be held for this run as a spending escalation, without a marker. A step whose cost can't be read SHALL make spending unknown, and no further agent step SHALL start.
+
+#### Scenario: The cap is reached
+
+- **WHEN** the agent's apply of `go-proxy` cost $4.20, and `gomod-minor-patch`'s verification then fails and would need a repair
+- **THEN** the repair gets a budget of at most $0.80, and when nothing is left, `gomod-minor-patch` is held as spending for this run, without a marker
+
+#### Scenario: Routine units go on
+
+- **WHEN** the cap is reached, and a routine unit comes next
+- **THEN** the routine unit is applied, checked and verified as usual
+
+### Requirement: List what needs the maintainer
+
+The prepare record and its report SHALL list every escalation in a "Needs the maintainer" section, by category, with what is held. The release PR's body SHALL name the held units. The list SHALL be the input for the maintainer's status issue. The system SHALL NOT resolve an escalation itself; an item SHALL be listed until the inputs that raised it change.
+
+#### Scenario: A held unit in a later run
+
+- **WHEN** a unit was held as supply chain, and the next run has the same scanned commit, targets and reasons
+- **THEN** it is listed again as held, and isn't attempted

@@ -37,6 +37,7 @@ In parallel: a research change on **where the system runs**. GitHub Actions, a c
 ## Decisions so far
 
 - **Deterministic code decides and checks; an agent may do the work** ([ADR-0002](docs/adr/ADR-0002-deterministic-decisions-agent-work.md)). Routine updates are applied deterministically. Breaking updates and repairs go to a coding agent, not to a single structured LLM call. Every result passes the same deterministic check, whoever made it.
+- **The maintainer is involved only for four categories** ([ADR-0003](docs/adr/ADR-0003-escalation-policy.md)): new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending above $5 per run. Code raises these escalations from what a run observed; the factory decides everything else and records why.
 - **The first slice scans a whole revision,** not individual Dependabot PRs.
 - **The update policy stays with the code.** No cross-tool standard exists, so it uses Renovate's config format in the subject repository (`.github/renovate.json5`). Until the maintainer merges one, a trial policy kept here stands in for it.
 - **Dependabot's version-update PRs are retired once slice 2 runs.** Slice 1 showed that the scan finds what they propose, so the scan no longer compares with them. Dependabot alerts stay as a second source for vulnerabilities.
@@ -120,3 +121,4 @@ uv run ruff check && uv run ruff format --check
 - [What the scan covers](docs/scan-coverage.md): sources, lookup states, locked entries and known gaps.
 - [Tooling spike](docs/tooling-spike.md): Renovate, OSV-Scanner and the PydanticAI/Copilot trial.
 - [ADR-0001: How updates are applied](docs/adr/ADR-0001-how-updates-are-applied.md): the options considered for slice 2 and why fork mode was chosen.
+- [ADR-0003: When the factory involves the maintainer](docs/adr/ADR-0003-escalation-policy.md): the escalation categories and how an escalation is raised.

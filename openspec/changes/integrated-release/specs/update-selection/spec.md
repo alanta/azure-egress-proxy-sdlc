@@ -24,6 +24,20 @@ Selection SHALL give each target a scope: for a Go module, its `go.mod` director
 - **WHEN** a security unit targets a source without a scope, such as an image tag in a Dockerfile
 - **THEN** it is not merged with any other unit
 
+### Requirement: Order the units
+
+Selection SHALL put its units in one order, decided only from the selection: by their most urgent reason (security, then lifecycle, then batch), then by name. The same selection SHALL always give the same order. No unit SHALL be named `integration`, which is reserved for the integration's repair.
+
+#### Scenario: A security unit and a batch unit
+
+- **WHEN** a selection holds the batch unit `actions-minor-patch` and the security unit `go-proxy`
+- **THEN** `go-proxy` comes first
+
+#### Scenario: Two batch units
+
+- **WHEN** a selection holds the batch units `gomod-minor-patch` and `actions-minor-patch`
+- **THEN** `actions-minor-patch` comes before `gomod-minor-patch`
+
 ## MODIFIED Requirements
 
 ### Requirement: Select security fixes
@@ -105,7 +119,7 @@ The scan record SHALL contain the selection, and the Markdown report SHALL rende
 - each target, with its current version, update type and release age, and whether it is a pseudo-version;
 - its breaking mark;
 - the evidence: the advisory, the lifecycle line, or the batch window;
-- its scopes, and its place in the plan: its position, its footprint, and the unit it would stack on or wait for.
+- its scopes, and its position in the order.
 
 Both SHALL also show the defaults in use and the reports of what can't be prepared.
 
@@ -114,7 +128,7 @@ Both SHALL also show the defaults in use and the reports of what can't be prepar
 - **WHEN** a scan selects a security unit and a batch unit, and finds a held fix
 - **THEN** the record and the report both list the two units with their details, the held fix, and the batch window and minimum release age they used
 
-#### Scenario: A stacked unit in the plan
+#### Scenario: The order of a scan's units
 
-- **WHEN** a scan inside the batch window selects `go-proxy` and the `gomod-minor-patch` batch unit, whose footprints share `proxy/go.mod`
-- **THEN** the record and the report show `go-proxy` first and `gomod-minor-patch` as stacking on it
+- **WHEN** a scan inside the batch window selects `go-proxy` and the `gomod-minor-patch` batch unit
+- **THEN** the record and the report show `go-proxy` at position 1 and `gomod-minor-patch` at position 2
