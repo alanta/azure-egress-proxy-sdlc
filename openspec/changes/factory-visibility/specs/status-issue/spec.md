@@ -6,7 +6,7 @@ Gives the subject's maintainer one place on GitHub, kept up to date by the machi
 
 ### Requirement: Keep one status issue on the subject
 
-At the end of each prepare run whose record is valid, the machine account SHALL update the subject's status issue, or open it when there is none. The status issue is an issue on the subject opened by the machine account whose body starts with the system's hidden marker; pull requests and issues of other authors SHALL never count, whatever their body.
+At the end of each prepare run whose record is valid, the machine account SHALL update the subject's status issue, or open it when there is none. The status issue is the system's channel for asking the maintainer. The status issue is an issue on the subject opened by the machine account whose body starts with the system's hidden marker; pull requests and issues of other authors SHALL never count, whatever their body.
 
 #### Scenario: The first run
 
@@ -16,7 +16,7 @@ At the end of each prepare run whose record is valid, the machine account SHALL 
 #### Scenario: A later run
 
 - **WHEN** a prepare run finds the open status issue
-- **THEN** it replaces the issue's body with this run's state, and adds no comment
+- **THEN** it replaces the issue's body with this run's state, and adds a comment only when something new needs the maintainer
 
 #### Scenario: Someone copies the marker
 
@@ -44,7 +44,7 @@ When the most recent status issue is closed, the run SHALL NOT edit it, reopen i
 #### Scenario: The maintainer closes it
 
 - **WHEN** the maintainer closes the status issue, and a later run finds it closed
-- **THEN** the run leaves it as it is, opens no new one, and the record and the report say the status issue is closed and how to resume
+- **THEN** the run leaves it as it is, adds no comment, opens no new one, and the record, the terminal and the report say the status issue is closed and how to resume
 
 #### Scenario: The maintainer reopens it
 
@@ -53,7 +53,7 @@ When the most recent status issue is closed, the run SHALL NOT edit it, reopen i
 
 ### Requirement: Show the run's state and what needs the maintainer
 
-The body SHALL show the run's time and scanned commit, what needs the maintainer as the report gives it, each unit with its targets, outcome, PR and CI state, and the PRs closed this run. It SHALL say that the machine account keeps it, that it is replaced each run, and that closing it stops the updates.
+The body SHALL show the run's time and scanned commit, what needs the maintainer as the report gives it, what the factory holds, each unit with its targets, outcome, PR and CI state, and the PRs closed this run. When the record has an integration branch, the body SHALL also show the branch, its units, the units held out with their outcome, and the release PR with its CI and dry-run state. It SHALL say that the machine account keeps it, that it is replaced each run, that a comment is added only when something new needs the maintainer, and that closing it stops the updates.
 
 #### Scenario: CI awaits approval
 
@@ -63,16 +63,40 @@ The body SHALL show the run's time and scanned commit, what needs the maintainer
 #### Scenario: A failed PR whose repair is used up
 
 - **WHEN** a unit's CI failed after its one repair
-- **THEN** "what needs you" names its PR and says to fix it by hand or close it
+- **THEN** the issue shows its PR under what the factory holds, not under what needs the maintainer
+
+#### Scenario: A release PR
+
+- **WHEN** the record has an integration branch whose release PR's CI and dry run passed
+- **THEN** the issue shows the branch, the units in it and held out, and "what needs you" names the release PR to merge
+
+### Requirement: Comment only when something new needs the maintainer
+
+When the run updates an open status issue and what needs the maintainer holds an item, keyed by its kind and its PR or unit, that the newest earlier record of the subject that updated or opened the issue didn't list, the run SHALL add one comment listing the new items in the body's fixed text. When no earlier record lists them, every item SHALL count as new. A run that opens the issue, finds no new item, or leaves the issue closed SHALL add no comment. The record SHALL hold this run's item keys and whether it commented.
+
+#### Scenario: A new item
+
+- **WHEN** the previous run listed one PR to merge, and this run lists it and a PR whose CI awaits approval
+- **THEN** the run adds one comment naming the PR whose CI awaits approval
+
+#### Scenario: Nothing new
+
+- **WHEN** this run lists the same items as the previous run
+- **THEN** the run edits the body and adds no comment
 
 ### Requirement: Render only enumerated, sanitised fields
 
-The body SHALL be built only from enumerated fields of the prepare record: unit names, breaking marks, targets, outcomes, PR links, CI states and whether CI awaits approval, the review mark and the repair state, with fixed text for each value. It SHALL NOT hold a free-text detail, a reason, an agent's text, refused hosts, costs, session ids or anything from the scan record beyond the scanned commit. Every name and version SHALL go through the same sanitising as a PR body, so the body mentions no one and references no issue.
+The body and every comment SHALL be built only from enumerated fields of the prepare record: unit names, breaking marks, targets, outcomes, PR links, CI states and whether CI awaits approval, the review mark, the repair state, the kinds of what needs the maintainer and what the factory holds, and the integration branch's name, units and release PR state, with fixed text for each value. They SHALL NOT hold a free-text detail, a reason, a decision's text, an agent's text, refused hosts (only their count), costs or amounts, session ids, file paths, timings or anything from the scan record beyond the scanned commit. Every name, version and branch name SHALL go through the same sanitising as a PR body, so the body mentions no one and references no issue.
 
 #### Scenario: A dependency name with an @
 
 - **WHEN** a target's dependency is `@azure/identity`
 - **THEN** the body shows it without mentioning anyone
+
+#### Scenario: The agent was refused hosts
+
+- **WHEN** the proxy refused the agent two hosts
+- **THEN** the body says two hosts were refused and the local report names them, without naming either
 
 #### Scenario: A unit stopped with a detail
 
@@ -81,16 +105,16 @@ The body SHALL be built only from enumerated fields of the prepare record: unit 
 
 ### Requirement: Keep the body within GitHub's limit
 
-The body SHALL stay under GitHub's limit for an issue body. When it would not, the units' rows SHALL be cut, and the body SHALL say how many were left out and that the local report has them all; "what needs you" SHALL be kept whole before any unit row.
+The body SHALL stay under GitHub's limit for an issue body. When it would not, the units' rows SHALL be cut, and the body SHALL say how many were left out and that the local report has them all; "what needs you" SHALL be kept whole before anything else is cut.
 
 #### Scenario: Many units
 
 - **WHEN** a run has more units than fit in the body
-- **THEN** "what needs you" is whole, the unit table is cut, and the body says how many units were left out
+- **THEN** "what needs you" is whole, the unit table is cut, and the body says how many were left out
 
 ### Requirement: Record the status issue's result
 
-The prepare record SHALL say what the run did with the status issue: opened, updated, unchanged, left closed, not done (and why), or failed (with the error, tokens redacted). A failure SHALL NOT change any unit's outcome or the run's exit code. The run SHALL skip the status issue when told to, and record that.
+The prepare record SHALL say what the run did with the status issue: opened, updated, unchanged, left closed, skipped, not done (and why), or failed (with the error, tokens redacted), and whether it commented. A failure SHALL NOT change any unit's outcome or the run's exit code. The run SHALL skip the status issue when told to, and record that.
 
 #### Scenario: GitHub refuses the edit
 

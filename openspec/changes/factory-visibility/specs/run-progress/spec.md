@@ -29,7 +29,7 @@ The run SHALL write every progress line also to `progress.log` in its run direct
 
 ### Requirement: Log the agent's work as it happens
 
-Each agent run SHALL write a log file of its own in the run directory, named after the unit and the agent's role, appended to as the agent works: its text, each tool call with a short form of its input, a short form of each tool result, and its final result. The terminal SHALL name the file when the agent starts, and the record SHALL name it with the agent's step.
+Each agent run SHALL write, in the run directory, files of its own named after the unit and the agent's role, appended to as the agent works: the stream as it came, one event per line, and a readable log of its text, each tool call with a short form of its input, a short form of each tool result, its standard error, and its final result. The terminal SHALL name the readable log when the agent starts, and the record SHALL name both files with the agent's step.
 
 #### Scenario: Watching the agent
 
@@ -38,12 +38,12 @@ Each agent run SHALL write a log file of its own in the run directory, named aft
 
 #### Scenario: A long tool result
 
-- **WHEN** a tool result is longer than the log shows of one event
-- **THEN** the log shows its start and says how much was left out
+- **WHEN** a tool result is longer than the readable log shows of one event
+- **THEN** the readable log shows its start and says how much was left out, and the raw stream holds it whole
 
 ### Requirement: Keep secrets and control sequences out of logs
 
-Every progress line and agent log line SHALL have the value of every token the run holds replaced by `[redacted]`, and SHALL have ANSI escapes and control and format characters removed, before it is printed or written. A log file SHALL stop growing at a set size, and say that it was cut.
+Every progress line, agent log line and raw stream line SHALL have the value of every token the run holds replaced by `[redacted]` before it is printed or written. Every progress line and readable log line SHALL also have ANSI escapes and control and format characters removed. Each file SHALL stop growing at a set size, and say that it was cut, and the record SHALL say so.
 
 #### Scenario: The agent prints its token
 
@@ -57,12 +57,17 @@ Every progress line and agent log line SHALL have the value of every token the r
 
 ### Requirement: Never act on what a log holds
 
-The system SHALL NOT read the agent's log back, and SHALL NOT put its content into the record, the report, a commit, a PR or the status issue. The agent's result SHALL still be read only from its final result event, against the same strict schema as before.
+The system SHALL NOT read the agent's files back, and SHALL NOT put their content into the record, the report, a commit, a PR or the status issue. The agent's result SHALL still be read only from its final result event, against the same strict schema as before. Besides the result, the run SHALL take from the stream only a count of tool calls per tool name, and no decision SHALL depend on it.
 
 #### Scenario: The agent writes a fake result into its text
 
 - **WHEN** the agent's text holds a line that looks like a successful result
 - **THEN** only the final result event of its stream is read as its result
+
+#### Scenario: A tool name that isn't plainly a name
+
+- **WHEN** the stream holds a tool call whose name has characters outside a tool name's
+- **THEN** the call is counted as `other`, and the name is in no record
 
 #### Scenario: The stream ends without a result
 
