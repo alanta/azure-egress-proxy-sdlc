@@ -10,13 +10,17 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 
 - **A container runtime.** The scan's tools, the update tools and the agent's sandbox all run in containers. For podman, set `SDLC_CONTAINER_RUNTIME=podman`.
 - **The machine account.** `alanta-factory` owns the forks and opens the PRs. It is not a collaborator on the subject and owns nothing but its forks. Another account can be used with `--fork-account` or `SDLC_FORK_ACCOUNT`.
-- **A fork with GitHub Actions disabled.** The fork of the subject (`alanta-factory/azure-egress-proxy`; for the scratch repository `alanta-factory/azure-egress-proxy-scratch`) receives code an agent wrote. With Actions on, that code could run there with the fork's token, so the fork must have it off. Disable it under the fork's Settings, Actions, General, "Disable actions", or:
+- **A fork with the Actions guard.** The fork of the subject (`alanta-factory/azure-egress-proxy`; for the scratch repository `alanta-factory/azure-egress-proxy-scratch`) receives code an agent wrote. The guard lets the subject's CI and release dry run run there on that code. GitHub can't limit Actions to some branches, so the fork limits what can run and what it can reach ([the fork guard](#the-fork-guard), below).
+- **This version checks for Actions off.** Every run asks GitHub before its first push and pushes nothing unless the answer says Actions is off on the fork; an answer that can't be read counts as on. The unit is then recorded as `delivery_failed`, with the reason. With the guard applied, Actions is on, so a run delivers nothing. To deliver with this version, turn Actions off again on the fork you run against (for the scratch repository, `alanta-factory/azure-egress-proxy-scratch`), and read the settings back as below:
 
   ```bash
-  gh api -X PUT repos/alanta-factory/azure-egress-proxy/actions/permissions -F enabled=false
+  scripts/with-github-token.py --with machine bash -c \
+    'GH_TOKEN="$SDLC_MACHINE_TOKEN" gh api -X PUT repos/alanta-factory/azure-egress-proxy/actions/permissions -F enabled=false -F sha_pinning_required=true'
   ```
 
-  (as the machine account, or a token of its own). Every run asks GitHub before its first push and pushes nothing unless the answer says Actions is off; an answer that can't be read counts as on. The unit is then recorded as `delivery_failed`, with the reason.
+  Turning it on again takes the guard's steps again.
+
+  The check of the guard itself replaces this check with the integration branch ([`integrated-release`](../openspec/changes/integrated-release/design.md), decision 8).
 - **Three tokens**, all checked before anything runs. A missing one fails with `error: ... not set; nothing was scanned or written.`
 
 | Token | Variable | What it is |
@@ -38,6 +42,68 @@ Set the three variables yourself, or let `scripts/with-github-token.py --with ma
 | Claude | `azure-egress-proxy-sdlc claude token` | `SDLC_CLAUDE_TOKEN_LABEL` |
 
 The script needs the system Python (`/usr/bin/python3`, with `python3-gi` and `gir1.2-secret-1`) for the `gi` module: run it directly, not through `uv run` or another Python. It takes no `--` separator: the command follows `--with machine,claude`. Its errors are the ones in [running-a-scan.md](running-a-scan.md#the-token).
+
+## The fork guard
+
+Each fork is set up once, as the machine account, so that:
+
+- Actions is enabled, and only `ci.yml` and `release.yml` are active workflows. `images.yml` stays active as well: it has only a `workflow_call` trigger, so it runs only when one of those two calls it. Every other workflow, `deploy.yml` and `allowlist.yml` in the subject, is disabled.
+- The default workflow token is read-only, and Actions can't create or approve PRs.
+- Actions must be pinned to a full commit SHA (`sha_pinning_required`). The subject pins every action it uses, so this breaks none of them.
+- The fork has no Actions secrets, variables or environments.
+
+What runs there is the workflow text of the commit it runs on: `release.yml` still raises its token to `contents: write` and `packages: write` on the fork, which reach the fork alone, and the fork holds nothing else. The triggers of the active workflows on the fork are:
+- `ci.yml`: a PR into any of the fork's branches, a push to its `main`, and a weekly schedule, which runs CI on the fork's `main`, the subject's code as forked, with the read-only token. A PR into the fork from someone else's fork runs CI with the PR's own workflow text, read-only and without secrets; the fork's "Approval for running fork pull request workflows from contributors" is GitHub's default, first-time contributors.
+- `release.yml`: a `v*` tag pushed to the fork, and a dispatch.
+
+Apply it per fork in three steps. First, the token settings and SHA pinning, with Actions enabled:
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  fork=alanta-factory/azure-egress-proxy
+  gh api -X PUT "repos/$fork/actions/permissions/workflow" \
+    -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
+  gh api -X PUT "repos/$fork/actions/permissions" -F enabled=true -F sha_pinning_required=true'
+```
+
+Second, GitHub registers a fork's workflows only after its owner accepts them in the browser. Signed in as the machine account, open the fork's Actions tab and choose "I understand my workflows, go ahead and enable them". The API has no equivalent: until then the fork lists no workflows, none can be disabled, and none runs. Accepting them makes every workflow active, so do the third step straight after.
+
+Third, disable every workflow but `ci.yml`, `release.yml` and `images.yml`:
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  fork=alanta-factory/azure-egress-proxy
+  set -euo pipefail
+  paths=$(gh api "repos/$fork/actions/workflows" --paginate \
+    --jq ".workflows[] | select(.state == \"active\") | .path")
+  for path in $paths; do
+    case "$path" in
+      .github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/images.yml) ;;
+      *) echo "disabling $path"; gh api -X PUT "repos/$fork/actions/workflows/${path##*/}/disable" ;;
+    esac
+  done'
+```
+
+For the scratch repository, set `fork=alanta-factory/azure-egress-proxy-scratch`. The scratch repository keeps only `ci.yml`, so it has nothing to disable, and no `release.yml` to run a dry run with.
+
+Then read every setting back:
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  fork=alanta-factory/azure-egress-proxy
+  gh api "repos/$fork/actions/permissions"; echo
+  gh api "repos/$fork/actions/permissions/workflow"; echo
+  gh api "repos/$fork/actions/workflows" --paginate --jq ".workflows[] | [.path, .state] | @tsv"
+  for what in actions/secrets actions/variables environments dependabot/secrets; do
+    echo "$what: $(gh api "repos/$fork/$what" --jq .total_count)"
+  done
+  gh run list -R "$fork" -L 5'
+```
+
+The guard holds when the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml`, `release.yml` (where the fork has it) and `images.yml` as `active`, and every other workflow as `disabled_manually`; and each count is 0. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
 
 ## Running it
 
@@ -135,7 +201,7 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 | `apply_failed` | The change couldn't be made: the applier found the current value not on its recorded line, or the agent failed or its files were refused. *Stopped* says why. | Read the reason. For an agent that stopped, a marker is pushed and the unit isn't attempted again for the same base and targets. |
 | `check_failed` | The change was made but failed its check (a target not reached, another dependency changed, lock drift), or the check couldn't tell. | Read the *Check* failures. Nothing unchecked is pushed. An open PR keeps its earlier checked change. |
 | `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. The usual cause of the second is a transitive package that appears only in a lock file, such as NuGet's `packages.lock.json`: there is no line to edit. *Stopped* names the dependency and the reason. | Update it by hand: for a transitive package, add a direct reference to the wanted version, or update the package that pulls it in, then regenerate the lock file with the ecosystem's tool, and open the PR yourself. For a digest pin, change the pin and its comment together. |
-| `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or Actions isn't off on the fork. *Delivery* gives the error. | Fix the cause (disable Actions on the fork, the token) and run again. |
+| `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or Actions isn't off on the fork. *Delivery* gives the error. | Fix the cause (the token, or Actions on the fork: see "This version checks for Actions off" above) and run again. |
 | `already_attempted` | The agent already failed on this base and these targets, and its marker is on the fork. The agent isn't called again. | Wait for a new base commit or new targets, or do the unit by hand. To retry anyway, delete the fork's branch `sdlc/<unit>`. |
 | `deferred` | The unit needs the agent, and the cap or `--agent-unit` kept it out (also a repair). | Run again with room for it. |
 | `closed_by_maintainer` | The unit's most recent PR was closed unmerged by someone else, or by someone this run couldn't tell, for the same targets. Nothing runs for it. | Nothing: the system respects it. See "Undoing" to let it handle the unit again. |
