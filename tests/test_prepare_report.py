@@ -268,7 +268,15 @@ def test_a_failed_repair_shows_its_check(record):
     }
     failed["steps"][-1] |= {"this_run": True, "failed": "check_failed"}
     failed["branch"]["state"] = "marked"
+    failed["marker"] = {"state": "pushed"}
     sec = sections(render(record))[failed["name"]]
     assert "- Repair: attempted this run, and failed: the repaired change failed" in sec
+    # The fork had the change, yet the marker was pushed on top of it: the line says so.
+    assert (
+        "- Delivery: push not needed, the fork has the checked head; a marker commit was "
+        "pushed on top of it, with [skip ci], so the PR's change and CI stay as they were; "
+        "PR title and body unchanged\n"
+    ) in sec
+    assert "PR unchanged" not in sec
     assert "kept, with the marker of this run's failed repair on top (pushed)" in sec
     assert "  - Check: failed;" in sec and "    - failure, unknown: no inventory" in sec

@@ -113,7 +113,7 @@ The terminal ends with their paths (see "What the terminal shows"). Nothing is w
 - **Summary:** how many units were selected, a count per outcome, and the counts of PRs closed, batch PRs left open and PRs not closed. If closing wasn't done, it says why and that nothing was closed.
 - **Units:** one section per unit, with its name and whether it is breaking. In it:
   - *Outcome* and the PR link;
-  - *Delivery*: whether the push and the PR were made, and the error when one failed;
+  - *Delivery*: whether the push and the PR were made, and the error when one failed. When the fork already had the change and the run pushed a failed repair's marker on top of it, it says so;
   - *Target*: each dependency, from and to;
   - *Branch*: the fork's branch, whether it was pushed, rebuilt, repaired or left as it was, its base commit and whether a repair is done;
   - *Marker of the failed attempt*, *Repair* and *Stopped*, when they apply;

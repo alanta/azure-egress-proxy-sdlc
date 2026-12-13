@@ -133,9 +133,7 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     if "pr" in unit:
         lines.append(f"- PR: {_pr(unit['pr'])}")
     if "delivery" in unit:
-        d = unit["delivery"]
-        error = f"; error: {text(d['error'])}" if "error" in d else ""
-        lines.append(f"- Delivery: push {PUSHES[d['push']]}, PR {PRS[d['pr']]}{error}")
+        lines.append(_delivery(unit))
     for t in unit["targets"]:
         lines.append(
             f"- Target: {text(t['dependency'])} {_version(t['current'])} to {text(t['version'])}"
@@ -182,6 +180,20 @@ def _unit(unit: dict[str, Any]) -> list[str]:
     if "ci" in unit:
         lines += _ci(unit["ci"])
     return [*lines, ""]
+
+
+def _delivery(unit: dict[str, Any]) -> str:
+    """How the change was delivered. A failed repair's marker, pushed on top of a change the
+    fork already had, is said too: the PR's head moved, if not its change."""
+    d = unit["delivery"]
+    error = f"; error: {text(d['error'])}" if "error" in d else ""
+    if d["push"] == "not_needed" and unit.get("marker", {}).get("state") == "pushed":
+        pr = "title and body unchanged" if d["pr"] == "unchanged" else PRS[d["pr"]]
+        return (
+            f"- Delivery: push {PUSHES['not_needed']}; a marker commit was pushed on top of "
+            f"it, with [skip ci], so the PR's change and CI stay as they were; PR {pr}{error}"
+        )
+    return f"- Delivery: push {PUSHES[d['push']]}, PR {PRS[d['pr']]}{error}"
 
 
 def _repair(unit: dict[str, Any]) -> list[str]:
