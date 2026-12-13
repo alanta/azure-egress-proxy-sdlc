@@ -741,7 +741,7 @@
         "head",
         "check_runs"
       ],
-      "description": "The check runs of the PR's head commit, as read with the scan's token.",
+      "description": "The check runs of the unit's change, as read with the scan's token: the PR's head commit, or the commit below it when the branch ends in a marker, which starts no CI.",
       "properties": {
         "state": {
           "enum": [
@@ -754,7 +754,11 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "description": "Why the state is unknown."
+          "description": "Why the state is unknown, or that CI awaits approval."
+        },
+        "awaiting_approval": {
+          "const": true,
+          "description": "A check suite of the commit concluded action_required: GitHub holds its workflow runs until the maintainer approves them. Present only when so; the state is then pending, unless a run failed or says nothing about the change."
         },
         "head": {
           "$ref": "#/$defs/commit"
@@ -789,11 +793,20 @@
         }
       },
       "if": {
-        "properties": {
-          "state": {
-            "const": "unknown"
+        "anyOf": [
+          {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          {
+            "required": [
+              "awaiting_approval"
+            ]
           }
-        }
+        ]
       },
       "then": {
         "required": [

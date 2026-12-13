@@ -1,9 +1,13 @@
 """Read the CI results of the PRs the system manages, with the scan's read-only token.
 
 A managed PR is an open PR on the subject whose head is `<fork account>:sdlc/<unit>`. Its CI
-state comes from the check runs of its head commit, derived by the same rules the prepare
-record checks (`prepare_record._ci_state`). A read that fails, for any reason, is `unknown`
-with the reason, never passed or pending. Only GET requests are made, and no response body
+state comes from the check runs of the commit the caller gives, the unit's change, derived by
+the same rules the prepare record checks (`prepare_record._ci_state`). The commit's check
+suites say whether CI awaits approval: GitHub holds a first-time contributor's workflow runs
+until the maintainer approves them, and its GitHub Actions suite then concludes
+`action_required`, with no check runs. That makes the state pending, saying so, whatever
+another app's runs concluded. A read that fails, for any reason, is `unknown` with the reason,
+never passed or pending. Only GET requests are made, and no response body
 is logged or recorded beyond the runs' names, statuses and conclusions. Each run's id is kept
 apart from the record (`read`), so a repair can read a failed job's output (`sdlc.repair`).
 """
@@ -15,12 +19,24 @@ from typing import Any
 
 from sdlc.dependabot import API, Response, Unavailable, decode, fetch, next_page
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import _ci_state
+from sdlc.prepare_record import AWAITING, _ci_state
 
 PERMISSION = "Checks: read"
 PULLS_PERMISSION = "Pull requests: read"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _PREFIX = "sdlc/"
+AWAITING_APPROVAL = (
+    "CI awaits approval: GitHub holds the subject's workflow runs for this commit until the "
+    'maintainer approves them ("Approve and run" on the PR).'
+)
+NO_RUNS = (
+    "The head commit has no check runs, and no check suite awaits approval; CI may not have "
+    "started yet."
+)
+NOTHING_SAID = (
+    "The check runs show no success: each was neutral or skipped, or concluded in a way that "
+    "says nothing about the change (such as stale)."
+)
 
 Get = Callable[[str, str], Response]
 
@@ -118,27 +134,53 @@ def read(
     repository: str, head: str, token: str | None, *, get: Get = http_get
 ) -> tuple[dict, list[dict[str, Any]]]:
     """The record's `ci` object for a head commit, and its check runs as read, each with its
-    id (an int, or None when GitHub gave none) besides its name, status and conclusion."""
+    id (an int, or None when GitHub gave none) besides its name, status and conclusion. A
+    check suite that awaits approval sets `awaiting_approval`, with the reason."""
     try:
         found = _read_runs(repository, head, token, get)
     except Unavailable as error:
         return _unknown(head, [], f"The check runs couldn't be read: {error}"), []
+    try:
+        awaiting = _awaiting_approval(repository, head, token, get)
+    except Unavailable as error:
+        reason = f"Whether CI awaits approval couldn't be read from the check suites: {error}"
+        return _unknown(head, [], reason), []
     runs = [{k: r[k] for k in ("name", "status", "conclusion")} for r in found]
-    state = _ci_state(runs)
+    state = _ci_state(runs, awaiting)
     ci: dict[str, Any] = {"state": state, "head": head, "check_runs": runs}
+    reasons = [AWAITING_APPROVAL] if awaiting else []
     if state == "unknown":
-        ci["reason"] = (
-            "The head commit has no check runs; CI may be awaiting approval, as for a "
-            "first-time contributor's workflow, or not have started."
-            if not runs
-            else "The check runs show no success: each was neutral or skipped, or concluded "
-            "in a way that says nothing about the change (such as stale)."
-        )
+        reasons.append(NOTHING_SAID if runs else NO_RUNS)
+    if awaiting:
+        ci["awaiting_approval"] = True
+    if reasons:
+        ci["reason"] = " ".join(reasons)
     return ci, found
 
 
 def _unknown(head: str, runs: list[dict[str, Any]], reason: str) -> dict:
     return {"state": "unknown", "head": head, "check_runs": runs, "reason": reason}
+
+
+def _awaiting_approval(repository: str, head: str, token: str, get: Get) -> bool:
+    """Whether a check suite of the commit concluded `action_required`. Raises Unavailable."""
+    sha = urllib.parse.quote(head)
+    url = f"{API}/repos/{repository}/commits/{sha}/check-suites?per_page=100"
+    suites = []
+    totals: list[int] = []
+    for suite in _pages(get, url, token, "check suites", PERMISSION, "check_suites", totals):
+        status = suite.get("status") if isinstance(suite, dict) else None
+        conclusion = suite.get("conclusion") if isinstance(suite, dict) else None
+        if not (
+            isinstance(status, str)
+            and status
+            and (conclusion is None or isinstance(conclusion, str))
+        ):
+            raise Unavailable("GitHub's answer has a check suite that isn't understood.")
+        suites.append(conclusion)
+    if len(suites) < max(totals, default=0):
+        raise Unavailable(f"Only {len(suites)} of {max(totals)} check suites were read.")
+    return any(conclusion in AWAITING for conclusion in suites)
 
 
 def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[dict[str, Any]]:

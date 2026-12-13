@@ -59,8 +59,9 @@ DELIVERY_FAILED = "delivery_failed"
 # The managed PRs whose unit isn't selected, by what the run did with them.
 PR_SECTIONS = ("closed_prs", "batch_prs_left_open", "prs_not_closed")
 
-# Check run conclusions of a completed run. A run that awaits approval is still to come; one
-# that is stale, or concluded in a way not listed here, says nothing about the change.
+# Check run conclusions of a completed run, and of a check suite. A run or suite that awaits
+# approval is still to come; one that is stale, or concluded in a way not listed here, says
+# nothing about the change.
 SUCCESSFUL = ("success", "neutral", "skipped")
 FAILED = ("failure", "timed_out", "cancelled", "startup_failure")
 AWAITING = ("action_required",)
@@ -399,11 +400,13 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
     return problems
 
 
-def _ci_state(runs: list[dict[str, Any]]) -> str:
+def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> str:
     """The CI state the check runs show: failed when any failed; else unknown when any is stale
-    or concluded otherwise; else pending while any runs or awaits approval; else passed when
-    one succeeded. Unknown when there are none, or every run was neutral or skipped."""
-    if not runs:
+    or concluded otherwise; else pending while any runs or awaits approval, or a check suite
+    of the commit awaits approval (`awaiting_approval`), whatever other runs passed; else
+    passed when one succeeded. Unknown when there are none and nothing awaits approval, or
+    every run was neutral or skipped."""
+    if not runs and not awaiting_approval:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
     conclusions = {r["conclusion"] for r in done}
@@ -411,7 +414,7 @@ def _ci_state(runs: list[dict[str, Any]]) -> str:
         return "failed"
     if conclusions - set(SUCCESSFUL + AWAITING):
         return "unknown"
-    if len(done) < len(runs) or conclusions & set(AWAITING):
+    if awaiting_approval or len(done) < len(runs) or conclusions & set(AWAITING):
         return "pending"
     if not any(r["conclusion"] == "success" for r in done):
         return "unknown"
@@ -427,7 +430,7 @@ def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
             )
     if problems:
         return problems
-    shown = _ci_state(ci["check_runs"])
+    shown = _ci_state(ci["check_runs"], ci.get("awaiting_approval", False))
     if ci["state"] != shown:
         problems.append(f"{path}.state: {ci['state']!r}, but the check runs show {shown!r}")
     return problems

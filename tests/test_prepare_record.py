@@ -823,6 +823,53 @@ def test_a_ci_state_that_disagrees_with_its_check_runs_is_rejected(record, state
     assert any(expected in p for p in problems), problems
 
 
+@pytest.mark.parametrize(
+    ("state", "runs"),
+    [
+        ("pending", []),
+        ("pending", [run("completed", "success")]),
+        ("failed", [run("completed", "failure")]),
+        ("unknown", [run("completed", "stale")]),
+    ],
+)
+def test_ci_awaiting_approval_follows_its_flag_and_says_so(record, state, runs):
+    delivered = unit(record, "checks_passed")
+    delivered["outcome"] = f"checks_{state}"
+    delivered["ci"].update(
+        state=state, check_runs=runs, awaiting_approval=True, reason="CI awaits approval"
+    )
+    if state == "failed":
+        delivered["repair"] = {"state": "deferred", "detail": "not given"}
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (
+            {"state": "pending", "check_runs": [], "reason": "CI awaits approval"},
+            "should not be valid under {'required': ['reason']}",
+        ),
+        ({"state": "pending", "check_runs": [], "awaiting_approval": True}, "'reason' is a req"),
+        (
+            {"state": "passed", "awaiting_approval": True, "reason": "CI awaits approval"},
+            "the check runs show 'pending'",
+        ),
+        (
+            {"state": "pending", "awaiting_approval": False, "reason": "x"},
+            "True was expected",
+        ),
+    ],
+    ids=["pending-without-flag", "flag-without-reason", "passed-with-flag", "flag-false"],
+)
+def test_ci_awaiting_approval_needs_its_flag_and_reason(record, change, expected):
+    delivered = unit(record, "checks_passed")
+    delivered["outcome"] = f"checks_{change['state']}"
+    delivered["ci"].update(change)
+    problems = validate_prepare_record(record)
+    assert any(expected in p for p in problems), problems
+
+
 def test_a_step_may_undo_an_earlier_steps_change(record):
     pending = unit(record, "checks_pending")
     pending["steps"][1]["changed_files"].append("go.sum")

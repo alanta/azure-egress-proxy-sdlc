@@ -1,0 +1,19 @@
+{
+ "total_count": 2,
+ "check_suites": [
+  {
+   "id": 53,
+   "status": "completed",
+   "conclusion": "success",
+   "app": {"slug": "github-actions"},
+   "latest_check_runs_count": 2
+  },
+  {
+   "id": 54,
+   "status": "queued",
+   "conclusion": null,
+   "app": {"slug": "some-app"},
+   "latest_check_runs_count": 0
+  }
+ ]
+}

@@ -136,19 +136,23 @@ LOG_URL = "https://pipelines.actions.githubusercontent.com/logs/201?signed=1"
 
 
 class RecordedCI:
-    """GitHub's answers to the scan's token for check runs and job logs: the recorded check
-    runs of `fixture` (tests/fixtures/ci), for any head, and the log of each job in `logs`,
-    served through the redirect GitHub gives to a signed download URL."""
+    """GitHub's answers to the scan's token for check runs, check suites and job logs: the
+    recorded check runs of `fixture` and check suites of `suites` (tests/fixtures/ci), for any
+    head, and the log of each job in `logs`, served through the redirect GitHub gives to a
+    signed download URL."""
 
-    def __init__(self, fixture, logs=None):
+    def __init__(self, fixture, logs=None, suites="suites-none"):
         self.fixture = fixture
         self.logs = logs or {}
+        self.suites = suites
         self.reads = []
         self.downloads = []
 
     def get(self, url, token, max_bytes=None):
         assert token == READ_TOKEN  # never the machine token
         self.reads.append(url)
+        if "/check-suites?" in url:
+            return Response(200, {}, (CI_FIXTURES / f"{self.suites}.json").read_bytes())
         if "/check-runs?" in url:
             if self.fixture is None:
                 return no_check_runs(url, token)
@@ -1013,6 +1017,22 @@ def test_pending_or_unknown_ci_leads_to_no_repair(repos, checked, fixture):
     [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=RecordedCI(fixture))
     assert fake.calls == [] and "repair" not in unit
     assert unit["outcome"] in ("checks_pending", "checks_unknown")
+    assert on_fork(fork_path) == head
+
+
+def test_ci_awaiting_approval_is_pending_says_so_and_leads_to_no_repair(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, head = delivered(repo, fork_path, github)
+    fake = Fake(repair_fix)
+    recorded = RecordedCI("passed", suites="suites-awaiting")
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
+    assert fake.calls == [] and "repair" not in unit
+    assert unit["outcome"] == "checks_pending"
+    assert unit["ci"]["awaiting_approval"] is True
+    assert unit["ci"]["reason"].startswith("CI awaits approval")
     assert on_fork(fork_path) == head
 
 

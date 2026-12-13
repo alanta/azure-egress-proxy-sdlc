@@ -1,0 +1,19 @@
+{
+ "total_count": 2,
+ "check_suites": [
+  {
+   "id": 51,
+   "status": "completed",
+   "conclusion": "success",
+   "app": {"slug": "aikido-pr-checks"},
+   "latest_check_runs_count": 1
+  },
+  {
+   "id": 52,
+   "status": "completed",
+   "conclusion": "action_required",
+   "app": {"slug": "github-actions"},
+   "latest_check_runs_count": 0
+  }
+ ]
+}

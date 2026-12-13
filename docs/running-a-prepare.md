@@ -21,7 +21,7 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 
 | Token | Variable | What it is |
 |---|---|---|
-| Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results, and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
+| Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results (the check runs and check suites of each PR's change), and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
 | Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork and opens, updates and closes the PRs. |
 | Claude token | `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token, which goes to the agent's sandbox as its only credential. |
 
@@ -95,7 +95,7 @@ A unit that needs the agent and doesn't get it is **deferred**: nothing is attem
 
 ## The first-run approval
 
-GitHub holds the CI of a PR from a fork until the subject's owner approves it, for an account that hasn't contributed before. Until then no check runs, and the record shows the unit's CI as `unknown` (outcome `checks_unknown`). Approve the runs on each PR's page ("Approve and run"), and run the prepare again: it reads the results then. How much needs approval is set under the subject's Settings, Actions, General, "Approval for running fork pull request workflows from contributors". After the approval, later PRs may run without one, depending on that setting.
+GitHub holds the CI of a PR from a fork until the subject's owner approves it, for an account that hasn't contributed before. Until then none of its workflows runs, and the record shows the unit's CI as `pending` (outcome `checks_pending`), with `awaiting_approval` and a *CI* line that starts "CI awaits approval". Another app's check that passed, such as a code scanner's, doesn't make it passed. Approve the runs on each PR's page ("Approve and run"), and run the prepare again: it reads the results then. How much needs approval is set under the subject's Settings, Actions, General, "Approval for running fork pull request workflows from contributors". After the approval, later PRs may run without one, depending on that setting.
 
 ## What a run writes
 
@@ -130,8 +130,8 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 |---|---|---|
 | `checks_passed` | The change passed its check, the draft PR exists and its CI passed. | Review the PR, then mark it ready and merge it. A `[needs review]` PR needs a real review (below). |
 | `checks_failed` | The PR's CI failed. If it hasn't been repaired, the next run repairs it once (below); a failure after a repair stays. | Read the failed checks in the PR and the record. Fix the PR by hand, or close it. |
-| `checks_pending` | CI hasn't finished. | Run again later. |
-| `checks_unknown` | CI state couldn't be established: no check has run (see the first-run approval), it hasn't reported yet, or it couldn't be read. | Approve the first run, or see the reason in the CI line; run again. Read together with the repair state (below). |
+| `checks_pending` | CI hasn't finished, or it awaits approval (the *CI* line then says "CI awaits approval"). | Approve the runs if they await approval (see the first-run approval); run again later. |
+| `checks_unknown` | CI state couldn't be established: no check has run yet, the checks say nothing about the change, or they couldn't be read. | See the reason in the CI line; run again. Read together with the repair state (below). |
 | `apply_failed` | The change couldn't be made: the applier found the current value not on its recorded line, or the agent failed or its files were refused. *Stopped* says why. | Read the reason. For an agent that stopped, a marker is pushed and the unit isn't attempted again for the same base and targets. |
 | `check_failed` | The change was made but failed its check (a target not reached, another dependency changed, lock drift), or the check couldn't tell. | Read the *Check* failures. Nothing unchecked is pushed. An open PR keeps its earlier checked change. |
 | `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. The usual cause of the second is a transitive package that appears only in a lock file, such as NuGet's `packages.lock.json`: there is no line to edit. *Stopped* names the dependency and the reason. | Update it by hand: for a transitive package, add a direct reference to the wanted version, or update the package that pulls it in, then regenerate the lock file with the ecosystem's tool, and open the PR yourself. For a digest pin, change the pin and its comment together. |

@@ -20,8 +20,17 @@ def body(name: str) -> bytes:
     return (FIXTURES / f"{name}.json").read_bytes()
 
 
+def ok(name: str, **headers: str) -> Response:
+    return Response(200, headers, body(name))
+
+
+SUITES = f"https://api.github.com/repos/{REPO}/commits/{HEAD}/check-suites?per_page=100"
+
+
 def serving(pages: dict[str, Response]):
+    """GitHub's answers by URL; the check suites, when not given, are none."""
     seen = []
+    pages = {SUITES: ok("suites-none")} | pages
 
     def get(url, token):
         assert token == TOKEN
@@ -30,10 +39,6 @@ def serving(pages: dict[str, Response]):
 
     get.seen = seen
     return get
-
-
-def ok(name: str, **headers: str) -> Response:
-    return Response(200, headers, body(name))
 
 
 @pytest.mark.parametrize(
@@ -55,10 +60,71 @@ def test_states(fixture, state):
     assert all(set(r) == {"name", "status", "conclusion"} for r in result["check_runs"])
 
 
-def test_no_runs_mentions_approval():
+def test_no_runs_and_no_suite_awaiting_approval_is_unknown():
     result = ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: ok("none")}))
-    assert "awaiting approval" in result["reason"]
+    assert result["state"] == "unknown" and "awaiting_approval" not in result
+    assert "no check suite awaits approval" in result["reason"]
     assert result["check_runs"] == []
+
+
+def test_a_suite_awaiting_approval_without_runs_is_pending_and_says_so():
+    get = serving({URL: ok("none"), SUITES: ok("suites-awaiting")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result == {
+        "state": "pending",
+        "head": HEAD,
+        "check_runs": [],
+        "awaiting_approval": True,
+        "reason": ci.AWAITING_APPROVAL,
+    }
+    assert result["reason"].startswith("CI awaits approval:")
+    assert get.seen == [URL, SUITES]
+
+
+def test_another_apps_passed_run_doesnt_pass_ci_that_awaits_approval():
+    get = serving({URL: ok("passed"), SUITES: ok("suites-awaiting")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result["state"] == "pending" and result["awaiting_approval"] is True
+    assert result["reason"] == ci.AWAITING_APPROVAL
+
+
+def test_a_failed_run_is_failed_even_while_a_suite_awaits_approval():
+    get = serving({URL: ok("failed"), SUITES: ok("suites-awaiting")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result["state"] == "failed" and result["awaiting_approval"] is True
+    assert result["reason"] == ci.AWAITING_APPROVAL
+
+
+def test_runs_that_say_nothing_while_a_suite_awaits_approval_are_unknown_and_say_both():
+    run = {"id": 9, "name": "build", "status": "completed", "conclusion": "stale"}
+    stale = json.dumps({"total_count": 1, "check_runs": [run]}).encode()
+    get = serving({URL: Response(200, {}, stale), SUITES: ok("suites-awaiting")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result["state"] == "unknown" and result["awaiting_approval"] is True
+    assert result["reason"] == f"{ci.AWAITING_APPROVAL} {ci.NOTHING_SAID}"
+
+
+def test_suites_that_dont_await_approval_leave_the_state_to_the_runs():
+    get = serving({URL: ok("passed"), SUITES: ok("suites-passed")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result == {"state": "passed", "head": HEAD, "check_runs": result["check_runs"]}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Response(403, {}, b'{"message": "Resource not accessible by personal access token"}'),
+        Response(200, {}, b'{"total_count": 3, "check_suites": [{"status": "queued"}]}'),
+        Response(200, {}, b'{"total_count": 1, "check_suites": [{"conclusion": "success"}]}'),
+        Response(200, {}, b'{"check_suites": []}'),
+    ],
+    ids=["refused", "fewer-than-total", "no-status", "no-total"],
+)
+def test_check_suites_that_cant_be_read_make_ci_unknown(answer):
+    result, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: ok("passed"), SUITES: answer}))
+    assert result["state"] == "unknown" and result["check_runs"] == [] and found == []
+    assert result["reason"].startswith("Whether CI awaits approval couldn't be read")
+    assert "awaiting_approval" not in result
 
 
 def test_runs_are_recorded():
@@ -80,7 +146,7 @@ def test_pagination():
     result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
     assert [r["name"] for r in result["check_runs"]] == ["a", "b"]
     assert result["state"] == "failed"
-    assert get.seen == [URL, second]
+    assert get.seen == [URL, second, SUITES]
 
 
 def test_pagination_loop_is_unknown():
