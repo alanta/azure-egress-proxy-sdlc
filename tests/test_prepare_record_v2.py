@@ -78,20 +78,36 @@ def test_valid_record_passes(record):
 def test_the_fixture_has_every_outcome_and_way_of_joining(record):
     assert sorted({u["outcome"] for u in record["units"]}) == sorted(OUTCOMES)
     assert {u.get("joined") for u in record["units"]} == {None, "kept", "built"}
+    assert {u["marker"]["state"] for u in record["units"] if "marker" in u} == {"pushed", "found"}
 
 
 def test_a_releasable_integration_passes(record):
     assert validate(releasable(record)) == []
 
 
-def test_a_carried_unit_passes(record):
+def carried(record):
+    """The fixture after main moved: go-proxy's commits carried onto the new scanned commit,
+    checked and verified there, without starting the agent."""
+    record["integration"]["found"]["state"] = "moved"
     go = unit(record, "go-proxy")
+    actions = unit(record, "actions-minor-patch")
     go["joined"] = "carried"
-    for step in go["steps"]:
-        step["this_run"] = False
-        del step["refused_hosts"], step["budget_usd"]
-    record["spending"]["spent_usd"] = 2.3
-    assert validate(record) == []
+    go["check"] = copy.deepcopy(actions["check"]) | {
+        "compared": [t["dependency"] for t in go["targets"]],
+        "changed_paths": go["steps"][0]["changed_files"],
+        "review_paths": [".github/workflows/ci.yml", "proxy/Dockerfile"],
+    }
+    go["verification"] = copy.deepcopy(actions["verification"])
+    return record
+
+
+def test_a_carried_unit_passes(record):
+    assert validate(carried(record)) == []
+
+
+def test_a_carried_unit_is_checked_and_verified_again(record):
+    del unit(carried(record), "go-proxy")["verification"]
+    assert any("'verification' is a required property" in p for p in validate(record))
 
 
 def test_version_1_stays_readable_and_the_versions_refuse_each_other(record):
@@ -231,12 +247,14 @@ def test_the_rules_of_decision_14(record, description, change, expected):
         ),
         (
             "a built unit whose verification failed",
-            lambda r: unit(r, "go-proxy")["verification"].update(result="failed"),
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(result="failed"),
             "'passed' was expected",
         ),
         (
             "a check_failed unit with a verification",
-            lambda r: unit(r, "microsoft").update(verification=unit(r, "go-proxy")["verification"]),
+            lambda r: unit(r, "microsoft").update(
+                verification=unit(r, "actions-minor-patch")["verification"]
+            ),
             "should not be valid",
         ),
         (
@@ -270,12 +288,14 @@ def test_the_rules_of_decision_14(record, description, change, expected):
         ),
         (
             "a verification image not pinned by digest",
-            lambda r: unit(r, "go-proxy")["verification"].update(image="sdlc-agent:latest"),
+            lambda r: unit(r, "gomod-minor-patch")["verification"].update(
+                image="sdlc-agent:latest"
+            ),
             "does not match",
         ),
         (
             "an agent step of this run without its budget",
-            lambda r: unit(r, "go-proxy")["steps"][0].pop("budget_usd"),
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].pop("budget_usd"),
             "is not valid under any of the given schemas",
         ),
         (
@@ -370,12 +390,14 @@ def a_permissions_escalation(r):
         ),
         (
             "a unit built on another commit than the group below it",
-            lambda r: unit(r, "go-proxy").update(built_on="9" * 40),
-            "$.units[0].built_on: not the group below it",
+            lambda r: unit(r, "actions-minor-patch").update(built_on="9" * 40),
+            "$.units[4].built_on: not the integration's state below it",
         ),
         (
             "a kept unit with a step of this run",
-            lambda r: unit(r, "actions-minor-patch")["steps"][0].update(this_run=True),
+            lambda r: unit(r, "go-proxy")["steps"][0].update(
+                this_run=True, refused_hosts=[], budget_usd=1.5
+            ),
             "it was kept, yet this run took a step",
         ),
         (
@@ -425,7 +447,7 @@ def a_permissions_escalation(r):
         ),
         (
             "a culprit that isn't the first failing prefix",
-            lambda r: r["integration"]["search"]["prefixes"][1].update(result="fails"),
+            lambda r: r["integration"]["search"]["prefixes"][0].update(result="fails"),
             "not the top of the first failing prefix",
         ),
         (
@@ -493,7 +515,7 @@ def a_permissions_escalation(r):
         ),
         (
             "a review without a flagged path",
-            lambda r: unit(r, "go-proxy")["review"].pop(),
+            lambda r: unit(r, "actions-minor-patch")["review"].pop(),
             "not the paths its check flags",
         ),
         (
@@ -504,7 +526,7 @@ def a_permissions_escalation(r):
         (
             "a guard that failed while the branch was pushed",
             lambda r: (guard_failed_but_pushed(r), a_permissions_escalation(r)),
-            "$.integration.push: the guard isn't met, yet it was pushed or tried",
+            "$.integration.push: pushed or tried, yet nothing may be pushed",
         ),
         (
             "a guard that failed without its escalation",
@@ -532,8 +554,8 @@ def a_permissions_escalation(r):
         ),
         (
             "a step's budget over the step budget",
-            lambda r: unit(r, "go-proxy")["steps"][0].update(budget_usd=5),
-            "a step's budget of 5 is over the step budget",
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].update(budget_usd=5),
+            "agent step 1 had a budget of 5, not 1.50",
         ),
         (
             "a fork PR of the subject",
@@ -565,7 +587,7 @@ def test_consistency_rejects(record, description, change, expected):
 
 
 def test_a_derived_target_follows_a_go_raise_the_check_lists(record):
-    check = unit(record, "go-proxy")["check"]
+    check = unit(record, "gomod-minor-patch")["check"]
     raised = {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
     derived = {
         "dependency": "regex:.github/workflows/release.yml:go",
@@ -575,9 +597,256 @@ def test_a_derived_target_follows_a_go_raise_the_check_lists(record):
     }
     check["compared"].append(derived["dependency"])
     check["derived_targets"].append(derived)
-    unit(record, "go-proxy")["review"].append({"kind": "directive_raise"})
     broken = copy.deepcopy(record)
     assert any("not a go raise the check lists" in p for p in validate(broken))
     check["directive_raises"].append(raised)
     check["needs_review"] = True
     assert validate(record) == []
+
+
+def integration_repair_kept(record):
+    """A releasable integration whose top group is the integration's repair, kept from the
+    run that built it."""
+    releasable(record)
+    actions = copy.deepcopy(unit(record, "actions-minor-patch"))
+    kept = unit(record, "actions-minor-patch")
+    kept.update(joined="kept")
+    kept["steps"][0]["this_run"] = False
+    del kept["check"], kept["verification"]
+    record["integration"]["groups"].append(
+        {"unit": "integration", "top": "8" * 40, "commits": 1, "repair": True}
+    )
+    record["integration"]["tip"] = "8" * 40
+    record["integration"]["ci"]["head"] = "8" * 40
+    record["integration"]["dry_run"]["head"] = "8" * 40
+    record["release_pr"]["head"] = "8" * 40
+    step = copy.deepcopy(unit(record, "go-proxy")["steps"][0]) | {"role": "repair"}
+    record["integration"]["repair"] = {
+        "state": "passed",
+        "joined": "kept",
+        "failed_checks": ["Build and test .NET solution"],
+        "step": step,
+        "check": copy.deepcopy(actions["check"])
+        | {"compared": [], "review_paths": [], "needs_review": False},
+        "verification": copy.deepcopy(actions["verification"]),
+    }
+    record["integration"]["repair"]["check"]["changed_paths"] = []
+    return record
+
+
+def test_a_kept_integration_repair_under_green_ci_passes(record):
+    assert validate(integration_repair_kept(record)) == []
+
+
+def test_an_integration_repair_built_this_run_follows_a_failed_ci(record):
+    integration_repair_kept(record)["integration"]["repair"]["joined"] = "built"
+    assert any("follows a CI that failed" in p for p in validate(record))
+
+
+def test_a_held_unit_keeps_the_verification_it_was_held_on(record):
+    held = unit(record, "security-docker-alpine")
+    held["verification"] = copy.deepcopy(unit(record, "actions-minor-patch")["verification"])
+    held["verification"]["refused_hosts"] = ["dl.example.org"]
+    assert validate(record) == []
+
+
+def test_the_integration_repair_held_for_spending_passes(record):
+    record["integration"]["repair"] = {
+        "state": "held",
+        "failed_checks": ["Build and test .NET solution"],
+        "detail": "Too little was left of the spending cap.",
+    }
+    record["spending"].update(cap_usd=2.5)
+    record["escalations"].append(
+        {
+            "category": "spending",
+            "concerns": {"unit": "integration"},
+            "reason": "$0.20 was left of the $2.50 cap, under the $0.50 a step needs.",
+            "evidence": ["spent: 2.30"],
+            "holds": "unit",
+        }
+    )
+    lifecycle = unit(record, "lifecycle-alpine-3.20")["steps"][0]
+    assert lifecycle["budget_usd"] == 1.5
+    assert validate(record) == []
+    record["escalations"].pop()
+    assert any("no spending escalation holds it" in p for p in validate(record))
+
+
+def nothing_may_be_pushed(r):
+    r["integration"]["guard"] = {
+        "state": "unknown",
+        "problems": [{"setting": "default workflow permissions", "detail": "unreadable"}],
+    }
+    a_permissions_escalation(r)
+    r["escalations"][-1]["concerns"] = {"setting": "default workflow permissions"}
+    r["integration"]["push"] = {"state": "not_attempted"}
+    r["integration"]["base_branch"] = {"state": "not_attempted"}
+    for u in r["units"]:
+        if u.get("marker", {}).get("state") == "pushed":
+            u["marker"] = {**u["marker"], "state": "not_pushed", "detail": "Nothing is pushed."}
+
+
+def test_a_run_that_may_push_nothing_passes(record):
+    nothing_may_be_pushed(record)
+    assert validate(record) == []
+
+
+def first_built_then_kept(r):
+    carried(r)["integration"]["found"]["state"] = "same_scan"
+    unit(r, "go-proxy")["joined"] = "built"
+    unit(r, "go-proxy")["steps"][0].update(this_run=True, refused_hosts=[], budget_usd=1.5)
+    unit(r, "actions-minor-patch")["joined"] = "kept"
+    unit(r, "actions-minor-patch")["steps"][0]["this_run"] = False
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a marker pushed when nothing may be pushed",
+            lambda r: (
+                (nothing_may_be_pushed(r), unit(r, "microsoft")["marker"].pop("detail"))
+                and unit(r, "microsoft")["marker"].update(state="pushed")
+            ),
+            "$.units[6].marker.state: pushed, yet nothing may be pushed this run",
+        ),
+        (
+            "sdlc/trial moved when nothing may be pushed",
+            lambda r: (
+                nothing_may_be_pushed(r),
+                r["integration"]["search"].update(
+                    state="testing",
+                    testing={"unit": "go-proxy", "commit": "1" * 40, "result": "untested"},
+                ),
+                r["integration"]["search"].pop("culprit"),
+                unit(r, "npm-minor-patch").update(outcome="deferred"),
+                unit(r, "npm-minor-patch").pop("marker"),
+            ),
+            "sdlc/trial moved, yet nothing may be pushed",
+        ),
+        (
+            "a dry run dispatched when nothing may be pushed",
+            lambda r: (
+                nothing_may_be_pushed(r),
+                r["integration"]["dry_run"].update(
+                    state="pending", dispatched=True, head=TIP, reason=None
+                ),
+                r["integration"]["dry_run"].pop("reason"),
+            ),
+            "dry_run.dispatched: yet nothing may be pushed",
+        ),
+        (
+            "a step after one whose cost couldn't be read",
+            lambda r: (
+                unit(r, "lifecycle-alpine-3.20")["steps"][0].update(
+                    result={"error": "No JSON result."}
+                ),
+                r["spending"].update(spent_usd=None, reason="A step's cost couldn't be read."),
+            ),
+            "agent step 2 started after a step whose cost couldn't be read",
+        ),
+        (
+            "a step started under the minimum",
+            lambda r: (
+                r["spending"].update(cap_usd=1.2),
+                unit(r, "lifecycle-alpine-3.20")["steps"][0].update(budget_usd=1.2),
+            ),
+            "agent step 2 started with 0.30 left, under the minimum",
+        ),
+        (
+            "a spending hold while enough was left",
+            lambda r: (
+                r["escalations"].append(
+                    {
+                        "category": "spending",
+                        "concerns": {"unit": "dotnet-major"},
+                        "reason": "x",
+                        "evidence": [],
+                        "holds": "unit",
+                    }
+                )
+                or unit(r, "dotnet-major").update(outcome="held")
+            ),
+            "spending is held, yet enough was left for a step",
+        ),
+        (
+            "a kept group above a built one",
+            first_built_then_kept,
+            "$.units[4].joined: kept, yet it isn't in the bottom of the branch as found",
+        ),
+        (
+            "a carried unit on a branch of the same scanned commit",
+            lambda r: carried(r)["integration"]["found"].update(state="same_scan"),
+            "carried, yet the branch wasn't found on an earlier commit",
+        ),
+        (
+            "a kept unit on a branch of an earlier scanned commit",
+            lambda r: r["integration"]["found"].update(state="moved"),
+            "kept, yet it isn't in the bottom of the branch as found",
+        ),
+        (
+            "an integrated unit whose verification met a refused host",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(
+                refused_hosts=["dl.example.org"]
+            ),
+            "integrated, yet the sandbox's proxy refused 'dl.example.org'",
+        ),
+        (
+            "a releasable tip whose release PR's CI failed readably",
+            lambda r: releasable(r)["release_pr"].update(
+                ci={
+                    "state": "failed",
+                    "head": TIP,
+                    "check_runs": [
+                        {
+                            "name": "CI result",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "app": "github-actions",
+                        }
+                    ],
+                    "failed_checks": [
+                        {
+                            "name": "CI result",
+                            "conclusion": "failure",
+                            "base": "new",
+                            "readable": True,
+                        }
+                    ],
+                    "base": {"state": "read"},
+                }
+            ),
+            "releasable, yet the release PR's CI failed on the tip",
+        ),
+        (
+            "a passed dry run that names nothing it built",
+            lambda r: releasable(r)["integration"]["dry_run"].update(outputs=[]),
+            "the dry run passed, yet it names nothing it built",
+        ),
+        (
+            "a held marker found for a unit held for spending",
+            lambda r: r["escalations"][0].update(category="spending"),
+            "only a unit held for supply chain keeps a marker",
+        ),
+        (
+            "a unit left out built on another state than the one below it",
+            lambda r: unit(r, "microsoft").update(built_on="1" * 40),
+            "$.units[6].built_on: not the integration's state below it",
+        ),
+        (
+            "a group whose repair disagrees with its steps",
+            lambda r: r["integration"]["groups"][0].update(repair=True),
+            "'go-proxy''s repair disagrees with its steps",
+        ),
+    ],
+)
+def test_consistency_rejects_after_review(record, description, change, expected):
+    change(record)
+    problems = validate(record)
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_passed_dry_run_names_its_run(record):
+    releasable(record)["integration"]["dry_run"].pop("run")
+    assert any("'run' is a required property" in p for p in validate(record))

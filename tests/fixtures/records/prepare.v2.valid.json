@@ -60,12 +60,12 @@
         }
       ],
       "outcome": "integrated",
-      "joined": "built",
+      "joined": "kept",
       "built_on": "e93d7062b075352f151f8e6b5a15f60913e7bd98",
       "steps": [
         {
           "kind": "agent",
-          "this_run": true,
+          "this_run": false,
           "role": "apply",
           "model": "claude-opus-5-5",
           "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
@@ -82,87 +82,9 @@
             "proxy/go.mod",
             "proxy/go.sum",
             "proxy/server.go"
-          ],
-          "refused_hosts": [],
-          "budget_usd": 1.5
+          ]
         }
       ],
-      "check": {
-        "result": "passed",
-        "compared": [
-          "dockerfile:proxy/Dockerfile:docker.io/library/golang",
-          "github-actions:.github/workflows/ci.yml:go",
-          "gomod:proxy/go.mod:go",
-          "gomod:proxy/go.mod:golang.org/x/crypto",
-          "gomod:proxy/go.mod:golang.org/x/net"
-        ],
-        "failures": [],
-        "changed_paths": [
-          ".github/workflows/ci.yml",
-          "proxy/Dockerfile",
-          "proxy/go.mod",
-          "proxy/go.sum",
-          "proxy/server.go"
-        ],
-        "transitive_changes": [],
-        "needs_review": true,
-        "review_paths": [
-          ".github/workflows/ci.yml",
-          "proxy/Dockerfile"
-        ],
-        "directive_raises": [],
-        "derived_targets": []
-      },
-      "verification": {
-        "result": "passed",
-        "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-        "commands": [
-          {
-            "name": "go mod tidy -diff",
-            "command": [
-              "go",
-              "mod",
-              "tidy",
-              "-diff"
-            ],
-            "directory": "proxy",
-            "state": "passed",
-            "exit_code": 0,
-            "duration_s": 12.5
-          },
-          {
-            "name": "go build",
-            "command": [
-              "go",
-              "build",
-              "./..."
-            ],
-            "directory": "proxy",
-            "state": "passed",
-            "exit_code": 0,
-            "duration_s": 12.5
-          },
-          {
-            "name": "go vet",
-            "command": [
-              "go",
-              "vet",
-              "./..."
-            ],
-            "directory": "proxy",
-            "state": "passed",
-            "exit_code": 0,
-            "duration_s": 12.5
-          }
-        ],
-        "go": [
-          {
-            "module": "proxy",
-            "version": "go1.27.5"
-          }
-        ],
-        "refused_hosts": []
-      },
       "review": [
         {
           "kind": "breaking"
@@ -301,18 +223,47 @@
       ],
       "scopes": [],
       "outcome": "integrated",
-      "joined": "kept",
+      "joined": "built",
       "built_on": "1111111111111111111111111111111111111111",
       "steps": [
         {
           "kind": "applier",
-          "this_run": false,
+          "this_run": true,
           "changed_files": [
             ".github/workflows/ci.yml"
           ]
         }
       ],
-      "review": []
+      "check": {
+        "result": "passed",
+        "compared": [
+          "github-actions:.github/workflows/ci.yml:actions/checkout"
+        ],
+        "failures": [],
+        "changed_paths": [
+          ".github/workflows/ci.yml"
+        ],
+        "transitive_changes": [],
+        "needs_review": true,
+        "review_paths": [
+          ".github/workflows/ci.yml"
+        ],
+        "directive_raises": [],
+        "derived_targets": []
+      },
+      "verification": {
+        "result": "passed",
+        "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "commands": [],
+        "go": [],
+        "refused_hosts": []
+      },
+      "review": [
+        {
+          "kind": "path",
+          "path": ".github/workflows/ci.yml"
+        }
+      ]
     },
     {
       "name": "gomod-minor-patch",
@@ -753,11 +704,6 @@
           "result": "passes"
         },
         {
-          "unit": "actions-minor-patch",
-          "commit": "5555555555555555555555555555555555555555",
-          "result": "passes"
-        },
-        {
           "unit": "npm-minor-patch",
           "commit": "7777777777777777777777777777777777777777",
           "result": "fails"
@@ -812,13 +758,24 @@
         "path"
       ],
       "holds": "nothing"
+    },
+    {
+      "category": "review",
+      "concerns": {
+        "unit": "actions-minor-patch"
+      },
+      "reason": "It changes a workflow.",
+      "evidence": [
+        "path: .github/workflows/ci.yml"
+      ],
+      "holds": "nothing"
     }
   ],
   "spending": {
     "cap_usd": 5,
     "step_usd": 1.5,
     "minimum_usd": 0.5,
-    "spent_usd": 3.5
+    "spent_usd": 2.3
   },
   "closing": {
     "state": "done"

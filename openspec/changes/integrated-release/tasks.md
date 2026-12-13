@@ -17,7 +17,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 2. Records
 
-- [ ] 2.1 Define `scan-record.v4` and the next prepare record version (design decision 14; `v2`, or `v3` when `factory-visibility`'s `v2` has landed).
+- [x] 2.1 Define `scan-record.v4` and the next prepare record version (design decision 14; `v2`, or `v3` when `factory-visibility`'s `v2` has landed).
   - **scan-record.v4:** unit scopes, `pseudo_version` on targets, and the order.
   - **prepare record:** per unit its position, outcome, how it joined, the commit it was built on, derived targets, verification, repair and marker; the integration with its CI and failed-check classes, its repair, the search, the dry run and the releasable decision; the release PR; the escalations; the run's agent spending, the cap, the step budget and the minimum.
 

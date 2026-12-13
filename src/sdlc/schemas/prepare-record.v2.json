@@ -1895,7 +1895,6 @@
                   "apply_failed",
                   "no_applier_yet",
                   "already_attempted",
-                  "held",
                   "closed_by_maintainer"
                 ]
               }
@@ -2250,6 +2249,14 @@
           },
           "description": "The readable checks, not pre-existing, whose output the agent got."
         },
+        "joined": {
+          "enum": [
+            "kept",
+            "carried",
+            "built"
+          ],
+          "description": "For a repair on the branch: kept, carried onto a new scanned commit with every unit below it, or built this run."
+        },
         "step": {
           "$ref": "#/$defs/step"
         },
@@ -2276,6 +2283,7 @@
           },
           "then": {
             "required": [
+              "joined",
               "step",
               "check",
               "verification"
@@ -2287,8 +2295,19 @@
             }
           },
           "else": {
-            "required": [
-              "detail"
+            "allOf": [
+              {
+                "required": [
+                  "detail"
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "joined"
+                  ]
+                }
+              }
             ]
           }
         }
@@ -2506,6 +2525,23 @@
           "else": {
             "required": [
               "head"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "run"
             ]
           }
         },
@@ -2913,7 +2949,15 @@
               ],
               "properties": {
                 "unit": {
-                  "$ref": "#/$defs/unit_name"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/unit_name"
+                    },
+                    {
+                      "const": "integration"
+                    }
+                  ],
+                  "description": "A unit, or `integration` for the integration's repair held for spending."
                 }
               }
             },
@@ -2994,10 +3038,39 @@
               "concerns": {
                 "required": [
                   "unit"
-                ]
+                ],
+                "properties": {
+                  "unit": {
+                    "not": {
+                      "const": "integration"
+                    }
+                  }
+                }
               },
               "holds": {
                 "const": "nothing"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "supply_chain"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "concerns": {
+                "properties": {
+                  "unit": {
+                    "not": {
+                      "const": "integration"
+                    }
+                  }
+                }
               }
             }
           }

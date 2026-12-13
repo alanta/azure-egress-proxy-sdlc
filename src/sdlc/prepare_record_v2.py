@@ -130,6 +130,12 @@ def _unit_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) -> l
     if joined in ("carried", "built") and unit["built_on"] == record["integration"]["tip"]:
         problems.append(f"{path}.built_on: the integration's tip, yet its change is on it")
 
+    if outcome == "integrated":
+        refused = [h for s in this_run for h in s.get("refused_hosts") or []]
+        refused += (unit.get("verification", {}).get("refused_hosts")) or []
+        if refused:
+            problems.append(f"{path}: integrated, yet the sandbox's proxy refused {refused[0]!r}")
+
     if "check" in unit:
         problems += check_problems(unit, unit["check"], f"{path}.check")
     if "verification" in unit:
@@ -291,6 +297,8 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
             problems.append(f"{path}.state: an earlier marker, yet the unit is {outcome}")
         if outcome == "held" and marker["outcome"] != "held":
             problems.append(f"{path}.outcome: a held unit's marker says it is held")
+        if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
+            problems.append(f"{path}: only a unit held for supply chain keeps a marker")
         if outcome == "already_attempted" and marker["outcome"] == "held":
             problems.append(f"{path}.outcome: a held marker keeps the unit held")
         return problems
@@ -302,6 +310,8 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
         problems.append(f"{path}: an unknown verification leaves no marker")
     if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
         problems.append(f"{path}: only a unit held for supply chain keeps a marker")
+    if marker["state"] == "pushed" and not _may_push(record):
+        problems.append(f"{path}.state: pushed, yet nothing may be pushed this run")
     repaired = any(s.get("role") == "repair" for s in unit["steps"])
     if marker["repair"] != repaired:
         problems.append(f"{path}.repair: disagrees with the steps")
@@ -372,19 +382,26 @@ def _integration_problems(record: dict[str, Any]) -> list[str]:
     top = groups[-1]["top"] if groups else integration["scanned"]
     if integration["tip"] != top:
         problems.append(f"{path}.tip: not the top of its last group, or the scanned commit")
+    problems += _joined_problems(record)
+    tops = {g["unit"]: g["top"] for g in groups}
+    base = integration["scanned"]
     for i, unit in enumerate(units):
-        if unit["outcome"] == "integrated":
-            below = [g["top"] for g in groups if g["unit"] == unit["name"]]
-            index = names.index(unit["name"]) if unit["name"] in names else None
-            base = groups[index - 1]["top"] if index else integration["scanned"]
-            if below and unit["built_on"] != base:
-                problems.append(f"$.units[{i}].built_on: not the group below it")
+        # Each change is built on the integration's state so far: the top of the last unit
+        # below it that joined. A unit left out for CI was built on an earlier branch.
+        if "built_on" in unit and unit["outcome"] != "ci_failed" and unit["built_on"] != base:
+            problems.append(f"$.units[{i}].built_on: not the integration's state below it")
+        if unit["outcome"] == "integrated" and unit["name"] in tops:
+            base = tops[unit["name"]]
+            group = groups[names.index(unit["name"])]
+            if group["repair"] != any(s.get("role") == "repair" for s in unit["steps"]):
+                problems.append(
+                    f"{path}.groups: {unit['name']!r}'s repair disagrees with its steps"
+                )
+    if repaired and not groups[-1]["repair"]:
+        problems.append(f"{path}.groups: the integration's group is its repair")
 
     guard = integration["guard"]
     if guard["state"] != "passed":
-        for branch in ("push", "base_branch"):
-            if integration.get(branch, {}).get("state", "not_attempted") != "not_attempted":
-                problems.append(f"{path}.{branch}: the guard isn't met, yet it was pushed or tried")
         settings = {p["setting"] for p in guard["problems"]}
         escalated = {
             e["concerns"]["setting"]
@@ -401,7 +418,63 @@ def _integration_problems(record: dict[str, Any]) -> list[str]:
     if repair is not None:
         problems += _integration_repair_problems(repair, ci, f"{path}.repair")
     problems += _search_problems(record)
-    problems += _releasable_problems(integration)
+    problems += _releasable_problems(record)
+    problems += _no_push_problems(record)
+    return problems
+
+
+def _joined_problems(record: dict[str, Any]) -> list[str]:
+    """Kept groups are the bottom of a branch found for the same scanned commit, carried ones
+    come from a branch of an earlier one, and everything above the first change is built or
+    carried: once a group is rebuilt, nothing above it is kept."""
+    found = record["integration"]["found"]["state"]
+    problems = []
+    rebuilt = False
+    for i, unit in enumerate(record["units"]):
+        joined = unit.get("joined")
+        if joined is None:
+            continue
+        path = f"$.units[{i}].joined"
+        if joined == "kept" and (rebuilt or found != "same_scan"):
+            problems.append(f"{path}: kept, yet it isn't in the bottom of the branch as found")
+        if joined == "carried" and found != "moved":
+            problems.append(f"{path}: carried, yet the branch wasn't found on an earlier commit")
+        rebuilt = rebuilt or joined != "kept"
+    repair = record["integration"].get("repair", {})
+    if repair.get("joined") == "kept" and (rebuilt or found != "same_scan"):
+        problems.append("$.integration.repair.joined: kept, yet a group below it was rebuilt")
+    if repair.get("joined") == "carried" and (
+        found != "moved" or any(u.get("joined") == "built" for u in record["units"])
+    ):
+        problems.append(
+            "$.integration.repair.joined: carried, yet not every unit below it was kept or carried"
+        )
+    return problems
+
+
+def _may_push(record: dict[str, Any]) -> bool:
+    """Whether the run may push: the guard is met and no escalation stops every push."""
+    return record["integration"]["guard"]["state"] == "passed" and not any(
+        e["holds"] == "pushes" for e in record["escalations"]
+    )
+
+
+def _no_push_problems(record: dict[str, Any]) -> list[str]:
+    """When nothing may be pushed, nothing was: no branch, marker, trial, dispatch or
+    release."""
+    if _may_push(record):
+        return []
+    integration = record["integration"]
+    problems = []
+    for branch in ("push", "base_branch"):
+        if integration.get(branch, {}).get("state", "not_attempted") != "not_attempted":
+            problems.append(f"$.integration.{branch}: pushed or tried, yet nothing may be pushed")
+    if integration.get("search", {}).get("state") == "testing":
+        problems.append("$.integration.search.state: sdlc/trial moved, yet nothing may be pushed")
+    if integration["dry_run"]["dispatched"]:
+        problems.append("$.integration.dry_run.dispatched: yet nothing may be pushed")
+    if record["release_pr"]["action"] in ("opened", "updated"):
+        problems.append("$.release_pr.action: pushed, yet nothing may be pushed")
     return problems
 
 
@@ -431,6 +504,9 @@ def _integration_repair_problems(
     """The integration's repair follows a failed CI, and gets only readable checks that
     aren't pre-existing."""
     problems = []
+    if repair.get("joined", "built") != "built":
+        # Kept or carried from an earlier run, whose CI it answered.
+        return verification_problems(repair["verification"], f"{path}.verification")
     if ci is None or ci["state"] != "failed":
         return [f"{path}: an integration repair follows a CI that failed"]
     eligible = {
@@ -485,13 +561,19 @@ def _search_problems(record: dict[str, Any]) -> list[str]:
     if culprit is not None and culprit in tested:
         index = tested.index(culprit)
         results = [p["result"] for p in search["prefixes"]]
-        if results[index] != "fails" or (index and results[index - 1] != "passes"):
+        if (
+            results[index] != "fails"
+            or (index and results[index - 1] != "passes")
+            or any(r not in ("passes", "untested") for r in results[:index])
+        ):
             problems.append(f"{path}.culprit: not the top of the first failing prefix")
     return problems
 
 
-def _releasable_problems(integration: dict[str, Any]) -> list[str]:
-    """Releasable: a unit on the branch, CI passed on its tip, and the dry run too."""
+def _releasable_problems(record: dict[str, Any]) -> list[str]:
+    """Releasable: a unit on the branch, CI passed on its tip, and the dry run too; a
+    readable failure on the release PR's CI for the same commit counts against the tip."""
+    integration = record["integration"]
     if not integration["releasable"]["value"]:
         return []
     path = "$.integration.releasable"
@@ -507,6 +589,15 @@ def _releasable_problems(integration: dict[str, Any]) -> list[str]:
         problems.append(f"{path}: releasable, yet the dry run didn't pass on the tip")
     if integration["push"]["state"] not in ("pushed", "not_needed"):
         problems.append(f"{path}: releasable, yet the tip isn't on the fork")
+    release_ci = record["release_pr"].get("ci")
+    if (
+        release_ci is not None
+        and release_ci["head"] == tip
+        and any(c["readable"] for c in release_ci["failed_checks"])
+    ):
+        problems.append(f"{path}: releasable, yet the release PR's CI failed on the tip")
+    if dry_run["state"] == "passed" and not dry_run["outputs"]:
+        problems.append(f"{path}: the dry run passed, yet it names nothing it built")
     return problems
 
 
@@ -540,6 +631,10 @@ def _escalation_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{path}: listed twice")
         seen.add(key)
         name = escalation["concerns"].get("unit")
+        if name == INTEGRATION:
+            if record["integration"].get("repair", {}).get("state") != "held":
+                problems.append(f"{path}: it holds the integration's repair, which isn't held")
+            continue
         if name is not None and name not in units:
             problems.append(f"{path}.concerns.unit: {name!r} isn't a selected unit")
             continue
@@ -547,13 +642,10 @@ def _escalation_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{path}: it holds {name!r}, which is {units[name]['outcome']}")
         if escalation["category"] == "review" and not units[name].get("review"):
             problems.append(f"{path}: {name!r} isn't integrated with a reason for review")
-        if escalation["holds"] == "pushes":
-            integration = record["integration"]
-            for branch in ("push", "base_branch"):
-                if integration.get(branch, {}).get("state", "not_attempted") != "not_attempted":
-                    problems.append(f"$.integration.{branch}: pushed or tried despite {path}")
-            if record["release_pr"]["action"] in ("opened", "updated"):
-                problems.append(f"$.release_pr.action: pushed despite {path}")
+    if record["integration"].get("repair", {}).get("state") == "held" and (
+        _holding(record, INTEGRATION) != "spending"
+    ):
+        problems.append("$.integration.repair: it is held, yet no spending escalation holds it")
     return problems
 
 
@@ -601,10 +693,21 @@ def _spending_problems(record: dict[str, Any]) -> list[str]:
         problems.append(
             f"$.spending.spent_usd: {spending['spent_usd']}, but this run's steps cost {sum(costs)}"
         )
-    for step in steps:
-        budget = step["budget_usd"]
-        if budget > min(spending["step_usd"], spending["cap_usd"]) + CENTS:
-            problems.append(f"$.spending: a step's budget of {budget} is over the step budget")
-        if budget < min(spending["minimum_usd"], spending["step_usd"]) - CENTS:
-            problems.append(f"$.spending: a step started with {budget}, under the minimum")
+    left: float | None = spending["cap_usd"]
+    for j, step in enumerate(steps):
+        where = f"$.spending: this run's agent step {j + 1}"
+        if left is None:
+            problems.append(f"{where} started after a step whose cost couldn't be read")
+            continue
+        if left < spending["minimum_usd"] - CENTS:
+            problems.append(f"{where} started with {left:.2f} left, under the minimum")
+        budget = min(spending["step_usd"], left)
+        if abs(step["budget_usd"] - budget) > CENTS:
+            problems.append(f"{where} had a budget of {step['budget_usd']}, not {budget:.2f}")
+        cost = step["result"].get("cost_usd")
+        left = None if cost is None else left - cost
+    escalated = any(e["category"] == "spending" for e in record["escalations"])
+    exhausted = left is None or left < spending["minimum_usd"] - CENTS
+    if escalated and not exhausted:
+        problems.append("$.escalations: spending is held, yet enough was left for a step")
     return problems
