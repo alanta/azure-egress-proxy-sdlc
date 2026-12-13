@@ -289,6 +289,22 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
         for dep_id in [report.get("dependency"), *report.get("dependencies", [])]:
             if dep_id is not None and dep_id not in entries:
                 problems.append(f"$.selection.not_prepared[{i}]: unknown dependency id {dep_id!r}")
+    if record["schema_version"] not in ("1", "2", "3"):
+        problems += _order_problems(selection["units"])
+    return problems
+
+
+def _order_problems(units: list[dict[str, Any]]) -> list[str]:
+    """From version 4: the units are listed in the order of their positions, from 1, and each
+    lists its scopes sorted."""
+    problems = []
+    for i, unit in enumerate(units):
+        path = f"$.selection.units[{i}]"
+        if unit["position"] != i + 1:
+            problems.append(f"{path}.position: {unit['position']}, but it is unit {i + 1} in order")
+        keys = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
+        if keys != sorted(keys):
+            problems.append(f"{path}.scopes: not sorted")
     return problems
 
 

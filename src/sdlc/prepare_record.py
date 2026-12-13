@@ -58,6 +58,8 @@ DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown
 DELIVERY_FAILED = "delivery_failed"
 # The managed PRs whose unit isn't selected, by what the run did with them.
 PR_SECTIONS = ("closed_prs", "batch_prs_left_open", "prs_not_closed")
+# From version 2, the unit PRs the release PR replaces.
+PR_SECTIONS_V2 = ("closed_prs", "prs_not_closed")
 
 # Check run conclusions of a completed run, and of a check suite. A run or suite that awaits
 # approval is still to come; one that is stale, or concluded in a way not listed here, says
@@ -109,7 +111,8 @@ def schema(version: str = SCHEMA_VERSION) -> dict[str, Any]:
 
 
 def validate_prepare_record(record: Any, version: str = SCHEMA_VERSION) -> list[str]:
-    """Return every problem with a prepare record; an empty list means it is valid."""
+    """Return every problem with a prepare record; an empty list means it is valid. Each
+    version is checked against its own schema and rules, so earlier records stay readable."""
     validator = Draft202012Validator(
         schema(version), format_checker=Draft202012Validator.FORMAT_CHECKER
     )
@@ -119,21 +122,27 @@ def validate_prepare_record(record: Any, version: str = SCHEMA_VERSION) -> list[
     ]
     if problems:
         return problems
-    return _consistency_problems(record)
+    if version == "1":
+        return _consistency_problems(record)
+    from sdlc import prepare_record_v2  # it builds on this module's checks
+
+    return prepare_record_v2.consistency_problems(record)
 
 
-def _consistency_problems(record: dict[str, Any]) -> list[str]:
-    problems = []
-
-    # jsonschema only checks date-time when an optional package is installed; check here.
+def timestamp_problems(record: dict[str, Any]) -> list[str]:
+    """jsonschema only checks date-time when an optional package is installed; check here."""
     value = record["prepared_at"]
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        problems.append(f"$.prepared_at: {value!r} is not an ISO 8601 timestamp")
-    else:
-        if parsed.tzinfo is None:
-            problems.append(f"$.prepared_at: {value!r} has no time zone")
+        return [f"$.prepared_at: {value!r} is not an ISO 8601 timestamp"]
+    if parsed.tzinfo is None:
+        return [f"$.prepared_at: {value!r} has no time zone"]
+    return []
+
+
+def _consistency_problems(record: dict[str, Any]) -> list[str]:
+    problems = timestamp_problems(record)
 
     fork = record["fork"]
     # GitHub logins are case-insensitive.
