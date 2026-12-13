@@ -367,7 +367,7 @@ def _would_prepare(view: _View) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
-SCOPE_KINDS = {"go": ("Go module", "Go module at the root"), "nuget": ("NuGet packages under",) * 2}
+SCOPE_KINDS = {"go": "Go module", "nuget": "NuGet packages"}
 
 
 def _scopes(scopes: list[dict[str, str]]) -> str:
@@ -376,11 +376,9 @@ def _scopes(scopes: list[dict[str, str]]) -> str:
         return "none"
     shown = []
     for s in scopes:
-        named, at_root = SCOPE_KINDS[s["ecosystem"]]
-        if s["directory"] == ".":
-            shown.append(at_root if s["ecosystem"] == "go" else f"{at_root} the root")
-        else:
-            shown.append(f"{named} {text(s['directory'])}")
+        kind = SCOPE_KINDS[s["ecosystem"]]
+        where = "the root" if s["directory"] == "." else text(s["directory"])
+        shown.append(f"{kind} {'at' if s['ecosystem'] == 'go' else 'under'} {where}")
     return "; ".join(shown)
 
 

@@ -108,7 +108,7 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
 
     not_prepared: list[dict[str, Any]] = []
     fixes = _security_fixes(record, entries, candidates, not_prepared)
-    scopes = scope.scopes(record["inventory"])
+    scopes = scope.scopes(record["inventory"], record["gaps"])
     # A lifecycle unit takes over the security fixes of its dependencies, so it goes first.
     units = _lifecycle_units(record, entries, candidates, fixes, today, not_prepared)
     units += _security_units(fixes, entries, today)
@@ -118,7 +118,7 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
     # but its batch unit names the report.
     open_reports = [r for r in not_prepared if r["reason"] == SECURITY and "dependency" in r]
     units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared)
-    units = sorted(_named(units, scopes), key=lambda u: (REASONS.index(u["reasons"][0]), u["name"]))
+    units = sorted(_named(units, scopes), key=_order)
     units = [
         {"name": u["name"], "position": i + 1} | {k: v for k, v in u.items() if k != "name"}
         for i, u in enumerate(units)
@@ -616,6 +616,12 @@ def _scopes(unit: dict[str, Any], scopes: dict[str, scope.Scope | None]) -> list
     return sorted({s for t in unit["targets"] if (s := scopes[t["dependency"]]) is not None})
 
 
+def _order(unit: dict[str, Any]) -> tuple[int, str]:
+    """A unit's place: by its most urgent reason, then by name. A lifecycle unit that carries
+    a security fix lists lifecycle first, as its subject is a line, but ranks as security."""
+    return min(REASONS.index(r) for r in unit["reasons"]), unit["name"]
+
+
 def _merged(
     units: list[dict[str, Any]], scopes: dict[str, scope.Scope | None]
 ) -> list[dict[str, Any]]:
@@ -653,6 +659,9 @@ def _merged(
     for parts in groups.values():
         first = min(s for part in parts for s in _scopes(part, scopes))
         reasons = {r for part in parts for r in part["reasons"]}
+        keys = {k for part in parts for k in part["evidence"]}
+        if not keys <= {"advisories", "lifecycle"}:
+            raise AssertionError(f"evidence a merged unit can't carry yet: {sorted(keys)}")
         advisories = [a for part in parts for a in part["evidence"].get("advisories", [])]
         lines = {
             (e["product"], e["line"]): e
@@ -690,16 +699,18 @@ def _named(
     targets, so the same unit keeps its name across scans. Two units whose names end up the
     same once made safe, such as a group named after a package, both get a suffix from
     their own reason and subject, and are marked as such, rather than one taking the other's
-    name.
+    name. A unit named after its scope is the exception: it keeps the scope's name, which
+    says where it applies, so it stays the same while other units come and go.
     """
     names: dict[str, list[dict[str, Any]]] = {}
     for unit in units:
         names.setdefault(branch_name(unit["name"]), []).append(unit)
     named = []
     for name, same in names.items():
+        scoped = [u for u in same if "scope" in u["subject"]]
         for unit in same:
             finished = {"name": name, "reasons": unit["reasons"], "subject": unit["subject"]}
-            if len(same) > 1:
+            if len(same) > 1 and not (len(scoped) == 1 and unit is scoped[0]):
                 # Rare; a colliding name changes again when the other unit goes away.
                 identity = json.dumps([unit["reasons"][0], unit["subject"]], sort_keys=True)
                 finished["name"] = branch_name(f"{unit['name']}-{_digest(identity)}")

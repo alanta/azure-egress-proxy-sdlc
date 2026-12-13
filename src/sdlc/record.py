@@ -316,7 +316,7 @@ def _scope_problems(record: dict[str, Any]) -> list[str]:
     """From version 4: each unit lists the scopes of its targets; security and lifecycle units
     that share a scope are one unit, named after its first scope, and only such a unit is."""
     problems = []
-    scopes = scope.scopes(record["inventory"])
+    scopes = scope.scopes(record["inventory"], record["gaps"])
     owners: dict[scope.Scope, int] = {}
     for i, unit in enumerate(record["selection"]["units"]):
         path = f"$.selection.units[{i}]"

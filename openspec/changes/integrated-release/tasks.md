@@ -25,7 +25,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 3. Selection
 
-- [ ] 3.1 Give targets their scopes, and merge security and lifecycle units per scope, transitively (decision 1). Name a scoped unit `<ecosystem>-<scope>`; mark it breaking when any part is; take the union of its reasons and evidence. Leave batch units alone. Verify with selection tests:
+- [x] 3.1 Give targets their scopes, and merge security and lifecycle units per scope, transitively (decision 1). Name a scoped unit `<ecosystem>-<scope>`; mark it breaking when any part is; take the union of its reasons and evidence. Leave batch units alone. Verify with selection tests:
   - the committed `e93d706` record gives `go-proxy`, with the lifecycle and security reasons and the targets of the four Go units, and `nuget-root`;
   - a batch unit in the same module stays apart;
   - a unit without a scope isn't merged;

@@ -593,7 +593,7 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
     assert "- **Minimum release age for batch updates:** 7 days" in section
     assert (
         "### go-proxy\n\n- **Reason:** security, lifecycle\n- **Breaking:** yes\n"
-        "- **Scopes:** Go module proxy" in section
+        "- **Scopes:** Go module at proxy" in section
     )
     assert "| go | proxy/go.mod:3 | 1.25.14 | minor | 1.27.2 | 33 days old |" in section
     assert "- Lifecycle: go 1.25 is end of life, 2026-08-19; still supported: 1.26, 1.27" in section

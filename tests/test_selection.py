@@ -1272,3 +1272,134 @@ def test_the_same_inputs_give_the_same_merged_units():
     for key in ("inventory", "candidates", "vulnerabilities", "lifecycle"):
         shuffled[key].reverse()
     assert select(shuffled, policy, date(2026, 12, 13))["units"] == first["units"]
+
+
+def test_e93d706s_module_unit_carries_the_go_line():
+    record = json.loads(SCAN_E93D706.read_text())
+    selection = select(record, Policy(record["policy"], "{}", "{}"), date(2026, 12, 13))
+    go = selection["units"][0]
+    assert [(e["product"], e["line"]) for e in go["evidence"]["lifecycle"]] == [("go", "1.25")]
+
+
+def test_an_image_next_to_a_module_isnt_part_of_its_unit():
+    alpine = "dockerfile:proxy/Dockerfile:docker.io/library/alpine"
+    record = (
+        go_vulnerability()
+        .dependency(alpine, "3.22.1", ecosystem="docker")
+        .candidate(alpine, "patch", "3.22.2")
+        .vulnerability(alpine, "CVE-1", "3.22.2")
+    )
+    units = record.select()["units"]
+    assert [(u["name"], u["scopes"]) for u in units] == [
+        ("go-proxy", [PROXY]),
+        ("security-docker-docker.io-library-alpine", []),
+    ]
+
+
+def nuget_vulnerability(record, dep_id, advisory="GHSA-1"):
+    return (
+        record.dependency(dep_id, "1.2.3")
+        .candidate(dep_id, "patch", "1.2.5")
+        .vulnerability(dep_id, advisory, "1.2.5")
+    )
+
+
+def test_the_nearest_central_package_file_is_the_scope():
+    record = Record()
+    nuget_vulnerability(record, "nuget:Directory.Packages.props:Serilog")
+    nuget_vulnerability(record, "nuget:src/Directory.Packages.props:Polly")
+    nuget_vulnerability(record, "locked:src/App/packages.lock.json:MessagePack")
+    units = record.select()["units"]
+    assert [(u["name"], targets(u)) for u in units] == [
+        ("nuget-root", {"nuget:Directory.Packages.props:Serilog": "1.2.5"}),
+        (
+            "nuget-src",
+            {
+                "locked:src/App/packages.lock.json:MessagePack": "1.2.5",
+                "nuget:src/Directory.Packages.props:Polly": "1.2.5",
+            },
+        ),
+    ]
+
+
+def test_a_central_package_file_is_found_whatever_its_case():
+    record = Record()
+    nuget_vulnerability(record, "nuget:directory.packages.props:Serilog")
+    nuget_vulnerability(record, "nuget:src/App/App.csproj:Polly")
+    [unit] = record.select()["units"]
+    assert unit["name"] == "nuget-root"
+    assert len(unit["targets"]) == 2
+
+
+def test_a_central_package_file_the_scan_couldnt_read_is_still_the_scope():
+    record = Record()
+    nuget_vulnerability(record, "nuget:src/App/App.csproj:Polly")
+    nuget_vulnerability(record, "nuget:src/Tool/Tool.csproj:Serilog")
+    assert [u["name"] for u in record.select()["units"]] == ["nuget-src-app", "nuget-src-tool"]
+    record.record["gaps"].append(
+        {"kind": "unparseable_source", "subject": "Directory.Packages.props", "reason": "Bad XML."}
+    )
+    assert [u["name"] for u in record.select()["units"]] == ["nuget-root"]
+
+
+def test_a_nuget_package_outside_a_nuget_file_has_no_scope():
+    aspire = "regex:.devcontainer/Dockerfile:Aspire.Cli"
+    record = nuget_vulnerability(Record(), aspire)
+    [unit] = record.select()["units"]
+    assert unit["name"] == "security-nuget-aspire.cli"
+    assert unit["scopes"] == []
+
+
+def test_only_a_go_mods_own_entries_are_in_its_module():
+    # A custom manager could find a version in a go.mod comment.
+    record = (
+        Record()
+        .dependency("regex:proxy/go.mod:tool", "1.0.0", ecosystem="github-releases")
+        .candidate("regex:proxy/go.mod:tool", "patch", "1.0.1")
+        .vulnerability("regex:proxy/go.mod:tool", "GHSA-1", "1.0.1")
+    )
+    [unit] = record.select()["units"]
+    assert unit["scopes"] == []
+
+
+def test_a_file_outside_the_repository_has_no_scope():
+    for file in ("/abs/App.csproj", "../App.csproj", "/go.mod"):
+        record = nuget_vulnerability(Record(), f"nuget:{file}:Polly")
+        record.record["inventory"][0]["location"]["file"] = file
+        [unit] = record.select()["units"]
+        assert unit["scopes"] == [], file
+
+
+def test_a_merged_unit_is_breaking_when_one_part_needs_a_major():
+    record = (
+        go_vulnerability()
+        .dependency(GO_MOD + "golang.org/x/crypto", "v0.40.0", ecosystem="go")
+        .candidate(GO_MOD + "golang.org/x/crypto", "major", "v1.0.0")
+        .vulnerability(GO_MOD + "golang.org/x/crypto", "GO-2", "v1.0.0")
+    )
+    [unit] = record.select()["units"]
+    assert unit["name"] == "go-proxy" and unit["breaking"] is True
+
+
+def test_a_module_keeps_its_name_when_a_batch_unit_takes_the_same_one():
+    record = Record()
+    nuget_vulnerability(record, "nuget:tools/Tools.csproj:Serilog")
+    record.dependency("nuget:other/Other.csproj:Tools", "1.0.0").candidate(
+        "nuget:other/Other.csproj:Tools", "minor", "1.1.0", released_at=DAYS_BEFORE_THIRD[20]
+    )
+    units = record.select(THIRD)["units"]
+    assert [u["reasons"] for u in units] == [["security"], ["batch"]]
+    assert units[0]["name"] == "nuget-tools" and "name_collision" not in units[0]
+    assert units[1]["name"].startswith("nuget-tools-") and units[1]["name_collision"] is True
+
+
+def test_a_lifecycle_unit_carrying_a_security_fix_ranks_as_security():
+    nginx = "dockerfile:Dockerfile:docker.io/library/nginx"
+    record = two_lines_with_a_fix("1.27-alpine3.22")
+    record.dependency(nginx, "1.29.0", ecosystem="docker").candidate(nginx, "patch", "1.29.1")
+    record.vulnerability(nginx, "CVE-2", "1.29.1")
+    units = record.select()["units"]
+    assert [(u["name"], u["reasons"]) for u in units] == [
+        ("lifecycle-alpine-linux-3.20", ["lifecycle", "security"]),
+        ("security-docker-docker.io-library-nginx", ["security"]),
+    ]

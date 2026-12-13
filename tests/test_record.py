@@ -844,3 +844,106 @@ def test_version_4_checks_the_order_and_the_scopes(description, change, expected
     change(record["selection"]["units"])
     problems = validate_record(record, version="4")
     assert any(expected in p for p in problems), (description, problems)
+
+
+def split_go_proxy(units):
+    """The Go module's two targets as two units, as if they hadn't merged."""
+    first, *rest = units
+    net = copy.deepcopy(first) | {"name": "go-proxy-net", "reasons": ["security"]}
+    first["targets"] = first["targets"][:1]
+    net["targets"] = net["targets"][1:]
+    net["evidence"].pop("lifecycle")
+    units[:] = [first, net, *rest]
+    for i, unit in enumerate(units):
+        unit["position"] = i + 1
+
+
+def unscoped_security_unit(units):
+    """The Go unit on the distroless image instead, which has no scope, still named after one."""
+    units[0]["reasons"] = ["security"]
+    units[0]["targets"] = [
+        {
+            "dependency": "docker:proxy/Dockerfile:gcr.io/distroless/static-debian12",
+            "current": "nonroot",
+            "version": "nonroot",
+            "update_type": "digest",
+            "age_days": "unknown",
+        }
+    ]
+    units[0]["scopes"] = []
+    units[0]["evidence"].pop("lifecycle")
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "scopes that aren't its targets'",
+            lambda units: units[1].update(scopes=[]),
+            "$.selection.units[1].scopes: not the scopes of its targets",
+        ),
+        (
+            "two security units in one module",
+            split_go_proxy,
+            "$.selection.units[1]: shares the scope 'go-proxy' with $.selection.units[0]",
+        ),
+        (
+            "a unit without a scope named after one",
+            unscoped_security_unit,
+            "$.selection.units[0].subject: only a security or lifecycle unit with a scope",
+        ),
+        (
+            "a subject that isn't its first scope",
+            lambda units: units[0].update(subject={"scope": {"ecosystem": "go", "directory": "."}}),
+            "$.selection.units[0].subject: not its first scope",
+        ),
+        (
+            "a unit not named after its scope",
+            lambda units: units[0].update(name="go-module"),
+            "$.selection.units[0].name: not the name of its first scope",
+        ),
+    ],
+)
+def test_version_4_checks_that_units_merge_per_scope(description, change, expected):
+    record = v4_record()
+    change(record["selection"]["units"])
+    problems = validate_record(record, version="4")
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_unit_with_a_colliding_name_may_have_another_name_than_its_scope():
+    record = v4_record()
+    record["selection"]["units"][0] |= {"name": "go-proxy-1a2b3c4d", "name_collision": True}
+    assert validate_record(record, version="4") == []
+
+
+def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages():
+    record = v4_record()
+    for entry in record["inventory"]:
+        if entry["location"]["file"] == "Directory.Packages.props":
+            entry["location"]["file"] = "src/Directory.Packages.props"
+    # The batch unit's package is under src/, and src/'s central file is no longer in the
+    # inventory: without it, the package is scoped to its own project's directory.
+    unit = record["selection"]["units"][1]
+    unit["scopes"] = [{"ecosystem": "nuget", "directory": "src"}]
+    assert validate_record(record, version="4") == []
+    record["inventory"] = [
+        e for e in record["inventory"] if e["location"]["file"] != "src/Directory.Packages.props"
+    ]
+    record["candidates"] = [
+        c for c in record["candidates"] if "Directory.Packages" not in c["dependency"]
+    ]
+    selection = record["selection"]
+    selection["not_prepared"] = [
+        r for r in selection["not_prepared"] if "Directory.Packages" not in r.get("dependency", "")
+    ]
+    problems = validate_record(record, version="4")
+    assert any("units[1].scopes: not the scopes of its targets" in p for p in problems), problems
+    record["gaps"].append(
+        {
+            "kind": "unparseable_source",
+            "subject": "src/Directory.Packages.props",
+            "reason": "Renovate couldn't read it.",
+        }
+    )
+    assert validate_record(record, version="4") == []
