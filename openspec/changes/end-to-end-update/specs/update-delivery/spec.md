@@ -27,7 +27,7 @@ GitHub Actions SHALL be disabled on the fork, so that nothing pushed there, agen
 
 ### Requirement: Keep one draft PR per unit
 
-Each delivered unit SHALL have exactly one PR on the subject, from its branch on the fork, opened as a draft. A marker commit that remembers a failed attempt SHALL NOT open or update a PR. When a failed apply's unit has an open PR, no marker SHALL be pushed: the PR keeps its checked change, and the record says the marker wasn't pushed. A failed repair's marker SHALL be pushed on top of the PR's change, which it leaves as it is. Its body SHALL come from the record: the unit's reason and evidence, its targets, the check result, whether the agent made changes, and the "needs review" mark when it applies. Delivery SHALL NOT mark a PR ready, approve or merge it.
+Each delivered unit SHALL have exactly one PR on the subject, from its branch on the fork, opened as a draft. A marker commit that remembers a failed attempt SHALL NOT open or update a PR, and SHALL NOT start the PR's CI. When a failed apply's unit has an open PR, no marker SHALL be pushed: the PR keeps its checked change, and the record says the marker wasn't pushed. A failed repair's marker SHALL be pushed on top of the PR's change, which it leaves as it is. Its body SHALL come from the record: the unit's reason and evidence, its targets, the check result, whether the agent made changes, and the "needs review" mark when it applies. Delivery SHALL NOT mark a PR ready, approve or merge it.
 
 #### Scenario: A unit is delivered for the first time
 
@@ -42,7 +42,7 @@ Each delivered unit SHALL have exactly one PR on the subject, from its branch on
 #### Scenario: A failed repair
 
 - **WHEN** the agent's repair of a unit with an open PR fails
-- **THEN** an empty marker commit is pushed on top of the PR's change, so the PR's diff stays the same, and its title and body aren't updated
+- **THEN** an empty marker commit is pushed on top of the PR's change, so the PR's diff stays the same, its title and body aren't updated, and its CI isn't started again
 
 #### Scenario: A unit's change is updated
 
@@ -94,12 +94,22 @@ When a PR the system opened for a unit that is still selected was closed without
 
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
+Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. The results SHALL be read on the unit's change: the PR's head, or, when the branch ends in a marker, the commit below the marker. CI that awaits the maintainer's approval SHALL be recorded as checks pending, saying that it awaits approval, and SHALL NOT be recorded as passed because other checks passed. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 
 - **WHEN** a PR has a check in progress
 - **THEN** its unit is recorded as checks pending
+
+#### Scenario: CI awaits approval
+
+- **WHEN** GitHub holds a PR's workflow runs until the maintainer approves them
+- **THEN** its unit is recorded as checks pending, and the record says the CI awaits approval
+
+#### Scenario: The branch ends in a marker
+
+- **WHEN** a unit's branch ends in the marker of a failed repair
+- **THEN** the CI of the change below the marker is read, not that of the marker
 
 #### Scenario: The check results can't be read
 
