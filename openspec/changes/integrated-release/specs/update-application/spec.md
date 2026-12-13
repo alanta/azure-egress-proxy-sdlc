@@ -30,6 +30,11 @@ When the applier's `go mod tidy` raises a module's `go` directive from one Go li
 
 Each run SHALL build the integration from the commit of `main` that the scan described, in a disposable checkout. Each unit's change SHALL be made on the integration's state so far, the commit it was built on: the scanned commit with every earlier unit that joined, as `update-integration` decides. Nothing from an earlier run's branch SHALL carry over into a change, apart from a unit that `update-integration` keeps or carries.
 
+#### Scenario: A unit already has a branch
+
+- **WHEN** a unit's branch `sdlc/<unit>` from an earlier run exists on the fork, such as a unit PR's change or a marker, and `main` has moved since
+- **THEN** nothing of that branch is carried over, and the unit's change is made again on the integration's state from the newly scanned commit
+
 #### Scenario: A unit already has a change from an earlier run
 
 - **WHEN** a unit's change from an earlier run exists on the integration branch, and `main` has moved since
@@ -142,6 +147,31 @@ A repair SHALL count toward the agent's units per run like an apply. One the run
 
 - **WHEN** an agent's change raises a dependency that isn't the unit's target
 - **THEN** no repair is made, and the unit is left out with its marker
+
+#### Scenario: CI fails after a routine update
+
+- **WHEN** a routine unit has joined the integration, and the integration's CI on the fork fails
+- **THEN** the unit gets no repair of its own, and the integration repair and the search of `update-integration` handle the failure
+
+#### Scenario: CI is still running
+
+- **WHEN** the integration's CI on the fork has a check that is pending, or its checks can't be read
+- **THEN** no repair is made
+
+#### Scenario: Another app's check fails while CI awaits approval
+
+- **WHEN** the release PR has a failed check of another app, such as a code scanner, and its GitHub Actions CI awaits the maintainer's approval
+- **THEN** no repair is made, and the check is listed as unreadable, for the maintainer
+
+#### Scenario: The failed check's output can't be read
+
+- **WHEN** the integration's CI fails a check whose log GitHub doesn't give
+- **THEN** no unit is repaired for it, and the integration repair gets the check's name and group only
+
+#### Scenario: CI fails after a repair
+
+- **WHEN** a unit joined the integration with its repair, and the integration's CI then fails
+- **THEN** the unit gets no further repair, and the search of `update-integration` decides whether it is left out
 
 #### Scenario: The run gives the agent no more units
 

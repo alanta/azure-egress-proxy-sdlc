@@ -75,6 +75,11 @@ GitHub Actions SHALL run on the fork only under the guard: only the subject's CI
 - **WHEN** the integration's tip is identical to the branch already on the fork
 - **THEN** nothing is pushed, and CI isn't started again
 
+#### Scenario: Actions is enabled on the fork
+
+- **WHEN** GitHub says Actions is enabled on the fork, with only `ci.yml` and `release.yml` active, a read-only default workflow token, Actions unable to create or approve PRs, and no secrets, variables or environments
+- **THEN** the run pushes the branches whose content changed
+
 #### Scenario: Another workflow is active on the fork
 
 - **WHEN** GitHub says `deploy.yml` is active on the fork
@@ -85,6 +90,11 @@ GitHub Actions SHALL run on the fork only under the guard: only the subject's CI
 - **WHEN** GitHub's answer doesn't say whether the default workflow token is read-only
 - **THEN** nothing is pushed, and a permissions escalation names the setting
 
+#### Scenario: The kept branch can't be vouched for
+
+- **WHEN** `sdlc/integration` on the fork can't be read as groups of the system's units, as `update-integration` says
+- **THEN** nothing of it is kept, and the branch is rebuilt from the scanned commit before anything is pushed
+
 ### Requirement: Close PRs whose unit is gone
 
 On each run, the system SHALL close every open PR from its `sdlc/<unit>` branches, with a comment naming the release PR when there is one, or saying the units now go through the integration branch. It SHALL close the open release PR, with a comment giving the reason, when no unit it holds is still selected and the integration has no releasable commit to replace it with. A batch unit SHALL NOT count as gone while the batch window is closed.
@@ -94,17 +104,17 @@ On each run, the system SHALL close every open PR from its `sdlc/<unit>` branche
 - **WHEN** the PR of `security-go-golang.org-x-net` from `sdlc/security-go-golang.org-x-net` is open, and release PR #150 is open
 - **THEN** the unit PR is closed with a comment saying release PR #150 replaces it
 
-#### Scenario: Every update reached main another way
+#### Scenario: The fix was merged another way
 
-- **WHEN** the release PR holds only `go-proxy`, and `go-proxy` is no longer selected because `main` reached its targets
+- **WHEN** the release PR holds only `go-proxy`, and `go-proxy` is no longer selected because `main` reached its targets another way
 - **THEN** the release PR is closed, saying its updates are on `main` already
 
-#### Scenario: A batch unit outside the window
+#### Scenario: A batch PR outside the window
 
 - **WHEN** the release PR holds only a batch unit, and the run is outside the batch window
 - **THEN** the release PR is left as it is
 
-#### Scenario: The scan can't tell whether a unit is gone
+#### Scenario: The scan can't tell whether the unit is gone
 
 - **WHEN** a unit of the release PR isn't selected, but the open PRs couldn't all be listed, or the scan couldn't evaluate the unit's reason, look up one of its dependencies, or parse or read a file while one of them is missing
 - **THEN** the release PR is left open, and the record says why
@@ -117,6 +127,11 @@ When a release PR was closed without being merged, and the system didn't close i
 
 - **WHEN** the maintainer closed the release PR that held `go-proxy` and `gomod-minor-patch`, and both are selected again for the same targets
 - **THEN** neither joins the integration, both are recorded as closed by the maintainer with the PR, and a later release PR holds only other units
+
+#### Scenario: The maintainer closed the PR
+
+- **WHEN** the maintainer closed a unit's PR from before this change without merging it, and the unit is selected again for the same targets
+- **THEN** the unit doesn't join the integration, and it is recorded as closed by the maintainer with the PR and the targets compared
 
 #### Scenario: The targets changed
 
@@ -133,19 +148,34 @@ When a release PR was closed without being merged, and the system didn't close i
 - **WHEN** the release PR was closed without being merged, and who closed it, or the targets on its head, can't be read
 - **THEN** its units don't join the integration, and the record says what wasn't known
 
+#### Scenario: The system closed the PR
+
+- **WHEN** the system closed a unit PR or a release PR with its closing comment, because its units were gone or the release PR replaced it, and a unit it held is selected again
+- **THEN** the unit is handled as usual, and may join the integration
+
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of the integration's tip and of the prefix under test from the fork, the release dry run of the tip, and the checks of the open release PR from the subject, with the read-only credential, the latest run of each check name counting. Each SHALL be recorded as passed, failed, pending or unknown. CI that awaits the maintainer's approval SHALL be recorded as pending, saying so, and SHALL NOT be recorded as passed because other checks passed. A result that couldn't be read SHALL be recorded as unknown, with the reason, never as passed or pending.
+Each run SHALL read the check results of the integration's tip and of the prefix under test from the fork, the release dry run of the tip, and the checks of the open release PR from the subject, with the read-only credential, the latest run of each check name counting. Each SHALL be recorded as passed, failed, pending or unknown. CI that awaits the maintainer's approval SHALL be recorded as pending, saying so, and SHALL NOT be recorded as passed because other checks passed, nor as failed because another app's check failed. A result that couldn't be read SHALL be recorded as unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 
 - **WHEN** the integration's tip has a check in progress on the fork
 - **THEN** the integration's CI is recorded as pending, and it isn't releasable
 
-#### Scenario: The release PR's CI awaits approval
+#### Scenario: CI awaits approval
 
 - **WHEN** GitHub holds the release PR's workflow runs until the maintainer approves them
 - **THEN** the release PR's CI is recorded as pending, and the record says it awaits approval
+
+#### Scenario: Another app's check fails while CI awaits approval
+
+- **WHEN** GitHub holds the release PR's workflow runs until the maintainer approves them, and another app's check on the same commit failed
+- **THEN** the release PR's CI is recorded as pending, saying it awaits approval, not as failed, and the other app's check is listed as unreadable
+
+#### Scenario: The branch ends in a marker
+
+- **WHEN** a unit's branch `sdlc/<unit>` ends in a marker
+- **THEN** no CI is read on it: the run reads CI only on the integration's tip, the prefix under test and the release PR
 
 #### Scenario: The check results can't be read
 
@@ -161,7 +191,7 @@ Each run SHALL produce a prepare record conforming to a versioned schema, and a 
 - **WHEN** a run integrates one unit, leaves out another whose check failed, and finds no applier for a third
 - **THEN** the record and the report list all three, each with its position and outcome
 
-#### Scenario: The release PR can't be opened
+#### Scenario: The PR can't be opened
 
 - **WHEN** `sdlc/release` is pushed, but GitHub refuses to open the PR
 - **THEN** the record and the report give the release PR as delivery failed, with GitHub's answer, and the next run tries again

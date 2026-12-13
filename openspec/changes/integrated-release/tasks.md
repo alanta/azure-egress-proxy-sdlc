@@ -6,7 +6,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 1. Prerequisites
 
-- [ ] 1.1 Once `end-to-end-update` has merged, archive it in a PR of its own, then rebase this branch on `main`. Verify that `openspec validate integrated-release --strict` no longer says archive would refuse the `update-application` and `update-delivery` deltas.
+- [x] 1.1 Once `end-to-end-update` has merged, archive it in a PR of its own, then rebase this branch on `main`. Verify that `openspec validate integrated-release --strict` no longer says archive would refuse the `update-application` and `update-delivery` deltas.
 - [x] 1.2 The maintainer decides the questions in ADR-0003's categories (fork Actions, Go toolchain downloads, `python3` in the image, the agent's step budget), before groups 5 and 6 start. Verify that design.md records each as a decision with its reason and the options set aside, and that the specs and tasks follow it.
 - [ ] 1.3 Write the commands that apply the fork guard (design decision 8) in `docs/running-a-prepare.md`, and have the maintainer apply them to `alanta-factory/azure-egress-proxy` and `alanta-factory/azure-egress-proxy-scratch`. Verify through the API, with the machine token, that only `ci.yml` and `release.yml` are active, the default workflow token is read-only, Actions can't approve PRs, and there are no secrets, variables or environments.
 - [ ] 1.4 Open a PR on the subject, from a worktree branched from `origin/main`, that makes a snapshot build of `release.yml` run the `images` job with `push: false` instead of skipping it. The maintainer reviews it. Verify, on the scratch fork once 1.3 is done, that a dispatched snapshot builds every image and pushes none.
