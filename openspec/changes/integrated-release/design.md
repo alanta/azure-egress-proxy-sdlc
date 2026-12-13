@@ -194,7 +194,7 @@ The branch is force-pushed only when its tree or commits differ from the fork's.
 
 ### 8. The subject's CI and a release dry run run on the fork
 
-**CI.** The run keeps `sdlc/base` on the fork at the scanned commit, and one PR inside the fork, from `sdlc/integration` into `sdlc/base`. The subject's `ci.yml` runs on it through its own `pull_request` trigger, with its paths filtered against the scanned commit, as a PR to `main` would. No subject workflow changes for this. The fork's `main` is never written, so `ci.yml`'s and `allowlist.yml`'s `push` triggers never fire there. A second PR inside the fork, from `sdlc/trial` into `sdlc/base`, runs CI on a prefix during the search (decision 9).
+**CI.** The run keeps `sdlc/base` on the fork at the scanned commit, and one PR inside the fork, from `sdlc/integration` into `sdlc/base`. The subject's `ci.yml` runs on it through its own `pull_request` trigger, with its paths filtered against the scanned commit, as a PR to `main` would. No subject workflow changes for this. A run never writes the fork's `main`, so no run fires `ci.yml`'s `push` trigger there. A second PR inside the fork, from `sdlc/trial` into `sdlc/base`, runs CI on a prefix during the search (decision 9).
 
 **The release dry run.** Once CI is green on the integration's tip, the run dispatches `release.yml` on `sdlc/integration` with `snapshot: true` and no tag, unless a dry run for that commit exists. It builds the Linux binaries and uploads them as an artifact on the fork. GitHub requires a dispatched workflow to exist on the default branch; the fork's `main` has `release.yml`, and the run checks that.
 
@@ -202,8 +202,8 @@ The branch is force-pushed only when its tree or commits differ from the fork's.
 
 **Reading results.** The CI of a commit is read from the fork's check runs on that commit, with the scan's read-only token (a fine-grained token reads any public repository). The latest run of each check name counts. The dry run is the latest `workflow_dispatch` run of `release.yml` whose head commit is the tip. Each is passed, failed, pending or unknown, as CI results are today.
 
-**The guard** (maintainer's decision 1 below). GitHub can't enable Actions for one branch: it is on or off per repository, and each workflow can be disabled on its own. So the guard is a set of fork settings, applied once and checked by every run before it pushes:
-- Actions enabled, with only `ci.yml` and `release.yml` active: `deploy.yml` and `allowlist.yml` are disabled through the API, and `images.yml` is only called. Any other active workflow fails the guard.
+**The guard** (maintainer's decision 1 below). GitHub can't enable Actions for one branch: it is on or off per repository, and each workflow can be disabled on its own. So the guard is a set of fork settings, applied once and again after each sync of the fork's `main`, and checked by every run before it pushes:
+- Actions enabled, with only `ci.yml` and `release.yml` active: `deploy.yml`, `allowlist.yml` and `images.yml` are disabled through the API, and any other active workflow fails the guard. A disabled workflow can still be called: `ci.yml` was seen calling the disabled `images.yml` (run 49165783441 on `alanta-factory/azure-egress-proxy`), and `release.yml` calls it the same way;
 - the default workflow token is read-only, and Actions may not create or approve PRs;
 - the fork has no Actions secrets, variables or environments;
 - actions must be pinned to a full commit SHA, where GitHub offers that setting.
@@ -215,7 +215,7 @@ A run whose guard check fails, or can't read a setting, pushes nothing to the fo
 **Alternatives:**
 - **Add `workflow_dispatch` to `ci.yml` in the subject.** Its path filter would then compare with the fork's stale default branch. A subject change for less.
 - **Keep Actions off and rely on the release PR's CI on the subject.** Then the PR to `main` is the first place CI runs, which the maintainer ruled out.
-- **Keep the fork's `main` in step with the subject and target it.** Every sync would run `ci.yml` and `allowlist.yml` on the fork's `main`.
+- **Keep the fork's `main` in step with the subject and target it.** Every sync would run `ci.yml` on the fork's `main`, and register any new workflow as active until the guard is applied again.
 
 ### 9. A failed CI on the integration gets one repair, then a search for the unit that broke it
 

@@ -47,7 +47,7 @@ The script needs the system Python (`/usr/bin/python3`, with `python3-gi` and `g
 
 Each fork is set up once, as the machine account, so that:
 
-- Actions is enabled, and only `ci.yml` and `release.yml` are active workflows. `images.yml` stays active as well: it has only a `workflow_call` trigger, so it runs only when one of those two calls it. Every other workflow, `deploy.yml` and `allowlist.yml` in the subject, is disabled.
+- Actions is enabled, and only `ci.yml` and `release.yml` are active workflows. Every other workflow is disabled: `deploy.yml`, `allowlist.yml` and `images.yml` in the subject. `images.yml` has only a `workflow_call` trigger, and a disabled workflow can still be called, so `ci.yml` and `release.yml` still build the images with it. A PR's `ci.yml` was seen calling the disabled `images.yml` on the fork (run 49165783441).
 - The default workflow token is read-only, and Actions can't create or approve PRs.
 - Actions must be pinned to a full commit SHA (`sha_pinning_required`). The subject pins every action it uses, so this breaks none of them.
 - The fork has no Actions secrets, variables or environments.
@@ -67,9 +67,40 @@ scripts/with-github-token.py --with machine bash -c '
   gh api -X PUT "repos/$fork/actions/permissions" -F enabled=true -F sha_pinning_required=true'
 ```
 
-Second, GitHub registers a fork's workflows only after its owner accepts them in the browser. Signed in as the machine account, open the fork's Actions tab and choose "I understand my workflows, go ahead and enable them". The API has no equivalent: until then the fork lists no workflows, none can be disabled, and none runs. Accepting them makes every workflow active, so do the third step straight after.
+Second, register the fork's workflows. Until they are registered, the fork lists no workflows, none can be disabled, and none runs. Enabling Actions again or pushing another branch doesn't register them. GitHub registers them on a push to the default branch, when the default branch changes, or when the owner accepts them in the browser ("I understand my workflows, go ahead and enable them" on the Actions tab). A fork whose Actions were enabled through the API doesn't show that banner. This step makes a branch at `main`'s commit the default branch for a moment, which registers them without writing `main`. It is for a fork that lists no workflows yet:
 
-Third, disable every workflow but `ci.yml`, `release.yml` and `images.yml`:
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  fork=alanta-factory/azure-egress-proxy
+  set -euo pipefail
+  main=$(gh api "repos/$fork/commits/main" --jq .sha)
+  trap "gh api -X PATCH \"repos/\$fork\" -f default_branch=main --jq .default_branch; gh api -X DELETE \"repos/\$fork/git/refs/heads/register-workflows\" || true" EXIT
+  gh api -X POST "repos/$fork/git/refs" -f ref=refs/heads/register-workflows -f sha="$main" --jq .ref
+  gh api -X PATCH "repos/$fork" -f default_branch=register-workflows --jq .default_branch
+  for i in $(seq 1 30); do
+    n=$(gh api "repos/$fork/actions/workflows" --jq .total_count)
+    [ "${n:-0}" -gt 0 ] && break
+    sleep 5
+  done
+  gh api "repos/$fork/actions/workflows" --paginate --jq ".workflows[] | [.path, .state] | @tsv"
+  [ "${n:-0}" -gt 0 ] || { echo "workflows not registered; run this step again" >&2; exit 1; }'
+```
+
+On exit it switches the default branch back to `main` and deletes the branch. Registering makes every workflow active, so do the third step straight after.
+
+A workflow that reaches the fork's `main` later, such as when the maintainer syncs it, registers as active too, and a `push` trigger it has runs on that same push, before the third step can disable it. So check what a sync brings in before it, and run the third step and the read-back straight after.
+
+To tell whether an active workflow such as `ci.yml` is registered, dispatch it on a ref that doesn't exist. GitHub answers 404 `Not Found` when the workflow isn't registered, and 422 `No ref found for: ...` when it is. The ref must not exist: on a ref that does, a dispatch of `release.yml` would start a run.
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  fork=alanta-factory/azure-egress-proxy
+  gh api -X POST "repos/$fork/actions/workflows/ci.yml/dispatches" -f ref=no-such-ref'
+```
+
+Third, disable every workflow but `ci.yml` and `release.yml`:
 
 ```bash
 scripts/with-github-token.py --with machine bash -c '
@@ -80,13 +111,19 @@ scripts/with-github-token.py --with machine bash -c '
     --jq ".workflows[] | select(.state == \"active\") | .path")
   for path in $paths; do
     case "$path" in
-      .github/workflows/ci.yml|.github/workflows/release.yml|.github/workflows/images.yml) ;;
+      .github/workflows/ci.yml|.github/workflows/release.yml) ;;
       *) echo "disabling $path"; gh api -X PUT "repos/$fork/actions/workflows/${path##*/}/disable" ;;
     esac
   done'
 ```
 
-For the scratch repository, set `fork=alanta-factory/azure-egress-proxy-scratch`. The scratch repository keeps only `ci.yml`, so it has nothing to disable, and no `release.yml` to run a dry run with.
+For the scratch repository, set `fork=alanta-factory/azure-egress-proxy-scratch` in each step. The scratch repository has `ci.yml` from the subject; [alanta/azure-egress-proxy-scratch#29](https://github.com/alanta/azure-egress-proxy-scratch/pull/29) adds `release.yml` and `images.yml`, and it has none of the others. A dry run there needs `release.yml` on the fork's `main`. Once #29 has merged, sync the fork's `main` as the machine account, then run the third step and the read-back:
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  gh api -X POST repos/alanta-factory/azure-egress-proxy-scratch/merge-upstream -f branch=main'
+```
 
 Then read every setting back:
 
@@ -94,8 +131,10 @@ Then read every setting back:
 scripts/with-github-token.py --with machine bash -c '
   export GH_TOKEN="$SDLC_MACHINE_TOKEN"
   fork=alanta-factory/azure-egress-proxy
+  echo "default branch: $(gh api "repos/$fork" --jq .default_branch)"
   gh api "repos/$fork/actions/permissions"; echo
   gh api "repos/$fork/actions/permissions/workflow"; echo
+  gh api "repos/$fork/actions/permissions/fork-pr-contributor-approval"; echo
   gh api "repos/$fork/actions/workflows" --paginate --jq ".workflows[] | [.path, .state] | @tsv"
   for what in actions/secrets actions/variables environments dependabot/secrets; do
     echo "$what: $(gh api "repos/$fork/$what" --jq .total_count)"
@@ -103,7 +142,7 @@ scripts/with-github-token.py --with machine bash -c '
   gh run list -R "$fork" -L 5'
 ```
 
-The guard holds when the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml`, `release.yml` (where the fork has it) and `images.yml` as `active`, and every other workflow as `disabled_manually`; and each count is 0. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
+The guard holds when the default branch is `main`; the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml` and `release.yml` (where the fork's `main` has it) as `active`, and every other workflow, `images.yml` included, as not active (`disabled_manually` after the third step); and each count is 0. An empty list means the workflows aren't registered yet (the second step). The third answer, `"approval_policy":"first_time_contributors"`, is GitHub's default for PRs from other forks; it is read back to see that it is unchanged, and a run doesn't check it. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
 
 ## Running it
 
