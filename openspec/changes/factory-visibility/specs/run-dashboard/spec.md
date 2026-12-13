@@ -20,7 +20,7 @@ Shows the history of prepare runs on the maintainer's machine, so that how the f
 
 ### Requirement: Show outcomes, cost, repairs, CI and PRs over time
 
-For each subject, the dashboard SHALL show per run: the count of units per outcome, the agent's cost and the 30-day spend against the cap, the repairs made and how they ended, the CI states read, and the items that needed the maintainer per category. It SHALL show the PRs from the latest record that holds their states: open, merged and closed, merges over time and time to merge, the release PR included. It SHALL list the runs, newest first, each linked to its report.
+For each subject, the dashboard SHALL show per run: the count of units per outcome, the agent's cost against the run's spend cap and the units it deferred, the repairs made and how they ended, the CI states read, and the items that needed the maintainer per category. It SHALL show the PRs from the latest record that holds their states: open, merged and closed, merges over time and time to merge, the release PR included. It SHALL list the runs, newest first, each linked to its report.
 
 #### Scenario: Agent cost per run
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Say what needs the maintainer, and only that
 
-Each run SHALL derive from its prepare record alone, deterministically, the list of what waits on the maintainer, holding only these items: CI that awaits the maintainer's approval; PRs whose CI passed, to merge; PRs whose CI passed and whose unit is breaking or marked for review, to review; PRs whose CI passed and whose change adds a dependency the base doesn't have, to review; access the run was denied and hosts the proxy refused the agent, to fix; and agent steps not started for the spend cap, or because the spend couldn't be read. A PR SHALL be one item, of the first kind that applies in that order, naming every unit it holds. The terminal SHALL show the list at the end of the run, and the report SHALL show it right after its summary. An empty list SHALL say that nothing needs the maintainer.
+Each run SHALL derive from its prepare record alone, deterministically, the list of what waits on the maintainer, holding only these items: CI that awaits the maintainer's approval; PRs whose CI passed, to merge; PRs whose CI passed and whose unit is breaking or marked for review, to review; PRs whose CI passed and whose change adds a dependency the base doesn't have, to review; access the run was denied and hosts the proxy refused the agent, to fix; and agent steps not started for the run's spend cap. A PR SHALL be one item, of the first kind that applies in that order, naming every unit it holds. The terminal SHALL show the list at the end of the run, and the report SHALL show it right after its summary. An empty list SHALL say that nothing needs the maintainer.
 
 #### Scenario: CI awaits approval
 

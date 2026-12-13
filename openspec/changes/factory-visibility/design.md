@@ -26,7 +26,7 @@ Measured against two needs: (a) diagnose a failure after the fact without runnin
 | Timing | `prepared_at` only | Where a run spends its time; slow steps across runs | A timing per step, from the progress reporter (decision 1) |
 | Decisions | Selection reasons in the scan record; branch state, deferral reasons, repair state and outcome in the prepare record; grouping and ordering in code | Why a unit was selected, skipped, grouped, deferred or held, in one place | A decision trace in the record, shown per unit (decision 5) |
 | PRs | Each unit's PR as of this run; PRs the run closed | Merges and time to merge; PRs closed outside a run show as "no longer seen" | Every machine-account PR's state and times, each run (decision 7) |
-| Agent spend | Cost per step | Spend over time against a limit | A 30-day spend cap read from the records (decision 8) |
+| Agent spend | Cost per step | A limit, and the run's total against it | A per-run spend cap of $5 (decision 8) |
 | Scan output | `record.json`, `report.md` | Enough today | Unchanged |
 
 Everything added stays in the gitignored run directory. Nothing secret or non-public is logged: every kept file goes through the same redaction as the proxy log, and none is ever published, put in a commit, a PR or the status issue.
@@ -158,13 +158,13 @@ After closing gone PRs, the run lists the subject's PRs whose head is on the mac
 
 The dashboard then counts merges and time to merge from the latest record, instead of "no longer seen" (decision 15). The release PR of `green-update-prs` is one of these PRs, so it is measured the same way.
 
-### 8. Agent spend is capped over 30 days
+### 8. Agent spend is capped per run
 
-Before each agent step, apply or repair, the run works out the agent's spend over the last 30 days: the cost of every agent step with `this_run` in the subject's prepare records under the runs directory whose `prepared_at` is within 30 days, this run's steps so far included. A step whose cost is unknown counts at its budget (`MAX_BUDGET_USD`), never as free. If that spend plus the step's budget would pass the cap, the step isn't started: the unit is deferred with decision `spend_cap`, and "what needs you" says so (decision 9). If a record in the window can't be read, the spend is unknown, and no agent step starts, with the unreadable path in the decision; that keeps a broken file from hiding spend.
+The maintainer decided the cap: $5 of agent cost per prepare run, in total. Before each agent step, apply or repair, the run adds up the cost of this run's agent steps so far; a step whose cost is unknown counts at the budget it was given, never as free. The step starts only when at least `MIN_STEP_USD` ($0.50) of the cap is left, and its `--max-budget-usd` is the smaller of the per-step budget ($5) and what is left, so Claude Code's own budget stop keeps the run's total within the cap. A step that doesn't start defers its unit with decision `spend_cap`, and "what needs you" says so (decision 9).
 
-The cap is `--agent-spend-cap` in dollars, default $50 per 30 days, and the record holds it with the spend read. The existing per-step budget ($5) and agent unit limit per run stay as they are.
+The cap is `--agent-spend-cap` in dollars, default 5, and the record's `spend` holds the cap, this run's spend, and the units deferred for it. The agent unit limit per run stays as it is. With a $5 cap, a first agent step can use the whole budget, so a run often has room for one agent step; the dashboard shows how often the cap defers units (decision 15).
 
-The records are the factory's own output on the maintainer's machine; a deleted run directory lowers the counted spend. That is accepted: the cap is a guard against runaway cost, not accounting.
+The cap is per run because runs are started by hand, and the run is the unit the maintainer approves spend for. It needs no other run's record, so nothing outside the run can make it unknown.
 
 ### 9. "What needs you" follows the autonomy policy
 
@@ -177,7 +177,7 @@ The records are the factory's own output on the maintainer's machine; a deleted 
 | `review_breaking` | breaking or functional | a PR whose CI passed and whose unit is breaking or marked `[needs review]` | review it, then merge or close it |
 | `review_supply_chain` | supply chain | a PR whose CI passed and whose check lists a dependency the base doesn't have (a transitive change without `from`) | review the new dependencies, then merge or close it |
 | `permission` | permissions and tokens | an access the run was denied (401 or 403) on a push, a PR, a CI read, the PR states or the status issue; or hosts the proxy refused the agent | fix the token or permission, or decide on the hosts (named in the local report only) |
-| `spend` | spend | a unit deferred by `spend_cap`, or spend that couldn't be read | raise the cap, or let them wait |
+| `spend` | spend | a unit deferred by `spend_cap` | raise the cap for a run, or let them wait for the next run |
 
 The review kinds take the place of `merge` for their PR; one PR is one item, naming its units when several share it. Items are grouped by kind in that order.
 
@@ -214,7 +214,7 @@ The new version is the current one plus:
 - `decisions` (decision 5);
 - `access_denied` (decision 9);
 - `prs` and `prs_state` (decision 7);
-- `spend`: the cap, the 30-day spend read (or unknown with the unreadable paths), and this run's spend;
+- `spend`: the cap, this run's spend (with the count of steps counted at their budget because their cost is unknown), and the units deferred for the cap;
 - `status_issue`: `state` (`opened`, `updated`, `unchanged`, `left_closed`, `skipped`, `not_done`, `failed`), `issue` (number and URL) when one was found or opened, `reason` for `not_done` and `failed` (tokens redacted, cut like other details), `duplicates` (other open status issues), `needs` (the keys of this run's "what needs you" items, for the next run's comparison, decision 12) and `commented` (whether a comment was added);
 - on an agent step: `files` (the paths of decision 3, relative to the run directory, none absolute or with `..`), `cut` per file, `tool_calls`, `started_at` and `seconds`;
 - on a step that ran a command or read a log: `outputs` (decision 4);
@@ -283,7 +283,7 @@ The body is kept under 60,000 characters (GitHub's limit is 65,536): "what needs
 
 For each subject, newest run first:
 - **Outcomes over time:** a stacked bar per run of the units per outcome.
-- **Agent cost:** per run, the sum of `cost_usd` of the agent steps with `this_run`, and the count of agent steps whose result is an error without a cost, shown as unknown; the 30-day spend against the cap.
+- **Agent cost:** per run, the sum of `cost_usd` of the agent steps with `this_run`, and the count of agent steps whose result is an error without a cost, shown as unknown; the run's spend against its cap, and the units the cap deferred.
 - **Repairs:** per run, the repairs by state; and per repair, whether a later run read that unit's CI as passed on a branch that carries a repair ("followed by green CI"), failed, or hasn't yet.
 - **CI:** per run, the units by CI state; the pass rate is passed over passed plus failed, with pending, `not_started` and unknown counted beside it, never in it.
 - **PRs:** from the latest record's `prs`: open, merged and closed, merges per week, and time to merge (median and slowest), the release PR included. For records without `prs`, a PR seen earlier and in neither list of the latest is "no longer seen (merged, or closed outside a run)", never merged.
@@ -308,7 +308,8 @@ The HTML is generated with the standard library: every value through `html.escap
 - [Stream output changes how the result is read] → The result is still the strict, session-checked JSON of today, taken only from the stream's last line. Tests feed streams with no result, a fake result mid-stream, an oversized line and a timeout.
 - [The tool call counts come from the agent's stream] → They are counts, shown on the dashboard, and decide nothing. A name that isn't plainly a tool name counts as `other`.
 - [The CI wait adds up to a minute per pushed unit] → It is timed, so the dashboard shows the cost; the alternative (one pass at the end) is noted in decision 6.
-- [The spend cap blocks all agent steps when one record is unreadable] → It says so in "what needs you", with the path; deleting or fixing the file unblocks it. Unknown spend is not treated as none.
+- [A $5 cap per run leaves room for about one agent step] → That is the maintainer's decision; deferred units say so in "what needs you" and run first in a later run, and the dashboard counts how often the cap defers.
+- [A step's cost is unknown after an error] → It counts at its full budget, so unknown spend never lets the run pass the cap.
 - [The status issue is public, and states which security units have no PR yet] → The information is derived from the public code and public advisories, and the issue holds nothing from Dependabot alerts.
 - [The machine token now writes issues and comments on the subject, beyond the fork and PRs that ADR-0001 names] → The token already has the scope; the use is limited to the one issue the account authors, found by author and marker. The README's decisions say so. If the subject later restricts interactions, the issue fails and the record says so, as a `permission` item.
 - [A comment per new need could get noisy] → Only new keys comment, one comment per run at most; the factory holds everything outside the policy without asking.
@@ -317,7 +318,7 @@ The HTML is generated with the standard library: every value through `html.escap
 ## Migration Plan
 
 - Ship behind no flag: the first run after the change writes the new record version, the short report, the logs and evidence, updates every open PR body once, and opens the status issue (on the scratch repository first, then the subject).
-- Rollback: `--no-status-issue` stops the issue; `--agent-spend-cap` can be raised; reverting the change returns to the previous record version, which the old code writes as before. A status issue left behind can be closed by the maintainer.
+- Rollback: `--no-status-issue` stops the issue; `--agent-spend-cap` can be raised for a run; reverting the change returns to the previous record version, which the old code writes as before. A status issue left behind can be closed by the maintainer.
 
 ## Decisions on the earlier open questions
 
@@ -332,4 +333,4 @@ Decided under the autonomy policy; none is a security or permission item.
 
 ## Open questions
 
-1. **The spend cap's default.** Agent spend above a cap is the maintainer's to decide, so the default is theirs to confirm. *Recommended:* $50 per 30 days, ten times the per-step budget: the first runs cost a few dollars each, so a cap at that level only bites on runaway use. Choosing another value changes a constant and the docs, not the design.
+None. The spend cap, the last one, was decided by the maintainer: $5 of agent cost per prepare run (decision 8).

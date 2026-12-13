@@ -1,25 +1,25 @@
 ## ADDED Requirements
 
-### Requirement: Cap the agent's spend over 30 days
+### Requirement: Cap the agent's spend per run
 
-Before each agent step, apply or repair, the run SHALL work out the agent's spend over the last 30 days from the subject's prepare records on the machine, this run's steps included, counting a step of unknown cost at its budget. When that spend plus the step's budget would pass the cap, the step SHALL NOT start, and its unit SHALL be recorded as deferred for the spend cap. When a record within the 30 days can't be read, the spend SHALL be unknown, and no agent step SHALL start. The record SHALL hold the cap and the spend read.
+A prepare run SHALL keep the agent's total cost within a cap, $5 unless the run says otherwise. Before each agent step, apply or repair, the run SHALL add up this run's agent cost so far, counting a step of unknown cost at the budget it was given. The step SHALL start only when at least a set minimum of the cap is left, with a budget no larger than what is left. A step that doesn't start SHALL defer its unit for the spend cap. The record SHALL hold the cap, the run's spend and the units deferred for it.
 
-#### Scenario: Below the cap
+#### Scenario: The first agent step
 
-- **WHEN** the agent spent $20 in the last 30 days, the cap is $50 and a step's budget is $5
-- **THEN** the step starts
+- **WHEN** a run with the $5 cap reaches its first agent step
+- **THEN** the step starts with a budget of $5
 
-#### Scenario: The cap would be passed
+#### Scenario: Some of the cap left
 
-- **WHEN** the agent spent $47 in the last 30 days, the cap is $50 and a step's budget is $5
-- **THEN** the step doesn't start, the unit is deferred for the spend cap, and what needs the maintainer says so
+- **WHEN** the run's agent steps so far cost $3.20, and the cap is $5
+- **THEN** the next step starts with a budget of $1.80
+
+#### Scenario: The cap is used up
+
+- **WHEN** the run's agent steps so far cost $4.80, and the cap is $5
+- **THEN** the next step doesn't start, its unit is deferred for the spend cap, and what needs the maintainer says so
 
 #### Scenario: A step whose cost is unknown
 
-- **WHEN** an earlier agent step in the window ended in an error without a cost
-- **THEN** it counts at its budget, never as free
-
-#### Scenario: An unreadable record
-
-- **WHEN** a prepare record within the 30 days can't be read
-- **THEN** no agent step starts, and what needs the maintainer says the spend couldn't be read, naming the record
+- **WHEN** an earlier agent step of the run ended in an error without a cost, after being given $5
+- **THEN** it counts as $5, never as free, and no further step starts
