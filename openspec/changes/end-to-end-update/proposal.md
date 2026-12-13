@@ -17,13 +17,13 @@ It builds on `update-selection`, which decides the units.
   - **Where:** in a container that holds no credential for GitHub or the subject. Its network access is limited to the model's API and the package registries the build needs.
   - **What it gets:** the unit, the diff so far, and build, test or CI output. No upstream release notes yet.
   - **What it can't do:** push. Its result goes through the same check as any other.
-- **Check.** The branch is scanned again, and must satisfy two things: every target of the unit is reached, and no other dependency changed. One diff-policy rule applies: a change under `.github/workflows/` or `infra/` gets a "needs review" label. A unit that fails the check isn't pushed, and the report says why.
+- **Check.** The branch is scanned again, and must satisfy two things: every target of the unit is reached, and no other declared dependency changed. A diff policy marks a change "needs review" when it touches a file that steers the build, CI or resolution (the paths in design decision 4). A unit that fails the check isn't pushed, and the report says why.
 - **Deliver.**
   - **Branch:** each unit's branch is rebuilt from `main` and pushed to the fork with the machine account's token, but only when its content changed.
   - **Draft PR:** each unit has one draft PR on the subject. Its body comes from the record: the reason, the evidence, the check result, and whether an agent made changes.
   - **Closing:** a PR is closed when its unit is no longer selected. The exception is a batch PR outside the batch window, which stays open unchanged.
 - **CI results.** The next run reads each open PR's check results into the record, and starts the repair for a red one.
-- **Prepare record and report.** For each unit, the outcome is one of: checks passed, checks failed, checks pending, apply failed, check failed, or no applier yet. The record links each PR, and says which steps were deterministic and which were the agent's.
+- **Prepare record and report.** For each unit, the outcome is one of: checks passed, checks failed, checks pending, checks unknown, apply failed, check failed, no applier yet, or delivery failed. The record links each PR, and says which steps were deterministic and which were the agent's.
 - **Out of scope**, for the improvement rounds that follow:
   - reading release notes, and the structured facts the agent would get from them;
   - more than one repair attempt;
@@ -45,9 +45,9 @@ None. The scan and the selection are used as they are.
 
 - **Code:** a `prepare` command, the generic applier, the agent step, the check, and delivery through the GitHub API. Also a prepare record schema and its report.
 - **Credentials:**
-  - **The machine account's classic token** (`public_repo`), kept in the keyring like the scan's token. It only pushes to the machine account's fork and opens PRs.
+  - **The machine account's classic token** (`repo` and `workflow`), kept in the keyring like the scan's token. `workflow` is needed to push changes under `.github/workflows/`, and GitHub's form forces `repo` with it. The account owns only its fork and is no collaborator anywhere, so the token can only write there; the system uses it to push to the fork and to open and close PRs.
   - **A Claude Code token** from `claude setup-token` on the maintainer's subscription, for the agent's container, kept in the keyring. It can only make model requests.
   - The scan's read-only token is unchanged, but it needs `Pull requests: read` again to read the PRs and their checks.
 - **Subject:** for the first time, the system opens PRs on the subject, always as drafts and from the fork. A maintainer approves the first CI run of the machine account.
-- **Prerequisites the maintainer sets up:** the machine account, its fork and token, and the Claude Code token.
+- **Prerequisites the maintainer sets up:** the machine account, its fork with GitHub Actions disabled (so nothing pushed there runs with the fork's token), its token, and the Claude Code token.
 - **Docs:** a how-to for running a prepare and reading its report, next to [running-a-scan.md](../../../docs/running-a-scan.md).

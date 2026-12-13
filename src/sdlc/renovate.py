@@ -1,8 +1,9 @@
 """Run Renovate in lookup mode and turn its report into inventory entries and candidates.
 
 Renovate only reads: it runs on the scan's throwaway checkout with `--dry-run=lookup`, and
-the token it gets can only read. Its report file, not its log, is the contract (see
-docs/tooling-spike.md).
+the token it gets can only read. The check of a change runs it with `--dry-run=extract`
+instead, which reads the declarations without asking any registry. Its report file, not its
+log, is the contract (see docs/tooling-spike.md).
 """
 
 import json
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc.native import go_require_line
+from sdlc.subject import SAFE, child_env, git_env
 
 VERSION = "44.264.1"
 IMAGE = (
@@ -75,11 +77,24 @@ def scan_config() -> Path:
     return Path(str(files("sdlc").joinpath("config/scan.renovate.json5")))
 
 
-def run(checkout: Path, *, policy: str | None = None, token: str | None = None) -> dict:
+MODES = ("lookup", "extract")
+
+
+def run(
+    checkout: Path,
+    *,
+    policy: str | None = None,
+    token: str | None = None,
+    mode: str = "lookup",
+) -> dict:
     """Run Renovate on a copy of the checkout, with exactly this policy, and return its report.
 
-    Each run gets its own copy, so runs with different policies can't see each other's.
+    Each run gets its own copy, so runs with different policies can't see each other's. In
+    `extract` mode Renovate only reads the declarations: the report has the same entries, in
+    the same order, without lookups.
     """
+    if mode not in MODES:
+        raise ValueError(f"not a Renovate dry-run mode: {mode!r}")
     with tempfile.TemporaryDirectory(prefix="sdlc-renovate-") as work:
         subject = Path(work) / "subject"
         shutil.copytree(checkout, subject, symlinks=True)
@@ -114,7 +129,7 @@ def run(checkout: Path, *, policy: str | None = None, token: str | None = None) 
             "--workdir",
             "/usr/src/app",
         ]
-        env = dict(os.environ)
+        env = child_env()
         if token:
             # Passed by name, so the value never appears on a command line.
             env["GITHUB_COM_TOKEN"] = token
@@ -123,7 +138,7 @@ def run(checkout: Path, *, policy: str | None = None, token: str | None = None) 
             IMAGE,
             "renovate",
             "--platform=local",
-            "--dry-run=lookup",
+            f"--dry-run={mode}",
             "--report-type=file",
             "--report-path=/out/report.json",
         ]
@@ -201,6 +216,7 @@ def validate(policy: str) -> list[str]:
                 "--no-global",
                 "/policy/renovate.json5",
             ],
+            env=child_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -235,9 +251,9 @@ def validator_problems(log: str) -> list[str]:
 
 def _git(cwd: Path, *args: str) -> None:
     subprocess.run(  # noqa: S603 - fixed git command
-        ["git", *args],  # noqa: S607 - git from PATH
+        ["git", *SAFE, *args],  # noqa: S607 - git from PATH
         cwd=cwd,
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        env=git_env(),
         check=True,
         capture_output=True,
     )

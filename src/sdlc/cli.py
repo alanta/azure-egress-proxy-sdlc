@@ -1,17 +1,22 @@
 """Command-line entry point: `sdlc <command>`."""
 
 import argparse
+import json
 import os
+import re
 import sys
 import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sdlc import (
+    closing,
     consistency,
     coverage,
+    deliver,
     dependabot,
     govulncheck,
     lifecycle,
@@ -22,9 +27,20 @@ from sdlc import (
     renovate,
     selection,
 )
+from sdlc import prepare as preparing
+from sdlc.prepare import MAX_AGENT_UNITS
+from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
+from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_report import render as render_prepare
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
+
+READ_TOKEN_ENV = "SDLC_GITHUB_TOKEN"  # noqa: S105 - a variable name
+MACHINE_TOKEN_ENV = "SDLC_MACHINE_TOKEN"  # noqa: S105 - a variable name
+CLAUDE_TOKEN_ENV = "SDLC_CLAUDE_TOKEN"  # noqa: S105 - a variable name
+FORK_ACCOUNT = "SDLC_FORK_ACCOUNT"
+DEFAULT_FORK_ACCOUNT = "alanta-factory"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,6 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
+    scan_help = {
+        "--repo": "Subject repository, as owner/name.",
+        "--ref": "Branch, tag or commit to scan (default: main).",
+        "--trial-policy": "Update policy to use instead of the one in the subject, "
+        "for trying one out.",
+        "--out": "Where to write the record and report, each scan in "
+        "<out>/<owner>/<name>/<commit>/<time>/ (default: runs).",
+    }
     scan = commands.add_parser(
         "scan",
         help="Scan a pinned revision of a subject repository for dependencies and updates.",
@@ -45,35 +69,244 @@ def build_parser() -> argparse.ArgumentParser:
             "use the read-only token in SDLC_GITHUB_TOKEN when it is set."
         ),
     )
-    scan.add_argument("--repo", required=True, help="Subject repository, as owner/name.")
-    scan.add_argument(
-        "--ref", default="main", help="Branch, tag or commit to scan (default: main)."
+    scan.add_argument("--repo", required=True, help=scan_help["--repo"])
+    scan.add_argument("--ref", default="main", help=scan_help["--ref"])
+    scan.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    scan.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
+
+    prepare = commands.add_parser(
+        "prepare",
+        help="Scan, then prepare the selected updates as draft PRs from the machine account.",
+        description=(
+            "Run the scan exactly as `sdlc scan` does, then prepare the units it selected: "
+            "apply each routine unit, give each breaking unit to the agent in its sandbox, "
+            "check the change, push its branch sdlc/<unit> to the machine account's fork, and "
+            "open or update its draft PR on the subject. "
+            "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
+            f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
+            f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
+        ),
     )
-    scan.add_argument(
-        "--trial-policy",
-        type=Path,
-        help="Update policy to use instead of the one in the subject, for trying one out.",
+    for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
+        prepare.add_argument(name, **option, help=scan_help[name])
+    prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    prepare.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
+    prepare.add_argument(
+        "--fork-account",
+        default=os.environ.get(FORK_ACCOUNT, DEFAULT_FORK_ACCOUNT),
+        help=f"The machine account that owns the fork (default: ${FORK_ACCOUNT}, "
+        f"else {DEFAULT_FORK_ACCOUNT}).",
     )
-    scan.add_argument(
-        "--out",
-        type=Path,
-        default=Path("runs"),
-        help="Where to write the record and report, each scan in "
-        "<out>/<owner>/<name>/<commit>/<time>/ (default: runs).",
+    prepare.add_argument(
+        "--agent-unit",
+        action="append",
+        metavar="UNIT",
+        help="Give the agent only this unit: a breaking unit that needs a change, or the "
+        "repair of a unit whose CI failed; repeat for more. The agent's other work is deferred "
+        "to a later run. Without it, the agent gets every breaking unit and repair.",
+    )
+    prepare.add_argument(
+        "--max-agent-units",
+        type=_count,
+        default=MAX_AGENT_UNITS,
+        metavar="N",
+        help="Give the agent at most N units in this run, breaking units and repairs, in the "
+        f"selection's order (default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a "
+        "later run.",
     )
     return parser
+
+
+def _count(value: str) -> int:
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a count of units")
+    return int(value)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "scan":
         return scan(args.repo, args.ref, args.trial_policy, args.out)
+    if args.command == "prepare":
+        agent_units = frozenset(args.agent_unit) if args.agent_unit is not None else None
+        return prepare(
+            args.repo,
+            args.ref,
+            args.trial_policy,
+            args.out,
+            args.fork_account,
+            agent_units,
+            args.max_agent_units,
+        )
     return 2
 
 
 def scan(
     repository: str, ref: str, trial_policy: Path | None = None, out: Path = Path("runs")
 ) -> int:
+    return run_scan(repository, ref, trial_policy, out).code
+
+
+def prepare(
+    repository: str,
+    ref: str,
+    trial_policy: Path | None,
+    out: Path,
+    fork_account: str,
+    agent_units: frozenset[str] | None = None,
+    max_agent_units: int = MAX_AGENT_UNITS,
+) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
+        print(
+            f"error: {fork_account!r} is not a GitHub account name; nothing was scanned "
+            "or written.",
+            file=sys.stderr,
+        )
+        return 1
+    missing = [
+        name
+        for name in (READ_TOKEN_ENV, MACHINE_TOKEN_ENV, CLAUDE_TOKEN_ENV)
+        if not os.environ.get(name, "").strip()
+    ]
+    if missing:
+        print(
+            f"error: {', '.join(missing)} not set; nothing was scanned or written. "
+            "scripts/with-github-token.py --with machine,claude sets them from the keyring.",
+            file=sys.stderr,
+        )
+        return 1
+    scanned = run_scan(repository, ref, trial_policy, out)
+    record_path, record = scanned.record_path, scanned.record
+    if scanned.code or record_path is None or record is None:
+        return scanned.code or 1
+    name = repository.split("/")[1]
+    units: list[dict] = []
+    tokens = tuple(
+        os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
+    )
+    gone: dict = {
+        "closing": {"state": "not_done", "reason": "the run stopped before it got there"},
+        "closed_prs": [],
+        "batch_prs_left_open": [],
+        "prs_not_closed": [],
+    }
+    try:
+        unexpected = prepare_units(
+            repository,
+            ref,
+            record,
+            scanned.policy,
+            fork_account,
+            units,
+            gone,
+            agent_units,
+            max_agent_units,
+        )
+    except Exception as error:
+        message = deliver.redact(str(error), *tokens)
+        if not units:
+            # No unit was reached, so nothing was pushed.
+            print(f"error: {message}; no prepare record written", file=sys.stderr)
+            return 1
+        # A unit done may have pushed and opened a PR: the record says what is on GitHub.
+        print(f"error: {message}; the units not reached are recorded as stopped", file=sys.stderr)
+        done = {unit["name"] for unit in units}
+        units += [
+            preparing.stopped_by(unit, error, tokens)
+            for unit in record["selection"]["units"]
+            if unit["name"] not in done
+        ]
+        unexpected = ["the run"]
+    prepared = {
+        "schema_version": PREPARE_SCHEMA_VERSION,
+        "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
+        "subject": {"repository": repository},
+        "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
+        "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "units": units,
+        **gone,
+    }
+    problems = validate_prepare_record(prepared)
+    if problems:
+        print("error: the prepare record fails its schema:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        # What was pushed and opened is kept for whoever looks into it.
+        kept = record_path.with_name("prepare.invalid.json")
+        try:
+            kept.write_text(json.dumps(prepared, indent=2) + "\n")
+            print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
+        except OSError as error:
+            print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
+        return 1
+    json_path = record_path.with_name("prepare.json")
+    report_path = record_path.with_name("prepare.md")
+    try:
+        json_path.write_text(json.dumps(prepared, indent=2) + "\n")
+        report_path.write_text(render_prepare(prepared))
+    except OSError as error:
+        print(f"error: {error}; no prepare record written", file=sys.stderr)
+        return 1
+    print(f"prepare record: {json_path}")
+    print(f"prepare report: {report_path}")
+    if unexpected:
+        print(f"error: an unexpected error stopped {', '.join(unexpected)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+@dataclass(frozen=True)
+class Scanned:
+    """The scan's exit code, and the record's path and content and the policy's baseline text
+    when the record was written."""
+
+    code: int
+    record_path: Path | None = None
+    record: dict | None = None
+    policy: str | None = None
+
+
+def prepare_units(
+    repository: str,
+    ref: str,
+    record: dict,
+    policy_text: str | None,
+    fork_account: str,
+    entries: list[dict],
+    gone: dict,
+    agent_units: frozenset[str] | None = None,
+    max_agent_units: int = MAX_AGENT_UNITS,
+) -> list[str]:
+    """Take each unit the scan selected through apply, check and delivery, adding its entry
+    to `entries`, then close the PRs of units that are gone, updating `gone`; return the
+    units and PRs an unexpected error stopped."""
+    run = preparing.Run(
+        scan=record,
+        policy=policy_text,
+        fork=deliver.fork_for(repository, fork_account),
+        base=ref,
+        machine_token=os.environ[MACHINE_TOKEN_ENV].strip(),
+        read_token=os.environ[READ_TOKEN_ENV].strip(),
+        claude_token=os.environ[CLAUDE_TOKEN_ENV].strip(),
+        agent_units=agent_units,
+        max_agent_units=max_agent_units,
+    )
+    revision = Revision(repository, ref, record["subject"]["commit"])
+    with checkout(revision, history=True) as path:
+        preparing.prepare_units(path, run, entries=entries)
+        gone.update(closing.close_gone(path, run))
+    for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):
+        for pr in gone[entries_of]:
+            print(f"PR #{pr['pr']['number']} of {pr['unit']}: {kind}, {pr['reason']}")
+    for pr in gone["batch_prs_left_open"]:
+        print(f"PR #{pr['pr']['number']} of {pr['unit']}: left open, the batch window is closed")
+    if gone["closing"]["state"] == "not_done":
+        print(f"no PR was closed: {gone['closing']['reason']}")
+    return run.unexpected
+
+
+def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:
+    """The scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
         print(f"{repository}@{ref} is {revision.commit}")
@@ -162,7 +395,7 @@ def scan(
             gaps += lifecycles.gaps
     except (SubjectError, renovate.RenovateError, policy.PolicyError) as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1
+        return Scanned(1)
 
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -211,20 +444,20 @@ def scan(
         for problem in error.problems:
             print(f"  {problem}", file=sys.stderr)
         print_kept(error, "invalid")
-        return 1
+        return Scanned(1)
     except outputs.Unrendered as error:
         print(f"error: {error}; no report was written", file=sys.stderr)
         traceback.print_exception(error.error, file=sys.stderr)
         print_kept(error, "valid")
-        return 1
+        return Scanned(1)
     except OSError as error:
         print(f"error: {error}; no record written", file=sys.stderr)
-        return 1
+        return Scanned(1)
     print(f"record: {record_path}")
     print(f"report: {report_path}")
     for line in summary(record):
         print(line)
-    return 0
+    return Scanned(0, record_path, record, subject_policy.baseline)
 
 
 def print_kept(error: outputs.Unwritten, what: str) -> None:

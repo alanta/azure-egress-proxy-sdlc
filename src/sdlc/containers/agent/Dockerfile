@@ -1,0 +1,45 @@
+# The agent's sandbox image (design decision 5): Claude Code, with the .NET SDK and the Go
+# toolchain the subject builds with. Every base is pinned by digest, and Claude Code by
+# version and the SHA-512 of its npm package, so this file names everything the image holds.
+# The system tags the image with a hash of this directory (src/sdlc/sandbox.py).
+
+# The Go toolchain: the release of native.py's golang:1.27-alpine, built for glibc.
+FROM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go
+
+# Claude Code's native binary for linux-x64, from its npm package. The hash is the package's
+# npm integrity value (sha512-FRGBI9JU...), written as hex.
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d AS claude
+RUN curl -fsSL -o /tmp/claude-code.tgz \
+        https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.336.tgz \
+    && echo "15118123d2547d7468120039105928fce902fe5df30d1c04411d37dafd136527b52aef9eb2d59734175b6cefefeee6602daf30fe348b422c49e781f061d9358b  /tmp/claude-code.tgz" \
+        | sha512sum -c - \
+    && tar -xzf /tmp/claude-code.tgz -C /tmp package/claude \
+    && install -m 0755 /tmp/package/claude /usr/local/bin/claude
+
+# The .NET SDK image of native.py, which also brings git and curl.
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=claude /usr/local/bin/claude /usr/local/bin/claude
+
+# The home directory takes every cache and Claude Code's own state. The sandbox runs the
+# image as the calling user, with a read-only root and a fresh volume here, so anyone may
+# write to it.
+RUN mkdir -m 1777 /home/agent /work
+
+ENV HOME=/home/agent \
+    PATH=/usr/local/go/bin:/home/agent/go/bin:$PATH \
+    GOPATH=/home/agent/go \
+    GOTOOLCHAIN=local \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_GENERATE_ASPNET_CERTIFICATE=false \
+    NUGET_CERT_REVOCATION_MODE=offline \
+    DISABLE_AUTOUPDATER=1 \
+    DISABLE_TELEMETRY=1 \
+    DISABLE_ERROR_REPORTING=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
+# The SDK image's non-root user; the sandbox overrides it with the calling user's id.
+USER app
+WORKDIR /work

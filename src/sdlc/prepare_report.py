@@ -1,0 +1,334 @@
+"""The Markdown report of a prepare run, rendered from its record and nothing else.
+
+Like the scan report, it takes a record that passed validation and returns text. Names, paths,
+versions, reasons and details can come from upstream or the subject, so every one goes through
+`report.text`. A state that couldn't be established is shown as unknown, never as success.
+"""
+
+from collections import Counter
+from typing import Any
+
+from sdlc.prepare_record import FAILED_ATTEMPTS
+from sdlc.report import count, text
+
+OUTCOMES = {
+    "checks_passed": "checks passed",
+    "checks_failed": "checks failed",
+    "checks_pending": "checks pending",
+    "checks_unknown": "checks unknown",
+    "apply_failed": "apply failed",
+    "check_failed": "check failed",
+    "no_applier_yet": "no applier yet",
+    "delivery_failed": "delivery failed",
+    "already_attempted": "already attempted",
+    "deferred": "deferred",
+    "closed_by_maintainer": "closed by the maintainer, left closed",
+}
+CLOSERS = {
+    "maintainer": "closed by the maintainer",
+    "unknown": "closed by someone this run couldn't tell, which is respected",
+}
+MARKERS = {
+    "pushed": "pushed to the fork, so the next run doesn't attempt it again",
+    "not_pushed": "not pushed",
+    "failed": "failed",
+}
+REPAIRS = {
+    "passed": "made this run, and its change passed its check",
+    "failed": "attempted this run, and failed",
+    "not_remembered": "attempted this run, and failed in a way that may be transient, so the "
+    "next run repairs again",
+    "deferred": "deferred to a later run",
+    "not_run": "not made",
+}
+OUTPUTS = {
+    "read": "the agent got every failed check's output",
+    "partial": "the agent got the output of some failed checks; the rest couldn't be read",
+    "unavailable": "the failed checks' output couldn't be read, so the agent got their names "
+    "and conclusions only",
+}
+PUSHES = {
+    "pushed": "pushed to the fork",
+    "not_needed": "not needed, the fork has the checked head",
+    "failed": "failed",
+    "read_failed": "not made, the fork's branch couldn't be read",
+    "refused": "refused, the fork's branch moved since this run read it",
+}
+PRS = {
+    "opened": "opened as a draft",
+    "updated": "title or body updated",
+    "unchanged": "unchanged",
+    "failed": "failed",
+    "not_attempted": "not attempted",
+}
+FAILURES = {
+    "target_not_reached": "target not reached",
+    "other_dependency_changed": "other dependency changed",
+    "lock_drift": "lock drift",
+    "unknown": "unknown",
+}
+
+
+def render(record: dict[str, Any]) -> str:
+    units = record["units"]
+    lines = [
+        f"# Prepare {text(record['subject']['repository'])} at {record['scan']['commit']}",
+        "",
+        f"Scan record: {text(record['scan']['path'])}. "
+        f"Fork: {text(record['fork']['repository'])}. Prepared at {text(record['prepared_at'])}.",
+        "",
+        "## Summary",
+        "",
+        f"{count(len(units), 'unit')} selected.",
+        "",
+    ]
+    tally = Counter(u["outcome"] for u in units)
+    lines += [f"- {OUTCOMES[o]}: {tally[o]}" for o in OUTCOMES if tally[o]]
+    lines += [f"- PRs closed: {len(record['closed_prs'])}"]
+    lines += [f"- batch PRs left open: {len(record['batch_prs_left_open'])}"]
+    lines += [f"- PRs not closed: {len(record['prs_not_closed'])}", ""]
+    if record["closing"]["state"] == "not_done":
+        lines += [
+            "Closing PRs whose unit is no longer selected wasn't done, so none was closed: "
+            f"{text(record['closing']['reason'])}",
+            "",
+        ]
+    lines += ["## Units", ""]
+    if not units:
+        lines += ["No units were prepared.", ""]
+    for unit in units:
+        lines += _unit(unit)
+    lines += ["## Closed PRs", ""]
+    lines += [
+        f"- {text(c['unit'])}: {_pr(c['pr'])}, closed: {text(c['reason'])}"
+        for c in record["closed_prs"]
+    ] or ["None."]
+    lines += ["", "## Batch PRs left open", ""]
+    lines += [f"- {text(b['unit'])}: {_pr(b['pr'])}" for b in record["batch_prs_left_open"]] or [
+        "None."
+    ]
+    lines += ["", "## PRs not closed", ""]
+    lines += [
+        f"- {text(n['unit'])}: {_pr(n['pr'])}, left open: {text(n['reason'])}"
+        for n in record["prs_not_closed"]
+    ] or ["None."]
+    return "\n".join(lines) + "\n"
+
+
+def _pr(pr: dict[str, Any]) -> str:
+    return f"[#{pr['number']}]({pr['url']})"
+
+
+def _version(value: str | None) -> str:
+    return "unknown" if value is None else text(value)
+
+
+def _paths(paths: list[str]) -> str:
+    return ", ".join(text(p) for p in paths) or "none"
+
+
+def _unit(unit: dict[str, Any]) -> list[str]:
+    breaking = " (breaking)" if unit["breaking"] else ""
+    lines = [f"### {text(unit['name'])}{breaking}", "", f"- Outcome: {OUTCOMES[unit['outcome']]}"]
+    if "pr" in unit:
+        lines.append(f"- PR: {_pr(unit['pr'])}")
+    if "delivery" in unit:
+        lines.append(_delivery(unit))
+    for t in unit["targets"]:
+        lines.append(
+            f"- Target: {text(t['dependency'])} {_version(t['current'])} to {text(t['version'])}"
+        )
+    if "stopped" in unit:
+        s = unit["stopped"]
+        where = ""
+        if "file" in s:
+            where = f" ({text(s['file'])}" + (f":{s['line']}" if "line" in s else "") + ")"
+        dep = f" [{text(s['dependency'])}]" if "dependency" in s else ""
+        lines.append(f"- Stopped: {text(s['detail'])}{dep}{where}")
+    if "closed_pr" in unit:
+        lines += _closed(unit["closed_pr"])
+    if "branch" in unit:
+        b = unit["branch"]
+        repaired = unit.get("repair", {}).get("state")
+        state = {
+            "pushed": "repaired (pushed)" if repaired == "passed" else "rebuilt (pushed)",
+            "marked": "kept, with the marker of this run's failed repair on top (pushed)"
+            if repaired == "failed"
+            else "replaced by the marker of this run's failed attempt (pushed)",
+        }.get(b["state"]) or f"unchanged, {_kept(unit)}"
+        lines.append(
+            f"- Branch: {text(b['name'])}, {state}, base {text(b['base'])}, "
+            f"repair {'done' if b['repair'] else 'not done'}"
+        )
+        for t in b["targets"]:
+            lines.append(
+                f"  - branch target: {text(t['dependency'])} {_version(t['current'])} to "
+                f"{text(t['version'])}"
+            )
+    if "marker" in unit:
+        m = unit["marker"]
+        detail = f": {text(m['detail'])}" if "detail" in m else ""
+        lines.append(f"- Marker of the failed attempt: {MARKERS[m['state']]}{detail}")
+    lines += _repair(unit)
+    if "check" in unit and any(s["kind"] == "agent" for s in unit["steps"]):
+        lines.append("- Needs review: the agent made part of the change")
+    lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
+    for step in unit["steps"]:
+        lines += _step(step)
+    if "check" in unit:
+        lines += _check(unit["check"])
+    if "ci" in unit:
+        lines += _ci(unit["ci"])
+    return [*lines, ""]
+
+
+def _delivery(unit: dict[str, Any]) -> str:
+    """How the change was delivered. A failed repair's marker, pushed on top of a change the
+    fork already had, is said too: the PR's head moved, if not its change."""
+    d = unit["delivery"]
+    error = f"; error: {text(d['error'])}" if "error" in d else ""
+    if d["push"] == "not_needed" and unit.get("marker", {}).get("state") == "pushed":
+        pr = "title and body unchanged" if d["pr"] == "unchanged" else PRS[d["pr"]]
+        return (
+            f"- Delivery: push {PUSHES['not_needed']}; a marker commit was pushed on top of "
+            f"it, with [skip ci], so the PR's change and CI stay as they were; PR {pr}{error}"
+        )
+    return f"- Delivery: push {PUSHES[d['push']]}, PR {PRS[d['pr']]}{error}"
+
+
+def _repair(unit: dict[str, Any]) -> list[str]:
+    """The repair of a unit whose CI failed: what this run did, or that an earlier one did."""
+    repair = unit.get("repair")
+    if repair is None:
+        earlier = any(s.get("role") == "repair" and not s["this_run"] for s in unit["steps"])
+        if unit["outcome"] == "checks_failed" and earlier:
+            return [
+                "- Repair: none, the branch already carries a repair or the marker of a failed "
+                "one; CI failed after it, so the unit is reported as failed"
+            ]
+        return []
+    detail = f": {text(repair['detail'])}" if "detail" in repair else ""
+    lines = [f"- Repair: {REPAIRS[repair['state']]}{detail}"]
+    if "output" in repair:
+        checks = ", ".join(
+            f"{text(c['name'])} ({text(c['conclusion'])})" for c in repair["failed_checks"]
+        )
+        lines.append(f"  - failed checks given: {checks}; {OUTPUTS[repair['output']]}")
+    if "check" in repair:
+        lines += ["  " + line for line in _check(repair["check"])]
+    return lines
+
+
+def _closed(found: dict[str, Any]) -> list[str]:
+    if "pr" not in found:
+        return ["- Closed PR: unknown, the unit's PRs couldn't all be listed"]
+    targets = found["targets"]
+    said = "the unit's" if targets is not None else "unknown, its head couldn't be read"
+    lines = [f"- Closed PR: {_pr(found['pr'])}, {CLOSERS[found['closed_by']]}; its targets: {said}"]
+    for t in targets or []:
+        lines.append(
+            f"  - closed PR target: {text(t['dependency'])} {_version(t['current'])} to "
+            f"{text(t['version'])}"
+        )
+    return lines
+
+
+def _kept(unit: dict[str, Any]) -> str:
+    """Why the fork keeps the branch it had."""
+    if unit["outcome"] == "check_failed" and not any(s["this_run"] for s in unit["steps"]):
+        return "the fork's branch was checked again, and isn't rebuilt"
+    if unit["outcome"] == "check_failed" or unit.get("check", {}).get("result") == "failed":
+        return "this run's change failed its check"
+    if unit["outcome"] == "apply_failed":
+        return "this run's change couldn't be made"
+    if unit["outcome"] == "already_attempted":
+        return "it remembers an attempt that failed"
+    if unit["outcome"] == "deferred":
+        return "the unit is deferred to a later run"
+    return "nothing changed since the last run"
+
+
+def _short(digest: str) -> str:
+    """A pinned image or hash cut to 12 hex digits of its digest."""
+    head, sep, tail = digest.rpartition("@sha256:")
+    return f"{text(head)}@sha256:{tail[:12]}" if sep else tail[:12]
+
+
+def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
+    """A step's lines; without `run`, they don't say which run took it, so they read the same
+    on every run (a PR body)."""
+    when = (", this run" if step["this_run"] else ", earlier run") if run else ""
+    files = f"changed {_paths(step['changed_files'])}"
+    if step["kind"] == "applier":
+        return [f"  - applier{when}, {files}"]
+    r = step["result"]
+    outcome = (
+        f"error: {text(r['error'])}"
+        if "error" in r
+        else f"{r['turns']} turns, ${r['cost_usd']:.2f}, session {text(r['session_id'])}"
+    )
+    lines = [
+        f"  - agent ({text(step['role'])}){when}",
+        f"    - model {text(step['model'])}, Claude Code {text(step['claude_code_version'])}",
+        f"    - image {_short(step['image'])}, prompt {step['prompt_sha256'][:12]}",
+        f"    - {outcome}",
+        f"    - {files}",
+    ]
+    if "failed" in step:
+        lines.append(f"    - attempt failed: {FAILED_ATTEMPTS[step['failed']][1]}")
+    # What the proxy refused is the agent's text: the run's report shows it, a PR body doesn't.
+    if run and "refused_hosts" in step:
+        refused = step["refused_hosts"]
+        shown = "unknown, the proxy's log couldn't be read" if refused is None else _paths(refused)
+        lines.append(f"    - the proxy refused: {shown}")
+    return lines
+
+
+def _check(check: dict[str, Any]) -> list[str]:
+    lines = [f"- Check: {check['result']}; compared {_paths(check['compared'])}"]
+    for f in check["failures"]:
+        part = text(f["dependency"]) + ": " if "dependency" in f else ""
+        part += f"in {text(f['file'])}: " if "file" in f else ""
+        lines.append(f"  - failure, {FAILURES[f['kind']]}: {part}{text(f['detail'])}")
+    lines.append(f"  - changed paths: {_paths(check['changed_paths'])}")
+    for c in check["transitive_changes"]:
+        if c["from"] is None:
+            move = f"added {text(c['to'])}"
+        elif c["to"] is None:
+            move = f"removed {text(c['from'])}"
+        else:
+            move = f"{text(c['from'])} to {text(c['to'])}"
+        lines.append(
+            f"  - transitive change: {text(c['name'])} {move} "
+            f"({text(c['file'])}, {text(c['dependency'])})"
+        )
+    for r in check["directive_raises"]:
+        said = "Go directive" if r["to"] is None else "Go directive raised"
+        lines.append(f"  - {said}: {raise_text(r, check['directive_raises'])}")
+    if check["needs_review"]:
+        why = [_paths(check["review_paths"])] if check["review_paths"] else []
+        why += ["the Go directive raise"] if check["directive_raises"] else []
+        lines.append(f"  - needs review: {'; '.join(why)}")
+    return lines
+
+
+def raise_text(raised: dict[str, Any], raises: list[dict[str, Any]]) -> str:
+    """A raise of a go.mod version directive, or the toolchain line Go's tooling removed with
+    the go raise of the same file among the raises, as the report and the PR body say it."""
+    if raised["to"] is None:
+        go = [r["to"] for r in raises if r["file"] == raised["file"] and r["directive"] == "go"]
+        after = f" (redundant after raising go to {text(go[0])})" if go else ""
+        return f"removed `toolchain {text(raised['from'])}` from {text(raised['file'])}{after}"
+    old = "no toolchain line" if raised["from"] is None else text(raised["from"])
+    return (
+        f"{text(raised['directive'])} in {text(raised['file'])} from {old} to {text(raised['to'])}"
+    )
+
+
+def _ci(ci: dict[str, Any]) -> list[str]:
+    reason = f": {text(ci['reason'])}" if "reason" in ci else ""
+    lines = [f"- CI: {ci['state']} on commit {text(ci['head'])}{reason}"]
+    for run in ci["check_runs"]:
+        conclusion = "none yet" if run["conclusion"] is None else text(run["conclusion"])
+        lines.append(f"  - {text(run['name'])}: {text(run['status'])}, {conclusion}")
+    return lines

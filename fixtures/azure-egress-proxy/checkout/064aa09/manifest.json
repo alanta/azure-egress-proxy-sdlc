@@ -1,0 +1,15 @@
+{
+  "subject": "alanta/azure-egress-proxy",
+  "commit": "064aa099ecf7ffea9664b89df29f7d89d6859358",
+  "captured_at": "2026-12-04",
+  "purpose": "A small copy of the subject for the applier's tests (tests/test_apply.py): enough to restore one locked project and tidy the Go module.",
+  "files": {
+    "Directory.Packages.props, Directory.Build.props, nuget.config": "as in the commit",
+    "src/EgressProxy.Client/EgressProxy.Client.csproj, packages.lock.json": "as in the commit",
+    "AzureEgressProxy.slnx": "the commit's solution, cut down to the one project copied here",
+    "proxy/go.mod, proxy/go.sum, proxy/Dockerfile": "as in the commit",
+    "proxy/imports.go, proxy/imports_test.go": "not in the commit: blank imports of the packages the proxy's sources and tests import there, so go mod tidy keeps the same requirements",
+    ".github/workflows/ci.yml": "as in the commit; its actions are pinned by commit SHA",
+    ".gitignore": "the commit's bin/ and obj/ lines"
+  }
+}

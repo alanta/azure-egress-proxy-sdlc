@@ -74,8 +74,22 @@ class _WithinApi(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_WithinApi())
 
 
-def get(url: str, token: str) -> Response:
-    """One GET to GitHub's REST API. An HTTP error is a response; a network error raises."""
+class TooLong(OSError):
+    """An answer's body is longer than the limit asked for."""
+
+
+def _body(source: Any, max_bytes: int | None) -> bytes:
+    if max_bytes is None:
+        return source.read()
+    body = source.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise TooLong(f"the answer is longer than {max_bytes} bytes")
+    return body
+
+
+def get(url: str, token: str, max_bytes: int | None = None) -> Response:
+    """One GET to GitHub's REST API. An HTTP error is a response; a network error raises.
+    With `max_bytes`, a longer body raises TooLong."""
     request = urllib.request.Request(  # noqa: S310 - only API URLs, checked by the caller
         url,
         headers={
@@ -86,9 +100,9 @@ def get(url: str, token: str) -> Response:
     )
     try:
         with _OPENER.open(request, timeout=TIMEOUT) as response:
-            return Response(response.status, _lower(response.headers), response.read())
+            return Response(response.status, _lower(response.headers), _body(response, max_bytes))
     except urllib.error.HTTPError as error:
-        return Response(error.code, _lower(error.headers or {}), error.read())
+        return Response(error.code, _lower(error.headers or {}), _body(error, max_bytes))
 
 
 def read(

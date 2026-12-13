@@ -1,6 +1,6 @@
 # Agentic SDLC automation for azure-egress-proxy
 
-**Status:** Slice 1, the revision dependency scan, is built. Its spec is [`openspec/specs/dependency-scan`](openspec/specs/dependency-scan/spec.md), and the change that built it is archived under [`openspec/changes/archive/2026-10-10-revision-dependency-scan`](openspec/changes/archive/2026-10-10-revision-dependency-scan/). To run a scan, see [`docs/running-a-scan.md`](docs/running-a-scan.md).
+**Status:** Slice 1, the revision dependency scan, is built. Its spec is [`openspec/specs/dependency-scan`](openspec/specs/dependency-scan/spec.md), and the change that built it is archived under [`openspec/changes/archive/2026-10-10-revision-dependency-scan`](openspec/changes/archive/2026-10-10-revision-dependency-scan/). To run a scan, see [`docs/running-a-scan.md`](docs/running-a-scan.md); to run a prepare, see [`docs/running-a-prepare.md`](docs/running-a-prepare.md).
 
 Slice 2 is being designed. How it applies updates is settled in [ADR-0001](docs/adr/ADR-0001-how-updates-are-applied.md); its first change selects which updates to prepare.
 

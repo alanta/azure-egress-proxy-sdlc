@@ -274,7 +274,7 @@ def test_untrusted_text_is_plain_text():
     assert "\n" not in escaped
     assert "&lt;script&gt;" in escaped and "<script>" not in escaped
     assert "\\|" in escaped and "\\`c\\`" in escaped
-    assert "\\*e\\*" in escaped and "\\@someone" in escaped
+    assert "\\*e\\*" in escaped and "@&#8203;someone" in escaped
     # What GitHub would link by itself goes in a code span, where nothing links.
     assert "`[link](https://x.example)`" in escaped
     assert "`www.evil.example`" in escaped and "`me@evil.example`" in escaped
@@ -283,6 +283,34 @@ def test_untrusted_text_is_plain_text():
     assert "://" not in rest and "www." not in rest and "evil.example" not in rest
     # An @ inside a word, such as an image digest, mentions no one and stays as it is.
     assert text("renovate:44@sha256:abc") == "renovate:44@sha256:abc"
+
+
+MENTION = re.compile(r"(?<![A-Za-z0-9_])@(?!&#8203;)")
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("(@octocat)", "(@&#8203;octocat)"),
+        ('"@x"', '"@&#8203;x"'),
+        ("x,@y", "x,@&#8203;y"),
+        ("@team/name", "@&#8203;team/name"),
+        ("<@x>", "&lt;@&#8203;x&gt;"),
+        ("_*@x", "\\_\\*@&#8203;x"),
+        ("a/b#1", "a/b#&#8203;1"),
+        ("#12", "#&#8203;12"),
+        ("(#3)", "(#&#8203;3)"),
+        ("GH-7", "GH&#8203;-7"),
+        ("gh-7", "gh&#8203;-7"),
+        ("C#", "C#"),
+        ("#tag", "#tag"),
+    ],
+)
+def test_untrusted_text_mentions_no_one_and_links_no_issue(raw, shown):
+    escaped = text(raw)
+    assert escaped == shown
+    assert not MENTION.search(escaped)
+    assert not re.search(r"(?<!&)#\d", escaped)
 
 
 def test_hostile_names_and_reasons_cant_change_the_report(record):
@@ -676,7 +704,7 @@ def assert_plain(rendered):
     assert "<script>" not in rendered
     rest = outside_code(rendered)
     assert "://" not in rest and "www." not in rest and "evil.example" not in rest
-    assert "@someone" not in rest.replace("\\@someone", "")
+    assert "@someone" not in rest
 
 
 def test_hostile_text_in_the_selection_cant_change_the_report(full):

@@ -1,0 +1,18 @@
+# The hosts the sandbox may reach, as `host:443` (tinyproxy.conf filters on the CONNECT
+# target, so plain HTTP never matches). Everything else is refused.
+
+# The model API. With CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set in the image, it is the
+# only host Claude Code contacts; without it, Claude Code also sends logs to Datadog.
+^api\.anthropic\.com:443$
+
+# NuGet: the service index, package downloads and the vulnerability data restore audits with.
+# NuGet's certificate revocation checks go to CRL and OCSP hosts over plain HTTP; the image
+# sets NUGET_CERT_REVOCATION_MODE=offline, so restore doesn't ask them.
+^api\.nuget\.org:443$
+
+# The Go module proxy and checksum database. The proxy redirects module downloads to signed
+# Cloud Storage URLs of its own bucket, which the filter can't tell apart from any other
+# bucket's: this host is the widest on the list.
+^proxy\.golang\.org:443$
+^sum\.golang\.org:443$
+^storage\.googleapis\.com:443$

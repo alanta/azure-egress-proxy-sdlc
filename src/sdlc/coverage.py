@@ -13,6 +13,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from sdlc.subject import SAFE, git_env
+
 
 @dataclass(frozen=True)
 class SourceType:
@@ -45,9 +47,10 @@ INSTALL_LINE_FILES = ("Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.sh", "*.y
 
 
 def tracked_files(checkout: Path) -> list[str]:
-    result = subprocess.run(
-        ["git", "ls-files", "-z"],  # noqa: S607 - git from PATH
+    result = subprocess.run(  # noqa: S603 - fixed git command
+        ["git", *SAFE, "ls-files", "-z"],  # noqa: S607 - git from PATH
         cwd=checkout,
+        env=git_env(),
         capture_output=True,
         check=True,
     )

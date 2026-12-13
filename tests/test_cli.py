@@ -46,6 +46,22 @@ def test_scan_of_an_unknown_ref_fails_without_a_record(monkeypatch, capsys):
     assert "no branch or tag named 'nope'; no record written" in capsys.readouterr().err
 
 
+# A day inside the update window (days 1-7 of the month), so the scans select the same units
+# whenever the tests run.
+SCAN_DAY = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
+
+
+def _pinned_datetime(now):
+    """`datetime` as the CLI sees it, with `now()` fixed."""
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    return Pinned
+
+
 @pytest.fixture
 def offline_scan(monkeypatch, tmp_path):
     """Run `scan` against an empty checkout, with Renovate and the native queries faked."""
@@ -55,7 +71,7 @@ def offline_scan(monkeypatch, tmp_path):
     from sdlc.subject import Revision
 
     @contextmanager
-    def fake_checkout(revision):
+    def fake_checkout(revision, **options):
         (tmp_path / "checkout").mkdir(exist_ok=True)
         yield tmp_path / "checkout"
 
@@ -78,6 +94,7 @@ def offline_scan(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "resolve", lambda repo, ref: Revision(repo, ref, "a" * 40))
     monkeypatch.setattr(cli, "checkout", fake_checkout)
+    monkeypatch.setattr(cli, "datetime", _pinned_datetime(SCAN_DAY))
     monkeypatch.setattr(renovate, "run", fake_run)
     monkeypatch.setattr(renovate, "validate", lambda text: [])
     # The fake checkout isn't a git repository, and coverage lists the files git tracks.
@@ -831,3 +848,207 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
     err = capsys.readouterr().err
     assert "$.cross_checks[0].source: 'maven' is not one of ['dotnet', 'go']" in err
     assert "the invalid record couldn't be kept either: " in err
+
+
+TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
+
+
+@pytest.fixture
+def prepare_tokens(offline_scan, monkeypatch):
+    from sdlc import closed, dependabot
+
+    def unavailable(repository, token):
+        raise dependabot.Unavailable("not read in this test")
+
+    monkeypatch.setattr(dependabot, "read", unavailable)
+    # No PR of a unit was closed: GitHub isn't reached in these tests, and a listing that
+    # fails would leave every unit alone (tests/test_closed.py).
+    monkeypatch.setattr(closed, "respected", lambda *args: None)
+    for name in TOKENS:
+        monkeypatch.setenv(name, "secret-" + name)
+
+
+def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import branch
+    from sdlc.prepare import AGENT_NOT_GIVEN
+    from sdlc.prepare_record import validate_prepare_record
+
+    monkeypatch.setattr(branch, "read", lambda *args: None)
+    assert main(["prepare", "--repo", "alanta/demo", "--agent-unit", "another-unit"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert validate_prepare_record(prepared) == []
+    assert prepared["scan"] == {"path": "record.json", "commit": "a" * 40}
+    # The fixture's only unit is breaking, and this run gives the agent another one.
+    [unit] = prepared["units"]
+    assert unit["breaking"] and unit["outcome"] == "deferred"
+    assert unit["stopped"]["detail"] == AGENT_NOT_GIVEN
+    assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
+    assert (directory / "record.json").exists()
+    report = (directory / "prepare.md").read_text()
+    assert "alanta/demo" in report and "deferred" in report
+
+
+def test_prepare_gives_the_agent_no_unit_beyond_its_maximum(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import branch
+
+    monkeypatch.setattr(branch, "read", lambda *args: None)
+    assert main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "0"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    [unit] = json.loads((directory / "prepare.json").read_text())["units"]
+    assert unit["outcome"] == "deferred"
+    assert "as many units as it may (0)" in unit["stopped"]["detail"]
+
+
+def test_prepare_refuses_a_maximum_that_isnt_a_count(prepare_tokens, capsys):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "-1"])
+
+
+def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):
+    monkeypatch.setenv("SDLC_FORK_ACCOUNT", "someone-else")
+    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    fork = json.loads((directory / "prepare.json").read_text())["fork"]
+    assert fork["repository"] == "someone-else/demo"
+
+
+@pytest.mark.parametrize("missing", TOKENS)
+def test_prepare_without_a_token_fails_before_writing_anything(
+    prepare_tokens, monkeypatch, tmp_path, capsys, missing
+):
+    monkeypatch.delenv(missing)
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    err = capsys.readouterr().err
+    assert missing in err
+    assert "secret-" not in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_prepare_with_a_blank_token_counts_it_as_missing(prepare_tokens, monkeypatch, capsys):
+    monkeypatch.setenv("SDLC_CLAUDE_TOKEN", "  ")
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert "SDLC_CLAUDE_TOKEN" in capsys.readouterr().err
+
+
+def test_prepare_rejects_a_bad_fork_account_before_scanning(prepare_tokens, tmp_path, capsys):
+    assert main(["prepare", "--repo", "alanta/demo", "--fork-account", "a/b"]) == 1
+    assert "not a GitHub account name" in capsys.readouterr().err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_failed_scan_inside_prepare_writes_no_prepare_record(
+    prepare_tokens, monkeypatch, tmp_path
+):
+    from sdlc import cli
+    from sdlc.subject import SubjectError
+
+    def unknown(repository, ref):
+        raise SubjectError("no such ref")
+
+    monkeypatch.setattr(cli, "resolve", unknown)
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert not list(tmp_path.rglob("prepare.json"))
+
+
+def test_prepare_never_writes_or_prints_a_token(prepare_tokens, tmp_path, capsys):
+    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    captured = capsys.readouterr()
+    for name in TOKENS:
+        assert "secret-" + name not in captured.out + captured.err
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                assert ("secret-" + name).encode() not in path.read_bytes()
+
+
+def test_scan_runs_without_the_machine_and_claude_tokens(offline_scan, monkeypatch):
+    monkeypatch.delenv("SDLC_MACHINE_TOKEN", raising=False)
+    monkeypatch.delenv("SDLC_CLAUDE_TOKEN", raising=False)
+    assert main(["scan", "--repo", "alanta/demo"]) == 0
+
+
+def _wrapper():
+    import importlib.util
+
+    path = Path(__file__).parents[1] / "scripts" / "with-github-token.py"
+    spec = importlib.util.spec_from_file_location("with_github_token", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--with"], ["--with", ""], ["--with=machine", "true"], ["--with", "bogus", "true"]],
+)
+def test_wrapper_rejects_a_bad_with(monkeypatch, argv):
+    wrapper = _wrapper()
+    monkeypatch.setattr("sys.argv", ["with-github-token.py", *argv])
+    ran = []
+    monkeypatch.setattr("os.execvpe", lambda *a: ran.append(a))
+    with pytest.raises(SystemExit):
+        wrapper.main()
+    assert not ran
+
+
+def test_wrapper_sets_the_requested_tokens_for_the_child_only(monkeypatch):
+    wrapper = _wrapper()
+    monkeypatch.setattr("sys.argv", ["w", "--with", "machine,claude", "true"])
+    monkeypatch.setenv("SDLC_GITHUB_TOKEN", "r")
+    monkeypatch.delenv("SDLC_MACHINE_TOKEN", raising=False)
+    monkeypatch.delenv("SDLC_CLAUDE_TOKEN", raising=False)
+    monkeypatch.setattr(wrapper, "token_from_keyring", lambda label: "from " + label)
+    ran = []
+    monkeypatch.setattr("os.execvpe", lambda *a: ran.append(a))
+    wrapper.main()
+    [(file, args, env)] = ran
+    assert (file, args) == ("true", ["true"])
+    assert env["SDLC_MACHINE_TOKEN"].endswith("machine account token")
+    assert env["SDLC_CLAUDE_TOKEN"].endswith("claude token")
+    assert "SDLC_MACHINE_TOKEN" not in __import__("os").environ
+
+
+def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp_path, capsys):
+    from sdlc import cli
+
+    for name in (cli.READ_TOKEN_ENV, cli.MACHINE_TOKEN_ENV, cli.CLAUDE_TOKEN_ENV):
+        monkeypatch.setenv(name, f"token-of-{name}")
+    targets = [{"dependency": "d", "current": "1", "version": "2"}]
+    units = [
+        {
+            "name": name,
+            "breaking": False,
+            "targets": [t | {"update_type": "minor"} for t in targets],
+        }
+        for name in ("first", "second")
+    ]
+    record = {"subject": {"commit": "c" * 40}, "selection": {"units": units}}
+    record_path = tmp_path / "record.json"
+    monkeypatch.setattr(cli, "run_scan", lambda *args: cli.Scanned(0, record_path, record, None))
+
+    def stops_after_the_first(repository, ref, scan, policy, account, entries, gone, *agents):
+        entries.append(
+            {
+                "name": "first",
+                "breaking": False,
+                "targets": targets,
+                "outcome": "apply_failed",
+                "steps": [],
+                "stopped": {"detail": "x"},
+            }
+        )
+        raise RuntimeError(f"broken with token-of-{cli.MACHINE_TOKEN_ENV}")
+
+    monkeypatch.setattr(cli, "prepare_units", stops_after_the_first)
+    assert cli.prepare("alanta/demo", "main", None, tmp_path, "alanta-factory") == 1
+    written = json.loads((tmp_path / "prepare.json").read_text())
+    assert [u["name"] for u in written["units"]] == ["first", "second"]
+    assert written["units"][1]["outcome"] == "apply_failed"
+    assert "RuntimeError" in written["units"][1]["stopped"]["detail"]
+    assert "token-of-" not in (tmp_path / "prepare.json").read_text() + capsys.readouterr().err
+    # No PR was closed, and the record says why.
+    assert written["closing"] == {
+        "state": "not_done",
+        "reason": "the run stopped before it got there",
+    }
+    assert written["closed_prs"] == written["prs_not_closed"] == []
