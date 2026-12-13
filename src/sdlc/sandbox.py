@@ -114,6 +114,15 @@ class SandboxError(Exception):
     """The sandbox couldn't be built, started, used or taken down."""
 
 
+class UnreadableWorkspace(SandboxError):
+    """A path of the workspace couldn't be read. `path` is relative to the workspace, when it
+    is known; its name is the agent's, so untrusted text. The message doesn't hold it."""
+
+    def __init__(self, message: str, path: Path | None = None) -> None:
+        super().__init__(message)
+        self.path = path
+
+
 @dataclass(frozen=True)
 class Image:
     tag: str  # localhost/sdlc-<name>:<hash of the build directory>
@@ -188,35 +197,51 @@ def regular_files(workspace: Path) -> tuple[list[Path], list[Path]]:
     FIFOs, sockets and devices, and the files that steer git (`.gitattributes`,
     `.gitmodules`, `.lfsconfig`) in any directory; a symlink to a directory is refused, not
     followed. Anything under a `.git` is neither. The names are the agent's, so they are
-    untrusted text too. A directory that can't be read or searched is a SandboxError, not a
-    gap in the list.
+    untrusted text too. A path that can't be read or searched is an UnreadableWorkspace, with
+    the path, not a gap in the list.
     """
     allowed: list[Path] = []
     rejected: list[Path] = []
-    for root, directories, names in os.walk(workspace, onerror=_unreadable):
+
+    def unreadable(error: OSError) -> None:
+        raise UnreadableWorkspace(
+            f"can't read the workspace: {error.strerror}", relative_path(error.filename, workspace)
+        ) from error
+
+    for root, directories, names in os.walk(workspace, onerror=unreadable):
         here = Path(root)
         for directory in list(directories):
             path = here / directory
             if directory.lower() == ".git":
                 directories.remove(directory)
-            elif directory.lower() in GIT_STEERING or not stat.S_ISDIR(_lstat(path)):
+            elif directory.lower() in GIT_STEERING or not stat.S_ISDIR(_lstat(path, workspace)):
                 directories.remove(directory)
                 rejected.append(path.relative_to(workspace))
         for name in names:
             path = here / name
             if name.lower() == ".git":
                 continue  # a gitdir link, as in a submodule
-            regular = name.lower() not in GIT_STEERING and stat.S_ISREG(_lstat(path))
+            regular = name.lower() not in GIT_STEERING and stat.S_ISREG(_lstat(path, workspace))
             (allowed if regular else rejected).append(path.relative_to(workspace))
     return sorted(allowed), sorted(rejected)
 
 
-def _lstat(path: Path) -> int:
+def _lstat(path: Path, workspace: Path) -> int:
     """The mode of the path itself, not of what it links to."""
     try:
         return path.lstat().st_mode
     except OSError as error:
-        raise SandboxError(f"can't read the workspace: {error.strerror}") from error
+        raise UnreadableWorkspace(
+            f"can't read the workspace: {error.strerror}", path.relative_to(workspace)
+        ) from error
+
+
+def relative_path(name: object, workspace: Path) -> Path | None:
+    """A path an OSError names, relative to the workspace, or None when it isn't in it."""
+    if not isinstance(name, (str, bytes)):
+        return None
+    path = Path(os.fsdecode(name))
+    return path.relative_to(workspace) if path.is_relative_to(workspace) else None
 
 
 def build_dir(name: str) -> Path:
@@ -604,10 +629,6 @@ def _read_logs(runtime: str, container: str, limit: int) -> tuple[int, str, str,
     process.stderr.close()
     decoded = [read.get(n, b"").decode("utf-8", errors="replace") for n in ("stdout", "stderr")]
     return code, decoded[0], decoded[1], not cut.is_set()
-
-
-def _unreadable(error: OSError) -> None:
-    raise SandboxError(f"can't read the workspace: {error.strerror}") from error
 
 
 def _remove(container: str) -> list[str]:

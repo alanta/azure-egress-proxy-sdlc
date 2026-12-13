@@ -42,7 +42,16 @@ WITHHELD = re.compile(
 
 # Options every git command runs with: git config in a repository the host didn't write, such
 # as a checkout a container could reach, may name an fsmonitor or hooks, which git would run.
-SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+# No user's exclude file either: git reads `$XDG_CONFIG_HOME/git/ignore` even without global
+# config, and what git ignores, and so stages, must be the repository's own rules.
+SAFE = (
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.excludesFile=/dev/null",
+)
 
 
 def child_env(environ: dict[str, str] | None = None) -> dict[str, str]:

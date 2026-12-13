@@ -253,13 +253,16 @@ def test_a_file_that_holds_a_token_refuses_the_unit(checkout, token, attempt):
 
     def leak(workspace):
         bump(workspace)
-        (workspace / "bin").mkdir()
-        (workspace / "bin" / "notes.txt").write_text(f"ignored, yet taken back: {token}\n")
+        (workspace / "notes").mkdir()
+        (workspace / "notes" / "notes.txt").write_text(f"taken back: {token}\n")
 
     made = attempt(checkout, Fake(leak))
     assert isinstance(made, agent.Refused)
     assert made.stopped.outcome == APPLY_FAILED
-    assert "holds the value of a token" in made.stopped.stopped["detail"]
+    assert made.stopped.stopped["detail"] == (
+        "refused: 1 file taken back holds the value of a token given to the sandbox: "
+        "notes/notes.txt"
+    )
     assert token not in json.dumps(made.step) + json.dumps(made.stopped.stopped)
     assert made.step["changed_files"] == [] and "turns" in made.step["result"]
     assert unchanged(checkout, base)
@@ -616,7 +619,9 @@ def test_a_name_that_isnt_utf8_refuses_the_unit_in_the_systems_words(checkout, a
 
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
-    assert made.stopped.stopped["detail"] == "refused: a file's name isn't valid UTF-8"
+    assert made.stopped.stopped["detail"] == (
+        "refused: a file's name isn't valid UTF-8: a file whose name isn't shown"
+    )
     assert unchanged(checkout, base)
 
 
@@ -805,3 +810,211 @@ def test_a_repair_may_not_change_a_workflow_line_the_delivered_change_raised(che
     )
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert ".github/workflows/" in made.stopped.stopped["detail"]
+
+
+def test_a_file_over_the_size_limit_is_named(checkout, monkeypatch, attempt):
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "proxy").mkdir()
+        (workspace / "proxy" / "egress-proxy").write_bytes(b"x" * 1001)
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a file of more than 1000 bytes: proxy/egress-proxy"
+    )
+
+
+def test_a_name_that_isnt_plainly_a_path_is_described_by_its_plain_directories(
+    checkout, monkeypatch, attempt
+):
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "proxy" / "out").mkdir(parents=True)
+        (workspace / "proxy" / "out" / "[click](evil:x) *b*").write_bytes(b"x" * 1001)
+
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a file of more than 1000 bytes: a file under proxy/out/ whose "
+        "name isn't shown"
+    )
+
+
+def test_a_name_that_holds_a_token_is_shown_by_its_plain_directories_only(checkout, attempt):
+    def leak(workspace):
+        bump(workspace)
+        (workspace / "logs").mkdir()
+        (workspace / "logs" / f"x{TOKEN}").write_text("x")
+
+    made = attempt(checkout, Fake(leak))
+    detail = made.stopped.stopped["detail"]
+    assert detail.endswith("given to the sandbox: a file under logs/ whose name isn't shown")
+    assert TOKEN not in detail
+
+
+def test_the_total_limit_names_the_file_that_passed_it(checkout, monkeypatch, attempt):
+    # The base's files hold far less than 2,000 bytes: the limit is passed at the third file.
+    monkeypatch.setattr(agent, "MAX_TOTAL_BYTES", 10_000)
+
+    def change(workspace):
+        bump(workspace)
+        for i in range(4):
+            (workspace / f"f{i}.txt").write_text("x" * 4000)
+
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"].endswith("the limit passed at f2.txt")
+
+
+def test_a_file_that_cant_be_read_is_named(checkout, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / "locked.txt").write_text("x")
+        (workspace / "locked.txt").chmod(0)
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"] == (
+        "refused: what the agent left can't be read: Permission denied: locked.txt"
+    )
+
+
+def test_a_directory_that_cant_be_read_is_named(checkout, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / "locked").mkdir()
+        (workspace / "locked").chmod(0)
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"] == (
+        "refused: what the agent left can't be read: can't read the workspace: Permission "
+        "denied: locked"
+    )
+
+
+def test_a_workflow_changed_beyond_its_targets_is_named(checkout, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".github" / "workflows" / "new.yml").write_text("on: push\n")
+
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"].endswith(
+        "beyond the targets' versions on their recorded lines: .github/workflows/new.yml"
+    )
+
+
+def test_build_output_the_base_ignores_isnt_taken_back_nor_counted(checkout, monkeypatch, attempt):
+    """The base ignores bin/: a big build output there is neither refused nor committed, and
+    nor is a token in it, which never leaves the host."""
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+    monkeypatch.setattr(agent, "MAX_TOTAL_BYTES", 2000)
+    monkeypatch.setattr(agent, "MAX_FILES", 50)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "src" / "bin").mkdir(parents=True)
+        (workspace / "src" / "bin" / "app").write_bytes(b"x" * 100_000)
+        (workspace / "bin").mkdir()
+        (workspace / "bin" / "notes.txt").write_text(f"never leaves: {TOKEN}\n")
+        for i in range(100):
+            (workspace / "bin" / f"o{i}").write_text("x")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert made.step["changed_files"] == ["Dockerfile"]
+    assert not git(checkout, "ls-files", "bin", "src")
+    assert not (checkout / "bin").exists() and not (checkout / "src").exists()
+
+
+def test_an_ignore_file_the_agent_wrote_ignores_nothing_more(checkout, monkeypatch, attempt):
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".gitignore").write_text("bin/\nout/\n")
+        (workspace / "out").mkdir()
+        (workspace / "out" / ".gitignore").write_text("*\n")
+        (workspace / "out" / "big").write_bytes(b"x" * 1001)
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a file of more than 1000 bytes: out/big"
+    )
+
+
+def test_an_un_ignore_the_agent_wrote_takes_back_nothing_the_base_ignores(checkout, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".gitignore").write_text("!bin/\n")
+        (workspace / "bin").mkdir()
+        (workspace / "bin" / "app").write_text("built\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert made.step["changed_files"] == [".gitignore", "Dockerfile"]
+
+
+def test_a_tracked_file_that_matches_an_ignore_pattern_is_still_taken_back(checkout, attempt):
+    (checkout / "bin").mkdir()
+    (checkout / "bin" / "kept.txt").write_text("tracked\n")
+    git(checkout, "add", "--force", "bin/kept.txt")
+    git(checkout, "commit", "--quiet", "-m", "track an ignored path")
+    branch.start(checkout, UNIT["name"], git(checkout, "rev-parse", "HEAD"))
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "bin" / "kept.txt").write_text("changed\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert "bin/kept.txt" in made.step["changed_files"]
+
+
+def test_a_symlink_in_an_ignored_directory_still_refuses_the_unit(checkout, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / "bin").mkdir()
+        os.symlink("/etc/passwd", workspace / "bin" / "link")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a symlink, bin/link, which isn't taken"
+    )
+
+
+def test_a_path_beyond_a_symlink_of_the_base_is_taken_as_not_ignored(checkout, attempt):
+    """The base has Containerfile as a symlink, which the agent replaces with a directory. Git
+    can't judge a path beyond a symlink, so it isn't asked, and the file is taken back."""
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "Containerfile").unlink()
+        (workspace / "Containerfile").mkdir()
+        (workspace / "Containerfile" / "x.txt").write_text("x\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert "Containerfile/x.txt" in made.step["changed_files"]
+
+
+def test_the_users_own_exclude_file_ignores_nothing(checkout, monkeypatch, tmp_path, attempt):
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "ignore").write_text("*.txt\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "notes.txt").write_text("kept\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert "notes.txt" in made.step["changed_files"]

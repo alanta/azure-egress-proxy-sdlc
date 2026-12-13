@@ -26,16 +26,25 @@ Everything the agent leaves behind is untrusted:
   with the same target, or one of the files that steer git (`.gitattributes`, `.gitmodules`,
   `.lfsconfig`) with the same content. So the subject's own root `.gitattributes` passes, and
   any change to it, its removal included, refuses the unit.
-- A name that isn't valid UTF-8, more than MAX_FILES files (those not taken back included), a
-  file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses the unit. A file the
-  agent added is committed non-executable, unless the base has that path executable.
+- A file the base's ignore rules ignore is build output that would never be committed: it
+  isn't taken back, and doesn't count toward the limits below (`_ignored`). Host git judges
+  it in the host's checkout before that is emptied, so the rules are the `.gitignore` files of
+  the commit the workspace was made from, never one the agent wrote, with no user's exclude
+  file (`subject.SAFE`). A tracked file is never ignored, a path beyond a symlink of the base
+  is taken as not ignored, and what `regular_files` rejects is refused as below, ignored or
+  not. Every name, an ignored one's included, is still checked for UTF-8 and for tokens.
+- A name that isn't valid UTF-8, more than MAX_FILES files (those not taken back for being
+  rejected included), a file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses
+  the unit. A file the agent added is committed non-executable, unless the base has that path
+  executable.
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
   line with the old version replaced by the new (`check.beyond_targets`). Any other change to
   a workflow, an added or removed one included, refuses the unit.
 
 Nothing git or the agent wrote reaches the record: what stops a unit is said in the system's own
-words, naming at most a count or a path that is plainly a path (`_name`).
+words, naming at most a count or a path that is plainly a path (`_name`), with every token's
+value redacted. A refusal for a file names it that way, so it can be diagnosed.
 
 What is taken back is committed by the host, with the agent's step in its trailer; the check
 then gates it like any other change. An attempt that fails comes back with its step's `failed`
@@ -91,7 +100,11 @@ CHUNK = 1 << 20
 SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
 # A name that may be shown in the record as it is; any other is described, not shown.
-SHOWN_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+SHOWN_LENGTH = 200
+SHOWN_NAME = re.compile(rf"^[A-Za-z0-9._/-]{{1,{SHOWN_LENGTH}}}$")
+SHOWN_PART = re.compile(r"^[A-Za-z0-9._-]+$")
+# How many paths a refusal names.
+NAMES_SHOWN = 3
 # What may be taken back from the workspace: more refuses the unit.
 MAX_FILES = 20_000
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -446,7 +459,8 @@ def _attempt(
                 changed = take_back(work, checkout, tokens, workflow_lines)
             except (SandboxError, OSError) as error:
                 _reset(checkout)
-                detail = f"refused: what the agent left can't be read: {_os_error(error)}"
+                detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
+                detail = sandbox.redact(detail, tokens)
                 return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
             except SubjectError:
                 _reset(checkout)
@@ -533,25 +547,33 @@ def take_back(
     workflow_lines: dict[str, check.Replacements] | None = None,
 ) -> list[str]:
     """Make the checkout's working tree what the agent left in the workspace, as far as it can
-    be vouched for, and stage it; return the paths that changed. Raises _Refusal, leaving the
-    checkout to be reset, when it can't: a token in a file or a name, a name that isn't valid
-    UTF-8, too many files or bytes, a file that isn't regular and isn't as the base has it, a
-    file that steers git changed, added or removed, a change under .github/workflows/ beyond
-    the targets' versions on `workflow_lines`, or a submodule in the base, which the copy-back
-    doesn't handle. Raises SubjectError when git fails on the host's checkout."""
+    be vouched for, and stage it; return the paths that changed. A file the base's ignore rules
+    ignore isn't taken back and counts toward no limit. Raises _Refusal, leaving the checkout to
+    be reset, when it can't: a token in a file or a name, a name that isn't valid UTF-8, too
+    many files or bytes, a file that isn't regular and isn't as the base has it, a file that
+    steers git changed, added or removed, a change under .github/workflows/ beyond the targets'
+    versions on `workflow_lines`, or a submodule in the base, which the copy-back doesn't
+    handle. Each refusal for a file names it (`_name`). Raises SubjectError when git fails on
+    the host's checkout."""
     allowed, rejected = sandbox.regular_files(work)
-    # What isn't taken counts too: each is compared with the base, and may be named.
-    if len(allowed) + len(rejected) > MAX_FILES:
-        raise _Refusal(f"the agent left more than {MAX_FILES} files, counting those not taken")
     for path in (*allowed, *rejected):
         name = path.as_posix()
         if not _utf8(name):
-            raise _Refusal("a file's name isn't valid UTF-8")
+            raise _Refusal(f"a file's name isn't valid UTF-8: {_name(name)}")
         if any(t in name for t in tokens):
-            raise _Refusal("a file's name holds the value of a token given to the sandbox")
+            shown = _name(sandbox.redact(name, tokens))
+            raise _Refusal(
+                f"a file's name holds the value of a token given to the sandbox: {shown}"
+            )
     base = _base_tree(checkout)
     if any(mode == GITLINK_MODE for mode, _ in base.values()):
         raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")
+    # Judged before the checkout is emptied, while its working tree is the base's.
+    ignored = _ignored(checkout, [p.as_posix() for p in allowed], base)
+    taken = [p for p in allowed if p.as_posix() not in ignored]
+    # What isn't taken for being rejected counts too: each is compared with the base.
+    if len(taken) + len(rejected) > MAX_FILES:
+        raise _Refusal(f"the agent left more than {MAX_FILES} files, counting those not taken")
     needles = [t.encode() for t in tokens]
 
     kept = _unchanged_rejected(work, checkout, rejected, base)
@@ -560,20 +582,29 @@ def take_back(
             raise _Refusal(f"{_name(path)} steers git, and the agent changed or removed it")
 
     _empty(checkout)
-    holding = 0
+    holding: list[str] = []
     total = 0
-    for relative in allowed:
-        executable = base.get(relative.as_posix(), ("",))[0] == "100755"
-        found, size = _copy(work / relative, checkout / relative, needles, executable)
-        holding += found
+    for relative in taken:
+        name = relative.as_posix()
+        executable = base.get(name, ("",))[0] == "100755"
+        found, size = _copy(work / relative, checkout / relative, needles, executable, name)
+        if found:
+            holding.append(name)
         total += size
         if total > MAX_TOTAL_BYTES:
-            raise _Refusal(f"the agent left more than {MAX_TOTAL_BYTES} bytes")
+            raise _Refusal(
+                f"the agent left more than {MAX_TOTAL_BYTES} bytes, the limit passed at "
+                f"{_name(name)}"
+            )
     if holding:
         files_hold = (
-            "1 file taken back holds" if holding == 1 else f"{holding} files taken back hold"
+            "1 file taken back holds"
+            if len(holding) == 1
+            else f"{len(holding)} files taken back hold"
         )
-        raise _Refusal(f"{files_hold} the value of a token given to the sandbox")
+        raise _Refusal(
+            f"{files_hold} the value of a token given to the sandbox: {_names(holding, tokens)}"
+        )
     for path in sorted(kept):
         mode, content = kept[path]
         target = checkout / path
@@ -597,12 +628,40 @@ def take_back(
         changes = "a workflow" if len(beyond) == 1 else f"{len(beyond)} workflows"
         raise _Refusal(
             f"the agent changed {changes} under {WORKFLOWS} beyond the targets' versions on "
-            "their recorded lines"
+            f"their recorded lines: {_names(beyond, tokens)}"
         )
     steering = [p for p in changed if _steers(p)]
     if steering:
         raise _Refusal(f"{_name(steering[0])} steers git, and the agent changed it")
     return changed
+
+
+def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]]) -> set[str]:
+    """The paths the base's ignore rules ignore, as host git judges them in the checkout, whose
+    working tree must still be the base's: its `.gitignore` files are the rules. The workspace
+    is never read: an ignore file the agent wrote doesn't count. A tracked path is never
+    ignored, as git's index says, and a path beyond a symlink of the base isn't asked, so it is
+    taken as not ignored. Raises SubjectError when git can't tell."""
+    links = {path for path, (mode, _) in base.items() if mode == SYMLINK_MODE}
+    asked = [p for p in paths if not any(p.startswith(f"{link}/") for link in links)]
+    if not asked:
+        return set()
+    result = subprocess.run(  # noqa: S603 - fixed git command, the paths are data on stdin
+        ["git", *SAFE, "check-ignore", "--stdin", "-z"],  # noqa: S607 - git from PATH
+        cwd=checkout,
+        env=git_env(),
+        input=b"".join(os.fsencode(p) + b"\0" for p in asked),
+        capture_output=True,
+        check=False,
+    )
+    # 0: some are ignored; 1: none is.
+    if result.returncode not in (0, 1):
+        raise SubjectError("git check-ignore failed")
+    try:
+        said = {p for p in result.stdout.decode("utf-8").split("\0") if p}
+    except UnicodeDecodeError as error:
+        raise SubjectError("git check-ignore answered with text that isn't UTF-8") from error
+    return said & set(asked)
 
 
 def _workflow_beyond(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
@@ -682,7 +741,7 @@ def _unchanged_rejected(
         if base_mode == SYMLINK_MODE and stat.S_ISLNK(mode):
             same = os.fsencode(os.readlink(work / relative)) == content
         elif base_mode in ("100644", "100755") and stat.S_ISREG(mode):
-            same = _read(work / relative) == content
+            same = _read(work / relative, path) == content
         else:
             same = False
         if not same:
@@ -708,35 +767,42 @@ def _blob(checkout: Path, oid: str) -> bytes:
     return result.stdout
 
 
-def _read(path: Path) -> bytes:
-    """A regular file's content, opened without following a link, up to MAX_FILE_BYTES."""
+def _read(path: Path, name: str) -> bytes:
+    """A regular file's content, opened without following a link, up to MAX_FILE_BYTES.
+    `name` is its path in the workspace, which a refusal names."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _Refusal("a file changed into something that isn't a regular file")
+            raise _Refusal(
+                f"a file changed into something that isn't a regular file: {_name(name)}"
+            )
         chunks = []
         size = 0
         while chunk := os.read(fd, CHUNK):
             size += len(chunk)
             if size > MAX_FILE_BYTES:
-                raise _Refusal(f"the agent left a file of more than {MAX_FILE_BYTES} bytes")
+                raise _Refusal(_too_big(name))
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
         os.close(fd)
 
 
-def _copy(source: Path, target: Path, needles: list[bytes], executable: bool) -> tuple[bool, int]:
+def _copy(
+    source: Path, target: Path, needles: list[bytes], executable: bool, name: str
+) -> tuple[bool, int]:
     """Copy a regular file, opened without following a link, and say whether it holds any of
     the needles, and how many bytes it has. It is executable only when it is and `executable`
     says the base has it so. The search overlaps chunks, so a value split across two of them
-    is found. Raises _Refusal for a file over MAX_FILE_BYTES."""
+    is found. Raises _Refusal, naming `name`, its path, for a file over MAX_FILE_BYTES."""
     overlap = max((len(n) for n in needles), default=1) - 1
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise _Refusal("a file changed into something that isn't a regular file")
+            raise _Refusal(
+                f"a file changed into something that isn't a regular file: {_name(name)}"
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = 0o755 if executable and info.st_mode & stat.S_IXUSR else 0o644
         found = False
@@ -747,7 +813,7 @@ def _copy(source: Path, target: Path, needles: list[bytes], executable: bool) ->
             while chunk := os.read(fd, CHUNK):
                 size += len(chunk)
                 if size > MAX_FILE_BYTES:
-                    raise _Refusal(f"the agent left a file of more than {MAX_FILE_BYTES} bytes")
+                    raise _Refusal(_too_big(name))
                 window = tail + chunk
                 found = found or any(n in window for n in needles)
                 tail = window[-overlap:] if overlap else b""
@@ -780,11 +846,22 @@ def _reset(checkout: Path) -> None:
         raise BranchError(f"can't reset the checkout: {error}") from error
 
 
-def _os_error(error: BaseException) -> str:
-    """An error reading the workspace, without the path in it, which is the agent's text."""
-    if isinstance(error, OSError):
-        return error.strerror or type(error).__name__
-    return str(error)
+def _too_big(name: str) -> str:
+    return f"the agent left a file of more than {MAX_FILE_BYTES} bytes: {_name(name)}"
+
+
+def _os_error(error: BaseException, work: Path) -> str:
+    """An error reading the workspace, in the system's words, naming the path as `_name` does:
+    the path is the agent's text."""
+    path: Path | None = None
+    if isinstance(error, sandbox.UnreadableWorkspace):
+        said, path = str(error), error.path
+    elif isinstance(error, OSError):
+        said = error.strerror or type(error).__name__
+        path = sandbox.relative_path(error.filename, work)
+    else:
+        said = str(error)
+    return f"{said}: {_name(path.as_posix())}" if path is not None else said
 
 
 def _kind(mode: int, path: str) -> str:
@@ -806,5 +883,22 @@ def _steers(path: str) -> bool:
 
 
 def _name(path: str) -> str:
-    """A path as the record may show it: as it is when it is plainly a path, else described."""
-    return path if SHOWN_NAME.match(path) else "a file whose name isn't shown"
+    """A path as the record may show it: as it is when it is plainly a path, else described,
+    with as many of its leading directories as are plainly names."""
+    if SHOWN_NAME.match(path):
+        return path
+    shown: list[str] = []
+    for part in path.split("/")[:-1]:
+        if not SHOWN_PART.match(part) or len("/".join([*shown, part])) > SHOWN_LENGTH:
+            break
+        shown.append(part)
+    if not shown:
+        return "a file whose name isn't shown"
+    return f"a file under {'/'.join(shown)}/ whose name isn't shown"
+
+
+def _names(paths: list[str], tokens: list[str]) -> str:
+    """The first few paths as `_name` shows them, with tokens redacted, and how many more."""
+    shown = ", ".join(_name(sandbox.redact(p, tokens)) for p in paths[:NAMES_SHOWN])
+    more = len(paths) - NAMES_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown
