@@ -327,7 +327,7 @@ def raise_text(raised: dict[str, Any], raises: list[dict[str, Any]]) -> str:
 
 def _ci(ci: dict[str, Any]) -> list[str]:
     reason = f": {text(ci['reason'])}" if "reason" in ci else ""
-    lines = [f"- CI: {ci['state']}{reason}; commit {text(ci['head'])}"]
+    lines = [f"- CI: {ci['state']} on commit {text(ci['head'])}{reason}"]
     for run in ci["check_runs"]:
         conclusion = "none yet" if run["conclusion"] is None else text(run["conclusion"])
         lines.append(f"  - {text(run['name'])}: {text(run['status'])}, {conclusion}")

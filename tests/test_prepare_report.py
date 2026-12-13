@@ -1,6 +1,7 @@
 """The prepare report, rendered from a prepare record alone."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -177,7 +178,7 @@ def test_steps_say_which_ran_this_run(record):
 
 def test_unknown_is_shown_as_unknown(record):
     out = render(record)
-    assert "CI: unknown: no check runs yet" in out
+    assert re.search(r"CI: unknown on commit [0-9a-f]{40}: no check runs yet", out)
     assert "checks unknown" in out
 
 
