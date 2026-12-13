@@ -81,7 +81,7 @@ An attempt that fails, because the agent stops itself at its turns, its budget o
 
 ### Requirement: Repair a failed unit once
 
-When a unit's PR has definitely failed CI checks, and its branch on the fork has the scanned commit and the unit's targets, passes its check again, and carries no repair yet, the run SHALL give the agent one repair attempt. CI that is pending or unknown SHALL NOT be repaired. A repair SHALL count toward the agent's units per run like an apply; one the run doesn't give the agent SHALL be recorded as deferred, with the reason.
+When a unit's PR has definitely failed CI checks, and its branch on the fork has the scanned commit and the unit's targets, passes its check again, and carries no repair yet, the run SHALL give the agent one repair attempt. CI that is pending or unknown SHALL NOT be repaired. While the subject's own CI awaits the maintainer's approval, a failed check of another app SHALL NOT be repaired: the unit is checks pending, and its repair SHALL be recorded as deferred, with the reason. A repair SHALL count toward the agent's units per run like an apply; one the run doesn't give the agent SHALL be recorded as deferred, with the reason.
 
 The agent SHALL get the unit, the delivered change's diff against the scanned commit and the failed checks' output, each bounded in size, and the output stripped of escape and control characters and put in the prompt as data. The output SHALL be read with a read-only credential, never the machine account's token. When it can't be read, the agent SHALL still get the failed checks' names and conclusions, and the record SHALL say the output was unavailable.
 
@@ -96,6 +96,11 @@ The repair SHALL be contained, taken back and checked exactly as an agent's appl
 
 - **WHEN** a unit's PR has a check that is pending, or its checks can't be read
 - **THEN** no repair is made
+
+#### Scenario: Another app's check fails while CI awaits approval
+
+- **WHEN** a unit's PR has a failed check of another app, such as a code scanner, and its GitHub Actions CI awaits the maintainer's approval
+- **THEN** no repair is made, the unit is recorded as checks pending, and its repair as deferred, with the reason
 
 #### Scenario: The failed check's output can't be read
 

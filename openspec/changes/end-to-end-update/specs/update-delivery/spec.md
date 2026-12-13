@@ -94,7 +94,7 @@ When a PR the system opened for a unit that is still selected was closed without
 
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. The results SHALL be read on the unit's change: the PR's head, or, when the branch ends in a marker, the commit below the marker. CI that awaits the maintainer's approval SHALL be recorded as checks pending, saying that it awaits approval, and SHALL NOT be recorded as passed because other checks passed. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
+Each run SHALL read the check results of the PRs it delivers this run, and record each unit's state as checks passed, checks failed or checks pending. The results SHALL be read on the unit's change: the PR's head, or, when the branch ends in a marker, the commit below the marker. CI that awaits the maintainer's approval SHALL be recorded as checks pending, saying that it awaits approval, and SHALL NOT be recorded as passed because other checks passed, nor as failed because another app's check failed. A check that couldn't be read SHALL be recorded as checks unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 
@@ -105,6 +105,11 @@ Each run SHALL read the check results of the PRs it delivers this run, and recor
 
 - **WHEN** GitHub holds a PR's workflow runs until the maintainer approves them
 - **THEN** its unit is recorded as checks pending, and the record says the CI awaits approval
+
+#### Scenario: Another app's check fails while CI awaits approval
+
+- **WHEN** GitHub holds a PR's workflow runs until the maintainer approves them, and another app's check on the same commit failed
+- **THEN** its unit is recorded as checks pending, saying the CI awaits approval, not as checks failed
 
 #### Scenario: The branch ends in a marker
 

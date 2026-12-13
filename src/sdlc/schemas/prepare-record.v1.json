@@ -918,7 +918,7 @@
         },
         "repair": {
           "$ref": "#/$defs/repair",
-          "description": "For a delivered unit whose PR's CI failed, and whose branch carried no repair: the repair this run made or attempted, or why it made none."
+          "description": "For a delivered unit whose PR's CI failed, and whose branch carried no repair: the repair this run made or attempted, or why it made none. Also, deferred, for a unit whose CI is pending because it awaits approval while another app's check failed."
         },
         "closed_pr": {
           "$ref": "#/$defs/closed_pr",
@@ -1414,7 +1414,7 @@
       "required": [
         "state"
       ],
-      "description": "A repair of a delivered change whose CI failed. passed: the repaired change passed its check, and was delivered as the unit's delivery says. failed: the attempt failed (the agent's own stop, a refusal, or a check that failed definitely), and the marker object says whether its marker was pushed on top of the delivered change. not_remembered: it failed in a way that may be transient, so nothing remembers it and the next run repairs again. deferred: this run didn't give the agent the unit (--agent-unit or --max-agent-units). not_run: it couldn't be made before the agent ran, such as without a Claude token.",
+      "description": "A repair of a delivered change whose CI failed. passed: the repaired change passed its check, and was delivered as the unit's delivery says. failed: the attempt failed (the agent's own stop, a refusal, or a check that failed definitely), and the marker object says whether its marker was pushed on top of the delivered change. not_remembered: it failed in a way that may be transient, so nothing remembers it and the next run repairs again. deferred: this run didn't give the agent the unit (--agent-unit or --max-agent-units), or the subject's CI awaits approval while another app's check failed, so the CI is pending and isn't repaired before the subject's own CI has run. not_run: it couldn't be made before the agent ran, such as without a Claude token.",
       "properties": {
         "state": {
           "enum": [

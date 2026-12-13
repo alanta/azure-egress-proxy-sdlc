@@ -1036,6 +1036,21 @@ def test_ci_awaiting_approval_is_pending_says_so_and_leads_to_no_repair(repos, c
     assert on_fork(fork_path) == head
 
 
+def test_another_apps_failed_check_while_ci_awaits_approval_defers_the_repair(repos, checked):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, head = delivered(repo, fork_path, github)
+    fake = Fake(repair_fix)
+    recorded = RecordedCI("failed", logs={201: "error: x"}, suites="suites-awaiting")
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
+    assert fake.calls == [] and recorded.downloads == []
+    assert unit["outcome"] == "checks_pending" and unit["ci"]["awaiting_approval"] is True
+    assert unit["repair"] == {"state": "deferred", "detail": prepare.REPAIR_AWAITING_APPROVAL}
+    assert on_fork(fork_path) == head
+
+
 def test_unreadable_check_runs_lead_to_no_repair(repos, checked):
     from test_agent import Fake
 

@@ -88,10 +88,10 @@ def test_another_apps_passed_run_doesnt_pass_ci_that_awaits_approval():
     assert result["reason"] == ci.AWAITING_APPROVAL
 
 
-def test_a_failed_run_is_failed_even_while_a_suite_awaits_approval():
+def test_another_apps_failed_run_doesnt_fail_ci_that_awaits_approval():
     get = serving({URL: ok("failed"), SUITES: ok("suites-awaiting")})
     result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
-    assert result["state"] == "failed" and result["awaiting_approval"] is True
+    assert result["state"] == "pending" and result["awaiting_approval"] is True
     assert result["reason"] == ci.AWAITING_APPROVAL
 
 

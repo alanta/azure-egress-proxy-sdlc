@@ -828,8 +828,10 @@ def test_a_ci_state_that_disagrees_with_its_check_runs_is_rejected(record, state
     [
         ("pending", []),
         ("pending", [run("completed", "success")]),
-        ("failed", [run("completed", "failure")]),
+        ("pending", [run("completed", "failure")]),
+        ("pending", [run("completed", "failure"), run("queued")]),
         ("unknown", [run("completed", "stale")]),
+        ("unknown", [run("completed", "stale"), run("completed", "failure")]),
     ],
 )
 def test_ci_awaiting_approval_follows_its_flag_and_says_so(record, state, runs):
@@ -838,8 +840,8 @@ def test_ci_awaiting_approval_follows_its_flag_and_says_so(record, state, runs):
     delivered["ci"].update(
         state=state, check_runs=runs, awaiting_approval=True, reason="CI awaits approval"
     )
-    if state == "failed":
-        delivered["repair"] = {"state": "deferred", "detail": "not given"}
+    if any(r["conclusion"] == "failure" for r in runs) and state == "pending":
+        delivered["repair"] = {"state": "deferred", "detail": "CI awaits approval"}
     assert validate_prepare_record(record) == []
 
 
@@ -859,8 +861,23 @@ def test_ci_awaiting_approval_follows_its_flag_and_says_so(record, state, runs):
             {"state": "pending", "awaiting_approval": False, "reason": "x"},
             "True was expected",
         ),
+        (
+            {
+                "state": "failed",
+                "check_runs": [{"name": "scan", "status": "completed", "conclusion": "failure"}],
+                "awaiting_approval": True,
+                "reason": "CI awaits approval",
+            },
+            "the check runs show 'pending'",
+        ),
     ],
-    ids=["pending-without-flag", "flag-without-reason", "passed-with-flag", "flag-false"],
+    ids=[
+        "pending-without-flag",
+        "flag-without-reason",
+        "passed-with-flag",
+        "flag-false",
+        "failed-with-flag",
+    ],
 )
 def test_ci_awaiting_approval_needs_its_flag_and_reason(record, change, expected):
     delivered = unit(record, "checks_passed")
@@ -868,6 +885,42 @@ def test_ci_awaiting_approval_needs_its_flag_and_reason(record, change, expected
     delivered["ci"].update(change)
     problems = validate_prepare_record(record)
     assert any(expected in p for p in problems), problems
+
+
+FAILED_SCAN = {"name": "scan", "status": "completed", "conclusion": "failure"}
+
+
+def test_a_repair_deferred_while_ci_awaits_approval_may_leave_the_unit_pending(record):
+    pending = unit(record, "checks_passed")
+    pending["outcome"] = "checks_pending"
+    pending["ci"].update(
+        state="pending",
+        check_runs=[FAILED_SCAN],
+        awaiting_approval=True,
+        reason="CI awaits approval",
+    )
+    pending["repair"] = {"state": "deferred", "detail": "CI awaits approval"}
+    assert validate_prepare_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("ci", "state"),
+    [
+        ({"check_runs": []}, "deferred"),  # nothing awaits approval
+        ({"check_runs": [], "awaiting_approval": True}, "deferred"),  # nothing failed
+        ({"check_runs": [FAILED_SCAN], "awaiting_approval": True}, "not_run"),
+    ],
+    ids=["not-awaiting", "nothing-failed", "not-deferred"],
+)
+def test_a_pending_unit_has_no_repair_but_one_deferred_for_approval(record, ci, state):
+    pending = unit(record, "checks_passed")
+    pending["outcome"] = "checks_pending"
+    runs = ci["check_runs"] or [{"name": "build", "status": "queued", "conclusion": None}]
+    reason = {"reason": "CI awaits approval"} if ci.get("awaiting_approval") else {}
+    pending["ci"].update(ci | {"state": "pending", "check_runs": runs} | reason)
+    pending["repair"] = {"state": state, "detail": "x"}
+    problems = validate_prepare_record(record)
+    assert any("the repair left the change whose CI failed" in p for p in problems), problems
 
 
 def test_a_step_may_undo_an_earlier_steps_change(record):

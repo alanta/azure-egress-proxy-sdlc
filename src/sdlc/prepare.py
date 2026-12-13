@@ -16,7 +16,9 @@ For each unit, in a disposable checkout of the scanned commit:
   the commit below the marker (`branch.Found.change`);
 - a kept branch whose PR's CI definitely failed, and that carries no repair, is repaired once
   (`_repair`): the agent gets the unit, the delivered change's diff and the failed checks'
-  output (`sdlc.repair`), in the same sandbox, copy-back and commit as an apply. The repaired
+  output (`sdlc.repair`), in the same sandbox, copy-back and commit as an apply. CI that
+  awaits approval is pending, never failed, so another app's failed check doesn't spend the
+  repair before the subject's own CI has run: the repair is deferred, with the reason. The repaired
   change goes through the same check; one that passes is pushed with `Sdlc-Repair: true`, and
   its CI is read again by the next run. A repair that fails, by the agent's own stop, a
   refusal or a check that failed definitely, is remembered by a marker commit on top of the
@@ -97,6 +99,10 @@ REPAIR_NOT_GIVEN = (
 REPAIR_UNITS_SPENT = (
     "CI failed, and this run gave the agent as many units as it may ({count}); the repair is "
     "deferred to a later run."
+)
+REPAIR_AWAITING_APPROVAL = (
+    "the subject's CI awaits approval, so its own checks haven't run; another app's check that "
+    "failed isn't repaired before they have, and the repair is deferred to a later run"
 )
 REPAIR_NOT_RUN = "the repair couldn't be made: {why}"
 REPAIR_CI_OTHER = "the failed CI is not of the branch's head, so the branch isn't repaired"
@@ -476,6 +482,14 @@ def _push_marker(
     }
 
 
+def _awaits_approval_failed(ci_read: dict[str, Any]) -> bool:
+    """Whether the CI awaits approval while a check run (another app's) failed: the one repair
+    waits for the subject's own CI, rather than being spent on that check."""
+    return ci_read.get("awaiting_approval", False) and any(
+        r["conclusion"] in FAILED for r in ci_read["check_runs"]
+    )
+
+
 def _repair(
     checkout: Path,
     run: Run,
@@ -485,14 +499,20 @@ def _repair(
 ) -> dict[str, Any]:
     """Repair the kept branch's delivered change once, when its PR's CI definitely failed and
     the branch carries no repair, nor a repair's marker; else return `entry` as it is, so a
-    unit whose repaired change fails CI is reported as failed.
+    unit whose repaired change fails CI is reported as failed. While the subject's CI awaits
+    approval, its CI is pending, and another app's check that failed defers the repair, with
+    the reason, so that the one repair isn't spent before the subject's own CI has run.
 
     The agent gets the unit, the diff of the delivered change and the failed checks' output.
     A repaired change that passes its check is pushed and its PR updated, and the next run
     reads its CI. A repair that fails for the agent's own stop, a refusal or a check that
     failed definitely is remembered by a marker on top of the delivered change. Anything that
     may be transient leaves the branch as it is, and the next run repairs again."""
-    if entry["outcome"] != "checks_failed" or kept.repair:
+    if kept.repair:
+        return entry
+    if entry["outcome"] == "checks_pending" and _awaits_approval_failed(entry["ci"]):
+        return entry | {"repair": {"state": "deferred", "detail": REPAIR_AWAITING_APPROVAL}}
+    if entry["outcome"] != "checks_failed":
         return entry
     if kept.change != entry["ci"]["head"]:  # the failed CI isn't the kept branch's
         return entry | {"repair": {"state": "not_run", "detail": REPAIR_CI_OTHER}}

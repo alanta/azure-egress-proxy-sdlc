@@ -358,7 +358,7 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
         problems.append(f"{path}.repair: the branch already carried a repair")
     if state in REPAIR_NOT_MADE and repairs:
         problems.append(f"{path}.repair: no repair was made, yet the steps list one")
-    if state != "passed" and unit["outcome"] != "checks_failed":
+    if state != "passed" and unit["outcome"] != "checks_failed" and not _awaits_repair(unit):
         problems.append(f"{path}.outcome: the repair left the change whose CI failed")
     if state == "passed" and (last is None or "failed" in last):
         problems.append(f"{path}.repair: it passed, yet its step failed")
@@ -375,6 +375,19 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
         if any((c["name"], c["conclusion"]) not in shown for c in repair["failed_checks"]):
             problems.append(f"{path}.repair.failed_checks: not the failed checks CI shows")
     return problems
+
+
+def _awaits_repair(unit: dict[str, Any]) -> bool:
+    """Whether the unit's repair is deferred because its CI awaits approval while a check of
+    another app failed: the CI is pending, not failed, until the subject's own CI has run."""
+    ci = unit.get("ci")
+    return (
+        unit.get("repair", {}).get("state") == "deferred"
+        and unit["outcome"] == "checks_pending"
+        and ci is not None
+        and ci.get("awaiting_approval", False)
+        and any(r["conclusion"] in FAILED for r in ci["check_runs"])
+    )
 
 
 def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
@@ -401,18 +414,23 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
 
 
 def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> str:
-    """The CI state the check runs show: failed when any failed; else unknown when any is stale
-    or concluded otherwise; else pending while any runs or awaits approval, or a check suite
-    of the commit awaits approval (`awaiting_approval`), whatever other runs passed; else
-    passed when one succeeded. Unknown when there are none and nothing awaits approval, or
-    every run was neutral or skipped."""
+    """The CI state the check runs show: failed when any failed, unless a check suite of the
+    commit awaits approval (`awaiting_approval`); else unknown when any is stale or concluded
+    otherwise; else pending while any runs or awaits approval, or a check suite of the commit
+    awaits approval, whatever other runs passed or failed; else passed when one succeeded.
+    Unknown when there are none and nothing awaits approval, or every run was neutral or
+    skipped.
+
+    While the subject's own CI awaits approval, it hasn't run: another app's failed run (a
+    code scanner's, say) doesn't make the CI failed, so it isn't repaired before the
+    subject's CI has run."""
     if not runs and not awaiting_approval:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
     conclusions = {r["conclusion"] for r in done}
-    if conclusions & set(FAILED):
+    if conclusions & set(FAILED) and not awaiting_approval:
         return "failed"
-    if conclusions - set(SUCCESSFUL + AWAITING):
+    if conclusions - set(SUCCESSFUL + AWAITING + FAILED):
         return "unknown"
     if awaiting_approval or len(done) < len(runs) or conclusions & set(AWAITING):
         return "pending"
