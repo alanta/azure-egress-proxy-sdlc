@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sdlc import lifecycle, native, osv, scope
+from sdlc import lifecycle, native, osv, pseudo, scope
 from sdlc.policy import Policy
 
 # The batch window: these days of every month, inclusive. It starts on the first, so the next
@@ -77,7 +77,8 @@ class SelectionError(Exception):
 @dataclass
 class _Fix:
     """A declaration's security fix: its advisories, and the in-scope candidates that reach
-    the fix of every one of them, smallest first."""
+    the fix of every one of them: tagged releases before Go pseudo-versions, then smallest
+    first."""
 
     advisories: list[dict[str, Any]]
     reaching: list[dict[str, Any]]
@@ -234,7 +235,8 @@ def _security_fixes(
                 and c["update_type"] != "digest"
                 and c["version"] in common
             ),
-            key=_size,
+            # A tagged release before a commit, then the smallest (design decision 2).
+            key=lambda c: (pseudo.of_go_module(entries[dep_id], c["version"]), *_size(c)),
         )
         if reaching:
             fixes[dep_id] = _Fix(advisories, reaching)
@@ -788,6 +790,8 @@ def _target(candidate: dict[str, Any], entry: dict[str, Any], today: date) -> di
         "version": candidate["version"],
         "update_type": candidate["update_type"],
     }
+    if pseudo.of_go_module(entry, candidate["version"]):
+        target["pseudo_version"] = True
     age = _age(candidate, today)
     if age is not None:
         target["released_at"] = candidate["released_at"]

@@ -711,8 +711,12 @@ FIXTURE_V4 = Path(__file__).parent / "fixtures" / "records" / "valid.json"
 GO_PROXY = {"ecosystem": "go", "directory": "proxy"}
 
 
+def v4_record_text():
+    return FIXTURE_V4.read_text()
+
+
 def v4_record():
-    return json.loads(FIXTURE_V4.read_text())
+    return json.loads(v4_record_text())
 
 
 def test_version_4_record_passes_its_own_schema():
@@ -741,10 +745,53 @@ def test_version_3_has_no_scopes_positions_or_pseudo_versions():
     assert any("Additional properties are not allowed" in p for p in problems), problems
 
 
+PSEUDO = "v0.45.1-0.20261009181718-2f1f834330b2"
+
+
+def pseudo_version_record():
+    """The v4 record with x/net's fix reached only by a pseudo-version, its target."""
+    text = v4_record_text().replace('"v0.45.0"', f'"{PSEUDO}"')
+    record = json.loads(text)
+    [target] = [
+        t
+        for t in record["selection"]["units"][0]["targets"]
+        if t["dependency"].endswith("golang.org/x/net")
+    ]
+    assert target["version"] == PSEUDO
+    return record, target
+
+
 def test_version_4_accepts_a_pseudo_version_target():
-    record = v4_record()
-    record["selection"]["units"][0]["targets"][0]["pseudo_version"] = True
+    record, target = pseudo_version_record()
+    target["pseudo_version"] = True
     assert validate_record(record, version="4") == []
+
+
+def test_version_4_wants_a_pseudo_version_target_marked():
+    record, _ = pseudo_version_record()
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1]: a Go pseudo-version, but not marked as one"
+    ]
+
+
+@pytest.mark.parametrize("ecosystem", ["nuget", "docker", "golang-version"])
+def test_version_4_marks_only_a_go_modules_pseudo_version(ecosystem):
+    record, target = pseudo_version_record()
+    target["pseudo_version"] = True
+    for entry in record["inventory"]:
+        if entry["id"] == target["dependency"]:
+            entry["ecosystem"] = ecosystem
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
+    ]
+
+
+def test_version_4_marks_no_tagged_release_as_a_pseudo_version():
+    record = v4_record()
+    record["selection"]["units"][0]["targets"][1]["pseudo_version"] = True
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
+    ]
 
 
 def test_version_4_accepts_a_lifecycle_unit_named_after_its_scope():

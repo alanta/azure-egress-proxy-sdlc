@@ -1170,7 +1170,13 @@ def test_the_units_of_e93d706_merge_per_module():
     assert set(go["reasons"]) == {"security", "lifecycle"}
     assert go["subject"] == {"scope": PROXY}
     assert go["scopes"] == [PROXY]
-    assert go["targets"] == union(("security-go-", "lifecycle-go-"))
+    # The same targets as before, with x/crypto's, the only one that reaches its fix, now
+    # marked as the pseudo-version it is.
+    crypto = GO_MOD + "golang.org/x/crypto"
+    assert [t["dependency"] for t in go["targets"] if t.get("pseudo_version")] == [crypto]
+    assert [{k: v for k, v in t.items() if k != "pseudo_version"} for t in go["targets"]] == (
+        union(("security-go-", "lifecycle-go-"))
+    )
     assert go["breaking"] is True
     assert go["evidence"]["advisories"] == sorted(
         (
@@ -1403,3 +1409,58 @@ def test_a_lifecycle_unit_carrying_a_security_fix_ranks_as_security():
         ("lifecycle-alpine-linux-3.20", ["lifecycle", "security"]),
         ("security-docker-docker.io-library-nginx", ["security"]),
     ]
+
+
+CRYPTO = GO_MOD + "golang.org/x/crypto"
+CRYPTO_COMMIT = "v0.58.1-0.20261009181718-2f1f834330b2"
+
+
+def crypto_fix(*versions):
+    """x/crypto at v0.55.0, with a fix that each of the minor candidates reaches."""
+    record = Record().dependency(CRYPTO, "v0.55.0", ecosystem="go")
+    for version in versions:
+        record.candidate(CRYPTO, "minor", version)
+    return record.vulnerability(CRYPTO, "GO-1", "v0.58.1-0.20261009181718-2f1f834330b2")
+
+
+def test_a_tagged_release_that_reaches_the_fix_comes_before_a_pseudo_version():
+    [unit] = crypto_fix(CRYPTO_COMMIT, "v0.59.0").select()["units"]
+    [target] = unit["targets"]
+    assert target["version"] == "v0.59.0"
+    assert "pseudo_version" not in target
+
+
+def test_a_pseudo_version_is_the_target_when_only_it_reaches_the_fix():
+    [unit] = crypto_fix(CRYPTO_COMMIT).select()["units"]
+    [target] = unit["targets"]
+    assert target["version"] == CRYPTO_COMMIT
+    assert target["pseudo_version"] is True
+
+
+def test_the_smallest_of_two_pseudo_versions_is_the_target():
+    later = "v0.58.1-0.20261101000000-abcdef123456"
+    [unit] = crypto_fix(later, CRYPTO_COMMIT).select()["units"]
+    assert targets(unit) == {CRYPTO: CRYPTO_COMMIT}
+
+
+@pytest.mark.parametrize(
+    ("dep_id", "ecosystem"),
+    [
+        ("dockerfile:proxy/Dockerfile:docker.io/library/tool", "docker"),
+        (PROPS + "Tool", "nuget"),
+    ],
+)
+def test_a_version_that_only_looks_like_a_pseudo_version_is_ordered_as_any_other(dep_id, ecosystem):
+    commit = "v1.0.1-0.20261009181718-2f1f834330b2"
+    record = (
+        Record()
+        .dependency(dep_id, "v1.0.0", ecosystem=ecosystem)
+        .candidate(dep_id, "patch", commit)
+        .candidate(dep_id, "minor", "v1.1.0")
+        .vulnerability(dep_id, "GHSA-1", commit)
+    )
+    [unit] = record.select()["units"]
+    [target] = unit["targets"]
+    # The smallest update, as for any version that isn't a Go module's.
+    assert target["version"] == commit
+    assert "pseudo_version" not in target

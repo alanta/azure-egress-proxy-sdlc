@@ -8,7 +8,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc import scope
+from sdlc import pseudo, scope
 from sdlc.selection import branch_name
 
 SCHEMA_VERSION = "4"
@@ -295,6 +295,27 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
     if record["schema_version"] not in ("1", "2", "3"):
         problems += _order_problems(selection["units"])
         problems += _scope_problems(record)
+        problems += _pseudo_version_problems(record, entries)
+    return problems
+
+
+def _pseudo_version_problems(
+    record: dict[str, Any], entries: dict[str, dict[str, Any]]
+) -> list[str]:
+    """From version 4: a target says it is a pseudo-version exactly when it is a Go module's
+    pseudo-version, by Go's own syntax."""
+    problems = []
+    for i, unit in enumerate(record["selection"]["units"]):
+        for j, target in enumerate(unit["targets"]):
+            entry = entries.get(target["dependency"])
+            if entry is None:
+                continue  # reported as an unknown dependency already
+            path = f"$.selection.units[{i}].targets[{j}]"
+            is_pseudo = pseudo.of_go_module(entry, target["version"])
+            if is_pseudo and not target.get("pseudo_version"):
+                problems.append(f"{path}: a Go pseudo-version, but not marked as one")
+            elif target.get("pseudo_version") and not is_pseudo:
+                problems.append(f"{path}.pseudo_version: not a Go module's pseudo-version")
     return problems
 
 

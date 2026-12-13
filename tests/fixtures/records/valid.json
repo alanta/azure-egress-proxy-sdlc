@@ -57,7 +57,7 @@
     },
     {
       "id": "gomod:proxy/go.mod:golang.org/x/crypto",
-      "ecosystem": "gomod",
+      "ecosystem": "go",
       "name": "golang.org/x/crypto",
       "current": "v0.55.0",
       "origin": "declared",
@@ -118,7 +118,7 @@
     },
     {
       "id": "gomod:proxy/go.mod:golang.org/x/net",
-      "ecosystem": "gomod",
+      "ecosystem": "go",
       "name": "golang.org/x/net",
       "current": "v0.40.0",
       "origin": "declared",

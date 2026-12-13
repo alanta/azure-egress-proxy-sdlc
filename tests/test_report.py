@@ -616,6 +616,16 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
     assert "the batch window is open on 2026-10-05, the next one opens 2026-11-01" in summary
 
 
+def test_a_pseudo_version_target_says_it_is_one(record):
+    [target] = [t for t in record["selection"]["units"][0]["targets"] if "x/net" in t["dependency"]]
+    target |= {"version": "v0.45.1-0.20261009181718-2f1f834330b2", "pseudo_version": True}
+    section = would_prepare(render(record))
+    assert (
+        "| golang.org/x/net | proxy/go.mod | v0.40.0 | minor | "
+        "v0.45.1-0.20261009181718-2f1f834330b2 (pseudo-version) | age unknown |" in section
+    )
+
+
 def test_the_selection_says_what_it_could_not_prepare(full):
     section = would_prepare(render(full))
     for title in report.NOT_PREPARED.values():

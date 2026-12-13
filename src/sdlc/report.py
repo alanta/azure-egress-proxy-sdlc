@@ -410,7 +410,8 @@ def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
                 view.where(t["dependency"]),
                 version(t["current"]),
                 t["update_type"],
-                text(t["version"]),
+                # A commit rather than a tag, which a reviewer should see (decision 2).
+                text(t["version"]) + (" (pseudo-version)" if t.get("pseudo_version") else ""),
                 _age(t) if ages else _released(t),
             ]
         )
