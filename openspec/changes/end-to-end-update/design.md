@@ -65,7 +65,7 @@ Otherwise the unit is recorded as `closed_by_maintainer`, with the PR and the ta
 
 The agent gets the `repair` prompt, with the unit, the delivered change's diff against the scanned commit and the failed checks' output (decision 5). It works on the delivered change, in the same sandbox, and the host takes back and commits what it left through the same code as an apply, as a step with role `repair` and `Sdlc-Repair: true`. The repaired change then goes through the same check:
 - **it passes:** the repair commit is pushed on top of the delivered change and the PR updated; the next run reads its CI;
-- **it fails** by the agent's own stop, a refusal, or a check that failed definitely: the run pushes an empty marker commit on top of the delivered change, with role `repair`, `failed` set and `Sdlc-Repair: true`. The PR's diff stays the delivered change, and no PR is updated for it;
+- **it fails** by the agent's own stop, a refusal (an empty change included, as for an apply), or a check that failed definitely: the run pushes an empty marker commit on top of the delivered change, with role `repair`, `failed` set and `Sdlc-Repair: true`. The PR's diff stays the delivered change, and no PR is updated for it;
 - **an error that may be transient**, as for an apply, leaves no marker, and the next run repairs again, bounded per run by `--max-agent-units` and the budget.
 
 `Sdlc-Repair` thus means "a repair was attempted, successful or not". A later run that finds it, from a repair commit or a marker, with CI failed, reports the unit as checks failed and makes no further repair. The unit's outcome after a failed repair is checks failed as well: the PR still holds the change whose CI failed.
