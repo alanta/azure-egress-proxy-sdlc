@@ -758,7 +758,7 @@
         },
         "awaiting_approval": {
           "const": true,
-          "description": "A check suite of the commit concluded action_required: GitHub holds its workflow runs until the maintainer approves them. Present only when so; the state is then pending, unless a run failed or says nothing about the change."
+          "description": "A check suite of the commit concluded action_required: GitHub holds its workflow runs until the maintainer approves them. Present only when so; the state is then pending, unless a run of GitHub Actions or of no known app failed, or a run says nothing about the change."
         },
         "head": {
           "$ref": "#/$defs/commit"
@@ -787,6 +787,11 @@
                   "string",
                   "null"
                 ]
+              },
+              "app": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The slug of the app the check run is of, such as github-actions, when GitHub gave it. While CI awaits approval, a failed run of another app doesn't make the state failed; one of GitHub Actions, or without an app, does."
               }
             }
           }

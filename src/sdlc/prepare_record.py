@@ -65,6 +65,8 @@ PR_SECTIONS = ("closed_prs", "batch_prs_left_open", "prs_not_closed")
 SUCCESSFUL = ("success", "neutral", "skipped")
 FAILED = ("failure", "timed_out", "cancelled", "startup_failure")
 AWAITING = ("action_required",)
+# The app whose check suite holds a fork PR's workflow runs until they are approved.
+ACTIONS_APP = "github-actions"
 
 
 TARGET_FIELDS = ("dependency", "current", "version")
@@ -344,6 +346,18 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
             f"{path}: its CI failed, yet no repair was attempted, is on its branch, or says "
             "why it couldn't run"
         )
+    kept = unit.get("delivery", {}).get("push") == "not_needed"
+    if (
+        unit["outcome"] == "checks_pending"
+        and kept
+        and not repairs
+        and awaits_approval_failed(unit.get("ci"))
+        and state != "deferred"
+    ):
+        problems.append(
+            f"{path}: its CI awaits approval while another app's check failed, yet its repair "
+            "isn't recorded as deferred"
+        )
     if repair is None:
         if this_run:
             problems.append(f"{path}.repair: this run repaired the change, yet says nothing of it")
@@ -377,16 +391,29 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
     return problems
 
 
+def _another_apps(run: dict[str, Any]) -> bool:
+    """Whether a check run is known to be another app's than GitHub Actions."""
+    app = run.get("app")
+    return isinstance(app, str) and app != ACTIONS_APP
+
+
+def awaits_approval_failed(ci: dict[str, Any] | None) -> bool:
+    """Whether the CI awaits approval while another app's check run failed: it is pending, and
+    the one repair waits for the subject's own CI rather than being spent on that check."""
+    return (
+        ci is not None
+        and ci.get("awaiting_approval", False)
+        and any(r["conclusion"] in FAILED and _another_apps(r) for r in ci["check_runs"])
+    )
+
+
 def _awaits_repair(unit: dict[str, Any]) -> bool:
     """Whether the unit's repair is deferred because its CI awaits approval while a check of
     another app failed: the CI is pending, not failed, until the subject's own CI has run."""
-    ci = unit.get("ci")
     return (
         unit.get("repair", {}).get("state") == "deferred"
         and unit["outcome"] == "checks_pending"
-        and ci is not None
-        and ci.get("awaiting_approval", False)
-        and any(r["conclusion"] in FAILED for r in ci["check_runs"])
+        and awaits_approval_failed(unit.get("ci"))
     )
 
 
@@ -415,20 +442,22 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
 
 def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> str:
     """The CI state the check runs show: failed when any failed, unless a check suite of the
-    commit awaits approval (`awaiting_approval`); else unknown when any is stale or concluded
-    otherwise; else pending while any runs or awaits approval, or a check suite of the commit
-    awaits approval, whatever other runs passed or failed; else passed when one succeeded.
-    Unknown when there are none and nothing awaits approval, or every run was neutral or
-    skipped.
+    commit awaits approval (`awaiting_approval`) and each failed run is another app's; else
+    unknown when any is stale or concluded otherwise; else pending while any runs or awaits
+    approval, or a check suite of the commit awaits approval, whatever other apps' runs
+    passed or failed; else passed when one succeeded. Unknown when there are none and nothing
+    awaits approval, or every run was neutral or skipped.
 
     While the subject's own CI awaits approval, it hasn't run: another app's failed run (a
     code scanner's, say) doesn't make the CI failed, so it isn't repaired before the
-    subject's CI has run."""
+    subject's CI has run. A failed run of GitHub Actions, or of an app not known, still
+    does."""
     if not runs and not awaiting_approval:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
     conclusions = {r["conclusion"] for r in done}
-    if conclusions & set(FAILED) and not awaiting_approval:
+    failed = [r for r in done if r["conclusion"] in FAILED]
+    if failed and not (awaiting_approval and all(_another_apps(r) for r in failed)):
         return "failed"
     if conclusions - set(SUCCESSFUL + AWAITING + FAILED):
         return "unknown"

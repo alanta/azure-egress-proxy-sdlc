@@ -1043,10 +1043,11 @@ def test_another_apps_failed_check_while_ci_awaits_approval_defers_the_repair(re
     github = FakeGitHub()
     scan, head = delivered(repo, fork_path, github)
     fake = Fake(repair_fix)
-    recorded = RecordedCI("failed", logs={201: "error: x"}, suites="suites-awaiting")
-    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
+    recorded = RecordedCI("scanner-failed", logs={301: "error: x"}, suites="suites-awaiting")
+    [unit] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded, max_agents=0)
     assert fake.calls == [] and recorded.downloads == []
     assert unit["outcome"] == "checks_pending" and unit["ci"]["awaiting_approval"] is True
+    # Not the agent's cap: the approval is what the repair waits for.
     assert unit["repair"] == {"state": "deferred", "detail": prepare.REPAIR_AWAITING_APPROVAL}
     assert on_fork(fork_path) == head
 

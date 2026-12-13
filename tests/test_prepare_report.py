@@ -256,6 +256,23 @@ def test_a_repair_says_what_the_agent_got_and_how_it_ended(record):
     assert "couldn't be read, so the agent got their names and conclusions only" in sec
 
 
+def test_a_repair_deferred_while_ci_awaits_approval_says_why(record):
+    pending = next(u for u in record["units"] if u["outcome"] == "checks_passed")
+    pending["outcome"] = "checks_pending"
+    scan = {"name": "Aikido Security", "status": "completed", "conclusion": "failure"}
+    pending["ci"].update(
+        state="pending",
+        check_runs=[scan | {"app": "aikido-pr-checks"}],
+        awaiting_approval=True,
+        reason="CI awaits approval: approve it.",
+    )
+    pending["repair"] = {"state": "deferred", "detail": "the subject's CI awaits approval"}
+    assert validate_prepare_record(record) == []
+    sec = sections(render(record))[pending["name"]]
+    assert "- Repair: deferred to a later run: the subject's CI awaits approval" in sec
+    assert "CI awaits approval: approve it." in sec
+
+
 def test_a_failed_repair_shows_its_check(record):
     failed = next(u for u in record["units"] if u["outcome"] == "checks_failed")
     failed["repair"] = {

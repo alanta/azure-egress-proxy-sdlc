@@ -53,7 +53,13 @@ from typing import Any
 from sdlc import agent, branch, check, ci, closed, deliver, repair
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import DETAIL_LENGTH, FAILED, FAILED_ATTEMPTS, TARGET_FIELDS
+from sdlc.prepare_record import (
+    DETAIL_LENGTH,
+    FAILED,
+    FAILED_ATTEMPTS,
+    TARGET_FIELDS,
+    awaits_approval_failed,
+)
 from sdlc.subject import SubjectError, _git, github_url
 
 APPLY_FAILED = "apply_failed"
@@ -482,14 +488,6 @@ def _push_marker(
     }
 
 
-def _awaits_approval_failed(ci_read: dict[str, Any]) -> bool:
-    """Whether the CI awaits approval while a check run (another app's) failed: the one repair
-    waits for the subject's own CI, rather than being spent on that check."""
-    return ci_read.get("awaiting_approval", False) and any(
-        r["conclusion"] in FAILED for r in ci_read["check_runs"]
-    )
-
-
 def _repair(
     checkout: Path,
     run: Run,
@@ -510,7 +508,7 @@ def _repair(
     may be transient leaves the branch as it is, and the next run repairs again."""
     if kept.repair:
         return entry
-    if entry["outcome"] == "checks_pending" and _awaits_approval_failed(entry["ci"]):
+    if entry["outcome"] == "checks_pending" and awaits_approval_failed(entry.get("ci")):
         return entry | {"repair": {"state": "deferred", "detail": REPAIR_AWAITING_APPROVAL}}
     if entry["outcome"] != "checks_failed":
         return entry

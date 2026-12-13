@@ -19,14 +19,12 @@ from typing import Any
 
 from sdlc.dependabot import API, Response, Unavailable, decode, fetch, next_page
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import AWAITING, _ci_state
+from sdlc.prepare_record import ACTIONS_APP, AWAITING, _ci_state
 
 PERMISSION = "Checks: read"
 PULLS_PERMISSION = "Pull requests: read"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _PREFIX = "sdlc/"
-# The app whose check suite holds a fork PR's workflow runs until they are approved.
-ACTIONS_APP = "github-actions"
 AWAITING_APPROVAL = (
     "CI awaits approval: GitHub holds the subject's workflow runs for this commit until the "
     'maintainer approves them ("Approve and run" on the PR).'
@@ -136,7 +134,8 @@ def read(
     repository: str, head: str, token: str | None, *, get: Get = http_get
 ) -> tuple[dict, list[dict[str, Any]]]:
     """The record's `ci` object for a head commit, and its check runs as read, each with its
-    id (an int, or None when GitHub gave none) besides its name, status and conclusion. A
+    id (an int, or None when GitHub gave none) and its app's slug (None when not given)
+    besides its name, status and conclusion. A
     check suite that awaits approval sets `awaiting_approval`, with the reason."""
     try:
         found = _read_runs(repository, head, token, get)
@@ -147,7 +146,11 @@ def read(
     except Unavailable as error:
         reason = f"Whether CI awaits approval couldn't be read from the check suites: {error}"
         return _unknown(head, [], reason), []
-    runs = [{k: r[k] for k in ("name", "status", "conclusion")} for r in found]
+    runs = [
+        {k: r[k] for k in ("name", "status", "conclusion")}
+        | ({"app": r["app"]} if r["app"] is not None else {})
+        for r in found
+    ]
     state = _ci_state(runs, awaiting)
     ci: dict[str, Any] = {"state": state, "head": head, "check_runs": runs}
     reasons = [AWAITING_APPROVAL] if awaiting else []
@@ -214,10 +217,16 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
             and (status == "completed") == (conclusion is not None)
         ):
             raise Unavailable("GitHub's answer has a check run that isn't understood.")
+        app = run.get("app")
+        slug = app.get("slug") if isinstance(app, dict) else None
+        if not (isinstance(slug, str) and slug):
+            slug = None  # not known: a failed run then counts as the subject's own
         number = run.get("id")
         if not isinstance(number, int) or isinstance(number, bool) or number < 1:
             number = None
-        runs.append({"name": name, "status": status, "conclusion": conclusion, "id": number})
+        runs.append(
+            {"name": name, "status": status, "conclusion": conclusion, "id": number, "app": slug}
+        )
     if len(runs) < max(totals, default=0):
         raise Unavailable(f"Only {len(runs)} of {max(totals)} check runs were read.")
     return runs

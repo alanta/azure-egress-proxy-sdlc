@@ -89,9 +89,22 @@ def test_another_apps_passed_run_doesnt_pass_ci_that_awaits_approval():
 
 
 def test_another_apps_failed_run_doesnt_fail_ci_that_awaits_approval():
-    get = serving({URL: ok("failed"), SUITES: ok("suites-awaiting")})
+    get = serving({URL: ok("scanner-failed"), SUITES: ok("suites-awaiting")})
     result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
     assert result["state"] == "pending" and result["awaiting_approval"] is True
+    assert result["check_runs"][0]["app"] == "aikido-pr-checks"
+    assert result["reason"] == ci.AWAITING_APPROVAL
+
+
+@pytest.mark.parametrize("app", [None, {"slug": "github-actions"}, {"slug": ""}, "x"])
+def test_a_failed_run_of_actions_or_no_known_app_fails_ci_that_awaits_approval(app):
+    run = {"id": 9, "name": "test", "status": "completed", "conclusion": "failure"}
+    if app is not None:
+        run["app"] = app
+    page = json.dumps({"total_count": 1, "check_runs": [run]}).encode()
+    get = serving({URL: Response(200, {}, page), SUITES: ok("suites-awaiting")})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result["state"] == "failed" and result["awaiting_approval"] is True
     assert result["reason"] == ci.AWAITING_APPROVAL
 
 
