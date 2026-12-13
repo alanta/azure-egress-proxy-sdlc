@@ -42,8 +42,9 @@ WITHHELD = re.compile(
 
 # Options every git command runs with: git config in a repository the host didn't write, such
 # as a checkout a container could reach, may name an fsmonitor or hooks, which git would run.
-# No user's exclude file either: git reads `$XDG_CONFIG_HOME/git/ignore` even without global
-# config, and what git ignores, and so stages, must be the repository's own rules.
+# No user's exclude or attributes file either: git reads `$XDG_CONFIG_HOME/git/ignore` and
+# `.../attributes` even without global config, and what git ignores and stages, and how, must
+# be the repository's own rules.
 SAFE = (
     "-c",
     "core.fsmonitor=false",
@@ -51,6 +52,8 @@ SAFE = (
     "core.hooksPath=/dev/null",
     "-c",
     "core.excludesFile=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
 )
 
 

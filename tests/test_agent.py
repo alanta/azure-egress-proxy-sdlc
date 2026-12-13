@@ -705,7 +705,8 @@ def test_files_not_taken_back_count_toward_the_limit(checkout, monkeypatch, atte
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert made.stopped.stopped["detail"] == (
-        f"refused: the agent left more than {taken + 5} files, counting those not taken"
+        f"refused: the agent left more than {taken + 5} files, counting the non-regular ones "
+        "not taken"
     )
     assert unchanged(checkout, base)
 
@@ -1018,3 +1019,28 @@ def test_the_users_own_exclude_file_ignores_nothing(checkout, monkeypatch, tmp_p
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Applied)
     assert "notes.txt" in made.step["changed_files"]
+
+
+@pytest.mark.parametrize("name", [":(icase)x.txt", ":!x.txt", ":(top)x.txt"])
+def test_a_name_that_looks_like_pathspec_magic_is_judged_as_a_name(checkout, name, attempt):
+    def change(workspace):
+        bump(workspace)
+        (workspace / name).write_text("x\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert name in made.step["changed_files"]
+
+
+def test_a_name_that_looks_like_magic_for_an_ignored_path_isnt_ignored(checkout, attempt):
+    """`:/bin/x` as pathspec magic would mean the ignored bin/x; as a name it isn't ignored."""
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ":").mkdir()
+        (workspace / ":" / "bin").mkdir()
+        (workspace / ":" / "x.txt").write_text("x\n")
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied)
+    assert ":/x.txt" in made.step["changed_files"]

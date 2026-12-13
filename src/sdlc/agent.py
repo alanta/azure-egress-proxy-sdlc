@@ -26,13 +26,16 @@ Everything the agent leaves behind is untrusted:
   with the same target, or one of the files that steer git (`.gitattributes`, `.gitmodules`,
   `.lfsconfig`) with the same content. So the subject's own root `.gitattributes` passes, and
   any change to it, its removal included, refuses the unit.
-- A file the base's ignore rules ignore is build output that would never be committed: it
-  isn't taken back, and doesn't count toward the limits below (`_ignored`). Host git judges
-  it in the host's checkout before that is emptied, so the rules are the `.gitignore` files of
-  the commit the workspace was made from, never one the agent wrote, with no user's exclude
-  file (`subject.SAFE`). A tracked file is never ignored, a path beyond a symlink of the base
-  is taken as not ignored, and what `regular_files` rejects is refused as below, ignored or
-  not. Every name, an ignored one's included, is still checked for UTF-8 and for tokens.
+- A file the base's ignore rules ignore is build output that would never be committed: it isn't
+  taken back, and doesn't count toward the limits below (`_ignored`). Host git judges it in the
+  host's checkout before that is emptied, so the rules are the `.gitignore` files of the commit
+  the workspace was made from, never one the agent wrote in this attempt, with no user's exclude
+  file (`subject.SAFE`). For a repair that commit is the delivered change. A `.gitignore` the
+  agent writes is taken back like any file, and staging then follows it: it can only keep more
+  out of the commit, never bring in what the base ignores. A tracked file is never ignored, a
+  path beyond a symlink of the base is taken as not ignored, and what `regular_files` rejects is
+  refused as below, ignored or not. Every name, an ignored one's included, is still checked for
+  UTF-8 and for tokens.
 - A name that isn't valid UTF-8, more than MAX_FILES files (those not taken back for being
   rejected included), a file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses
   the unit. A file the agent added is committed non-executable, unless the base has that path
@@ -43,8 +46,9 @@ Everything the agent leaves behind is untrusted:
   a workflow, an added or removed one included, refuses the unit.
 
 Nothing git or the agent wrote reaches the record: what stops a unit is said in the system's own
-words, naming at most a count or a path that is plainly a path (`_name`), with every token's
-value redacted. A refusal for a file names it that way, so it can be diagnosed.
+words, naming at most a count, a path that is plainly a path, or the plain leading directories
+of one (`_name`), with every token's value redacted. A refusal for a file names it that way, so
+it can be diagnosed.
 
 What is taken back is committed by the host, with the agent's step in its trailer; the check
 then gates it like any other change. An attempt that fails comes back with its step's `failed`
@@ -573,7 +577,9 @@ def take_back(
     taken = [p for p in allowed if p.as_posix() not in ignored]
     # What isn't taken for being rejected counts too: each is compared with the base.
     if len(taken) + len(rejected) > MAX_FILES:
-        raise _Refusal(f"the agent left more than {MAX_FILES} files, counting those not taken")
+        raise _Refusal(
+            f"the agent left more than {MAX_FILES} files, counting the non-regular ones not taken"
+        )
     needles = [t.encode() for t in tokens]
 
     kept = _unchanged_rejected(work, checkout, rejected, base)
@@ -639,9 +645,10 @@ def take_back(
 def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]]) -> set[str]:
     """The paths the base's ignore rules ignore, as host git judges them in the checkout, whose
     working tree must still be the base's: its `.gitignore` files are the rules. The workspace
-    is never read: an ignore file the agent wrote doesn't count. A tracked path is never
-    ignored, as git's index says, and a path beyond a symlink of the base isn't asked, so it is
-    taken as not ignored. Raises SubjectError when git can't tell."""
+    is never read: an ignore file the agent wrote in this attempt doesn't count. A tracked path
+    is never ignored, as git's index says, and a path beyond a symlink of the base isn't asked,
+    so it is taken as not ignored. Git reads each path as a pathspec, so each is given after
+    `./`, where a leading `:` is no pathspec magic. Raises SubjectError when git can't tell."""
     links = {path for path, (mode, _) in base.items() if mode == SYMLINK_MODE}
     asked = [p for p in paths if not any(p.startswith(f"{link}/") for link in links)]
     if not asked:
@@ -650,7 +657,7 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
         ["git", *SAFE, "check-ignore", "--stdin", "-z"],  # noqa: S607 - git from PATH
         cwd=checkout,
         env=git_env(),
-        input=b"".join(os.fsencode(p) + b"\0" for p in asked),
+        input=b"".join(b"./" + os.fsencode(p) + b"\0" for p in asked),
         capture_output=True,
         check=False,
     )
@@ -658,7 +665,7 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
     if result.returncode not in (0, 1):
         raise SubjectError("git check-ignore failed")
     try:
-        said = {p for p in result.stdout.decode("utf-8").split("\0") if p}
+        said = {p.removeprefix("./") for p in result.stdout.decode("utf-8").split("\0") if p}
     except UnicodeDecodeError as error:
         raise SubjectError("git check-ignore answered with text that isn't UTF-8") from error
     return said & set(asked)

@@ -2,14 +2,14 @@
 
 A managed PR is an open PR on the subject whose head is `<fork account>:sdlc/<unit>`. Its CI
 state comes from the check runs of the commit the caller gives, the unit's change, derived by
-the same rules the prepare record checks (`prepare_record._ci_state`). The commit's check
-suites say whether CI awaits approval: GitHub holds a first-time contributor's workflow runs
-until the maintainer approves them, and its GitHub Actions suite then concludes
-`action_required`, with no check runs. That makes the state pending, saying so, whatever
-another app's runs concluded. A read that fails, for any reason, is `unknown` with the reason,
-never passed or pending. Only GET requests are made, and no response body
-is logged or recorded beyond the runs' names, statuses and conclusions. Each run's id is kept
-apart from the record (`read`), so a repair can read a failed job's output (`sdlc.repair`).
+the same rules the prepare record checks (`prepare_record._ci_state`). The commit's check suites
+say whether CI awaits approval: GitHub holds a first-time contributor's workflow runs until the
+maintainer approves them, and the commit's GitHub Actions suite then concludes
+`action_required`, with no check runs; another app's suite doesn't count. That makes the state
+pending, saying so, whatever another app's runs concluded. A read that fails, for any reason, is
+`unknown` with the reason, never passed or pending. Only GET requests are made, and no response
+body is logged or recorded beyond the runs' names, statuses and conclusions. Each run's id is
+kept apart from the record (`read`), so a repair can read a failed job's output (`sdlc.repair`).
 """
 
 import re
@@ -25,12 +25,14 @@ PERMISSION = "Checks: read"
 PULLS_PERMISSION = "Pull requests: read"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _PREFIX = "sdlc/"
+# The app whose check suite holds a fork PR's workflow runs until they are approved.
+ACTIONS_APP = "github-actions"
 AWAITING_APPROVAL = (
     "CI awaits approval: GitHub holds the subject's workflow runs for this commit until the "
     'maintainer approves them ("Approve and run" on the PR).'
 )
 NO_RUNS = (
-    "The head commit has no check runs, and no check suite awaits approval; CI may not have "
+    "The commit has no check runs, and its workflow runs don't await approval; CI may not have "
     "started yet."
 )
 NOTHING_SAID = (
@@ -163,24 +165,30 @@ def _unknown(head: str, runs: list[dict[str, Any]], reason: str) -> dict:
 
 
 def _awaiting_approval(repository: str, head: str, token: str, get: Get) -> bool:
-    """Whether a check suite of the commit concluded `action_required`. Raises Unavailable."""
+    """Whether the commit's GitHub Actions check suite concluded `action_required`: its workflow
+    runs wait for the maintainer's approval. Another app's suite that does says something else
+    (such as "authorise me"), and its runs, if any, show it. Raises Unavailable."""
     sha = urllib.parse.quote(head)
     url = f"{API}/repos/{repository}/commits/{sha}/check-suites?per_page=100"
-    suites = []
+    read = 0
+    awaiting = False
     totals: list[int] = []
     for suite in _pages(get, url, token, "check suites", PERMISSION, "check_suites", totals):
-        status = suite.get("status") if isinstance(suite, dict) else None
-        conclusion = suite.get("conclusion") if isinstance(suite, dict) else None
+        if not isinstance(suite, dict):
+            raise Unavailable("GitHub's answer has a check suite that isn't understood.")
+        conclusion, app = suite.get("conclusion"), suite.get("app")
+        slug = app.get("slug") if isinstance(app, dict) else None
         if not (
-            isinstance(status, str)
-            and status
-            and (conclusion is None or isinstance(conclusion, str))
+            (conclusion is None or isinstance(conclusion, str))
+            and (app is None or isinstance(app, dict))
+            and (slug is None or isinstance(slug, str))
         ):
             raise Unavailable("GitHub's answer has a check suite that isn't understood.")
-        suites.append(conclusion)
-    if len(suites) < max(totals, default=0):
-        raise Unavailable(f"Only {len(suites)} of {max(totals)} check suites were read.")
-    return any(conclusion in AWAITING for conclusion in suites)
+        read += 1
+        awaiting = awaiting or (slug == ACTIONS_APP and conclusion in AWAITING)
+    if read < max(totals, default=0):
+        raise Unavailable(f"Only {read} of {max(totals)} check suites were read.")
+    return awaiting
 
 
 def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[dict[str, Any]]:

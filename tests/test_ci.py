@@ -63,7 +63,7 @@ def test_states(fixture, state):
 def test_no_runs_and_no_suite_awaiting_approval_is_unknown():
     result = ci.read_ci(REPO, HEAD, TOKEN, get=serving({URL: ok("none")}))
     assert result["state"] == "unknown" and "awaiting_approval" not in result
-    assert "no check suite awaits approval" in result["reason"]
+    assert "don't await approval" in result["reason"]
     assert result["check_runs"] == []
 
 
@@ -115,10 +115,10 @@ def test_suites_that_dont_await_approval_leave_the_state_to_the_runs():
     [
         Response(403, {}, b'{"message": "Resource not accessible by personal access token"}'),
         Response(200, {}, b'{"total_count": 3, "check_suites": [{"status": "queued"}]}'),
-        Response(200, {}, b'{"total_count": 1, "check_suites": [{"conclusion": "success"}]}'),
+        Response(200, {}, b'{"total_count": 1, "check_suites": [{"conclusion": 1}]}'),
         Response(200, {}, b'{"check_suites": []}'),
     ],
-    ids=["refused", "fewer-than-total", "no-status", "no-total"],
+    ids=["refused", "fewer-than-total", "odd-conclusion", "no-total"],
 )
 def test_check_suites_that_cant_be_read_make_ci_unknown(answer):
     result, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: ok("passed"), SUITES: answer}))
@@ -346,3 +346,18 @@ def test_an_id_that_isnt_a_positive_number_is_none(value):
 def test_an_unreadable_read_has_no_runs():
     record, found = ci.read(REPO, HEAD, TOKEN, get=serving({URL: Response(500, {}, b"")}))
     assert record["state"] == "unknown" and found == []
+
+
+def test_another_apps_suite_that_requires_action_isnt_awaiting_approval():
+    other = {"id": 7, "status": "completed", "conclusion": "action_required", "app": {"slug": "x"}}
+    suites = json.dumps({"total_count": 1, "check_suites": [other]}).encode()
+    get = serving({URL: ok("passed"), SUITES: Response(200, {}, suites)})
+    result = ci.read_ci(REPO, HEAD, TOKEN, get=get)
+    assert result["state"] == "passed" and "awaiting_approval" not in result
+
+
+def test_a_suite_without_a_status_or_app_is_still_read():
+    odd = {"id": 8, "status": None, "conclusion": None, "app": None}
+    suites = json.dumps({"total_count": 1, "check_suites": [odd]}).encode()
+    get = serving({URL: ok("passed"), SUITES: Response(200, {}, suites)})
+    assert ci.read_ci(REPO, HEAD, TOKEN, get=get)["state"] == "passed"
