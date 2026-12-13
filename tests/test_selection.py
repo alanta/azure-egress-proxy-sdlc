@@ -1511,3 +1511,69 @@ def test_a_batch_target_that_pins_a_commit_is_marked_too():
     assert unit["reasons"] == ["batch"]
     [target] = unit["targets"]
     assert target["pseudo_version"] is True
+
+
+def every_reason():
+    """Security, lifecycle and batch units, added in no particular order."""
+    nginx = "dockerfile:Dockerfile:docker.io/library/nginx"
+    record = (
+        go_line(minor="1.27.2")
+        .lifecycle("go", "1.25", "end_of_life", [GO_MOD + "go"], **GO_LINES)
+        .dependency(PROPS + "Azure.Core", "1.62.0")
+        .candidate(PROPS + "Azure.Core", "minor", "1.63.0", group="nuget-minor-patch")
+        .dependency(GO_MOD + "azcore", "v1.23.1", ecosystem="go")
+        .candidate(GO_MOD + "azcore", "patch", "v1.23.3", group="gomod-minor-patch")
+        .dependency(".github/workflows/ci.yml:actions/checkout", "v5", ecosystem="github-tags")
+        .candidate(
+            ".github/workflows/ci.yml:actions/checkout", "major", "v6", group="actions-major"
+        )
+        .dependency(nginx, "1.29.0", ecosystem="docker")
+        .candidate(nginx, "patch", "1.29.1")
+        .vulnerability(nginx, "CVE-2", "1.29.1")
+    )
+    return record
+
+
+def test_units_are_ordered_by_their_most_urgent_reason_then_by_name():
+    units = every_reason().select(THIRD)["units"]
+    assert [(u["position"], u["name"], u["reasons"]) for u in units] == [
+        (1, "security-docker-docker.io-library-nginx", ["security"]),
+        (2, "go-proxy", ["lifecycle"]),
+        (3, "actions-major", ["batch"]),
+        (4, "gomod-minor-patch", ["batch"]),
+        (5, "nuget-minor-patch", ["batch"]),
+    ]
+
+
+def test_the_same_selection_gives_the_same_order():
+    record = every_reason()
+    first = record.select(THIRD)
+    for key in ("inventory", "candidates", "vulnerabilities", "lifecycle"):
+        record.record[key].reverse()
+    assert record.select(THIRD)["units"] == first["units"]
+
+
+@pytest.mark.parametrize("group", ["integration", "Integration"])
+def test_a_policy_group_named_integration_is_reported_not_prepared(group):
+    record = (
+        Record()
+        .dependency(PROPS + "Azure.Core", "1.62.0")
+        .candidate(
+            PROPS + "Azure.Core", "minor", "1.63.0", group=group, released_at=DAYS_BEFORE_THIRD[20]
+        )
+        .dependency(PROPS + "Polly", "8.6.0")
+        .candidate(
+            PROPS + "Polly", "minor", "8.7.0", group=group, released_at=DAYS_BEFORE_THIRD[20]
+        )
+    )
+    selection = record.select(THIRD)
+    assert selection["units"] == []
+    [reported] = reports(selection, "reserved_name")
+    assert reported == {
+        "kind": "reserved_name",
+        "reason": "batch",
+        "dependencies": [PROPS + "Azure.Core", PROPS + "Polly"],
+        "detail": f"The policy's group {group} would be a unit named integration, a name "
+        "reserved for the integration's repair, so it can't be prepared. Rename the group in "
+        "the policy.",
+    }

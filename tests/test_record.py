@@ -880,6 +880,16 @@ def test_a_pseudo_version_mark_is_only_ever_true(value):
             "$.selection.units[1].position: 3, but it is unit 2 in order",
         ),
         (
+            "a batch unit before a security unit",
+            lambda units: (
+                units.reverse(),
+                units[0].update(position=1),
+                units[1].update(position=2),
+            ),
+            "$.selection.units[1]: comes after $.selection.units[0], but its most urgent reason "
+            "and name come first",
+        ),
+        (
             "scopes out of order",
             lambda units: units[0].update(scopes=[GO_PROXY, {"ecosystem": "go", "directory": "."}]),
             "$.selection.units[0].scopes: not sorted",

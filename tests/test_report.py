@@ -132,6 +132,28 @@ def full(record):
             "reachability": "unknown",
         },
     ]
+    # A policy group that takes the name reserved for the integration's repair.
+    record["inventory"].append(
+        {
+            "id": "nuget:Directory.Packages.props:Polly",
+            "ecosystem": "nuget",
+            "name": "Polly",
+            "current": "8.6.0",
+            "origin": "declared",
+            "location": {"file": "Directory.Packages.props"},
+            "lookup": {"state": "outdated"},
+        }
+    )
+    record["candidates"].append(
+        {
+            "dependency": "nuget:Directory.Packages.props:Polly",
+            "update_type": "minor",
+            "version": "8.7.0",
+            "classification": "in_scope",
+            "group": "integration",
+            "released_at": "2026-09-01T08:00:00+00:00",
+        }
+    )
     trial = Policy(record["policy"], "{}", "{}")
     today = datetime.fromisoformat(record["scanned_at"]).astimezone(UTC).date()
     record["selection"] = select(record, trial, today)
@@ -592,7 +614,8 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
     assert "opens 2026-11-01" in section
     assert "- **Minimum release age for batch updates:** 7 days" in section
     assert (
-        "### go-proxy\n\n- **Reason:** security, lifecycle\n- **Breaking:** yes\n"
+        "### go-proxy\n\n- **Position:** 1 of 2\n- **Reason:** security, lifecycle\n"
+        "- **Breaking:** yes\n"
         "- **Scopes:** Go module at proxy" in section
     )
     assert "| go | proxy/go.mod:3 | 1.25.14 | minor | 1.27.2 | 33 days old |" in section
@@ -604,7 +627,10 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
         "- Advisory GO-2026-6100 on golang.org/x/net v0.40.0 (proxy/go.mod): fixed in v0.41.0"
         in (section)
     )
-    assert "### microsoft\n\n- **Reason:** batch\n- **Breaking:** no\n" in section
+    assert "### microsoft\n\n- **Position:** 2 of 2\n- **Reason:** batch\n- **Breaking:** no\n" in (
+        section
+    )
+    assert "In the order they would be integrated: by their most urgent reason" in section
     assert "- **Scopes:** NuGet packages under the root" in section
     assert (
         "| Aspire.AppHost.Sdk | src/AppHost/AppHost.csproj:1 | 13.5.4 | minor | 13.6.1 | "

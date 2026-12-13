@@ -50,7 +50,11 @@ NO_CANDIDATE = "no_candidate"  # there is a fix, but no candidate reaches it
 EARLY_WARNING = "early_warning"  # a line is ending, but no in-scope candidate leaves it
 NOT_EVALUATED = "not_evaluated"  # data the decision needs is missing
 WAITING = "waiting"  # a batch update too young for this window
-KINDS = (FIX_HELD, NO_ROUTE, NO_CANDIDATE, EARLY_WARNING, NOT_EVALUATED, WAITING)
+RESERVED_NAME = "reserved_name"  # the unit would take the integration's name
+KINDS = (FIX_HELD, NO_ROUTE, NO_CANDIDATE, EARLY_WARNING, NOT_EVALUATED, WAITING, RESERVED_NAME)
+# The name of the integration's own repair on the integration branch, which no unit may take
+# (integrated-release, design decisions 3 and 9).
+RESERVED = "integration"
 
 # The fields that identify a report of something not prepared, where a unit names it.
 REPORT_REFERENCE = ("kind", "dependency", "advisory", "advisories", "alert", "held_by")
@@ -119,7 +123,7 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
     # but its batch unit names the report.
     open_reports = [r for r in not_prepared if r["reason"] == SECURITY and "dependency" in r]
     units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared)
-    units = sorted(_named(units, scopes), key=_order)
+    units = sorted(_reserved(_named(units, scopes), not_prepared), key=_order)
     units = [
         {"name": u["name"], "position": i + 1} | {k: v for k, v in u.items() if k != "name"}
         for i, u in enumerate(units)
@@ -616,6 +620,34 @@ def _batch_units(
 def _scopes(unit: dict[str, Any], scopes: dict[str, scope.Scope | None]) -> list[scope.Scope]:
     """The scopes of a unit's targets, sorted."""
     return sorted({s for t in unit["targets"] if (s := scopes[t["dependency"]]) is not None})
+
+
+def _reserved(
+    units: list[dict[str, Any]], not_prepared: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The units, less any that would take the reserved name, each reported instead.
+
+    Only a policy group can be named so: every other unit's name starts with its reason or
+    its ecosystem. Its updates stay unprepared until the group is renamed.
+    """
+    kept = []
+    for unit in units:
+        if unit["name"] != RESERVED:
+            kept.append(unit)
+            continue
+        group = unit["subject"].get("group")
+        what = f"The policy's group {group}" if group is not None else "Its unit"
+        fix = " Rename the group in the policy." if group is not None else ""
+        not_prepared.append(
+            {
+                "kind": RESERVED_NAME,
+                "reason": min(unit["reasons"], key=REASONS.index),
+                "dependencies": [t["dependency"] for t in unit["targets"]],
+                "detail": f"{what} would be a unit named {RESERVED}, a name reserved for the "
+                f"integration's repair, so it can't be prepared.{fix}",
+            }
+        )
+    return kept
 
 
 def _order(unit: dict[str, Any]) -> tuple[int, str]:

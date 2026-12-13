@@ -311,6 +311,7 @@ NOT_PREPARED = {
     "early_warning": "Early warning: line ending, no candidate leaves it",
     "not_evaluated": "Not evaluated: data is missing",
     "waiting": "Too young to batch yet",
+    "reserved_name": "Name reserved for the integration",
 }
 
 
@@ -352,8 +353,14 @@ def _would_prepare(view: _View) -> list[str]:
     units = selection["units"]
     if not units:
         lines += ["No unit would be prepared.", ""]
+    if units and "position" in units[0]:  # from version 4
+        lines += [
+            "In the order they would be integrated: by their most urgent reason (security, "
+            "lifecycle, batch), then by name.",
+            "",
+        ]
     for unit in units:
-        lines += _unit(view, unit)
+        lines += _unit(view, unit, of=len(units))
     lines += ["### Not prepared", ""]
     reports = selection["not_prepared"]
     if not reports:
@@ -387,13 +394,17 @@ def _released(target: dict[str, Any]) -> str:
     return text(target["released_at"][:10]) if "released_at" in target else "unknown"
 
 
-def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
+def _unit(
+    view: _View, unit: dict[str, Any], *, ages: bool = True, of: int | None = None
+) -> list[str]:
     """A unit's section. Without `ages`, it gives release dates rather than the ages on the
-    scan's date, so it reads the same on every day (a PR body)."""
+    scan's date, so it reads the same on every day (a PR body). With `of`, the number of
+    units, it gives the unit's position among them."""
     reasons = ", ".join(unit["reasons"])
-    lines = [
-        f"### {text(unit['name'])}",
-        "",
+    lines = [f"### {text(unit['name'])}", ""]
+    if of is not None and "position" in unit:
+        lines.append(f"- **Position:** {unit['position']} of {of}")
+    lines += [
         f"- **Reason:** {reasons}",
         f"- **Breaking:** {'yes' if unit['breaking'] else 'no'}",
     ]

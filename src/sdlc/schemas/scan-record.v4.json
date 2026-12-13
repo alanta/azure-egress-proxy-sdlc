@@ -1818,9 +1818,10 @@
             "no_candidate",
             "early_warning",
             "not_evaluated",
-            "waiting"
+            "waiting",
+            "reserved_name"
           ],
-          "description": "fix_held: vulnerable, but only candidates the policy holds reach the fix; no_route: no fixed version is recorded; no_candidate: no in-scope candidate reaches the fix; early_warning: a line is ending but no in-scope candidate leaves it; not_evaluated: data the decision needs is missing; waiting: a batch update too young for this window."
+          "description": "fix_held: vulnerable, but only candidates the policy holds reach the fix; no_route: no fixed version is recorded; no_candidate: no in-scope candidate reaches the fix; early_warning: a line is ending but no in-scope candidate leaves it; not_evaluated: data the decision needs is missing; waiting: a batch update too young for this window. reserved_name: the unit would take the name integration, which is reserved for the integration's repair."
         },
         "reason": {
           "enum": [
@@ -2125,6 +2126,20 @@
               "released_at",
               "age_days",
               "old_enough_on"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "reserved_name"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "dependencies"
             ]
           }
         }

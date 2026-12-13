@@ -9,7 +9,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from sdlc import pseudo, scope
-from sdlc.selection import branch_name
+from sdlc.selection import REASONS, branch_name
 
 SCHEMA_VERSION = "4"
 
@@ -320,17 +320,26 @@ def _pseudo_version_problems(
 
 
 def _order_problems(units: list[dict[str, Any]]) -> list[str]:
-    """From version 4: the units are listed in the order of their positions, from 1, and each
-    lists its scopes sorted."""
+    """From version 4: the units are listed in the order of their positions, from 1, that order
+    is by the most urgent reason and then by name, and each unit lists its scopes sorted."""
     problems = []
     for i, unit in enumerate(units):
         path = f"$.selection.units[{i}]"
+        if i and _order_key(units[i - 1]) > _order_key(unit):
+            problems.append(
+                f"{path}: comes after $.selection.units[{i - 1}], but its most urgent reason "
+                "and name come first"
+            )
         if unit["position"] != i + 1:
             problems.append(f"{path}.position: {unit['position']}, but it is unit {i + 1} in order")
         keys = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
         if keys != sorted(keys):
             problems.append(f"{path}.scopes: not sorted")
     return problems
+
+
+def _order_key(unit: dict[str, Any]) -> tuple[int, str]:
+    return min(REASONS.index(r) for r in unit["reasons"]), unit["name"]
 
 
 def _scope_problems(record: dict[str, Any]) -> list[str]:
