@@ -1,12 +1,16 @@
 version: 2
 
 # Until this project's own scan covers itself, Dependabot keeps its dependencies moving.
+# fixtures/ holds frozen snapshots of the subject that must stay byte-identical, so every
+# entry excludes it. exclude-paths covers version updates only; security updates ignore it.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
       day: monday
+    exclude-paths:
+      - "fixtures/**"
     groups:
       actions-minor-patch:
         patterns:
@@ -20,6 +24,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    exclude-paths:
+      - "fixtures/**"
     groups:
       python-minor-patch:
         patterns:
