@@ -1464,3 +1464,50 @@ def test_a_version_that_only_looks_like_a_pseudo_version_is_ordered_as_any_other
     # The smallest update, as for any version that isn't a Go module's.
     assert target["version"] == commit
     assert "pseudo_version" not in target
+
+
+def test_a_tagged_minor_comes_before_a_pseudo_version_patch():
+    record = (
+        Record()
+        .dependency(CRYPTO, "v0.58.0", ecosystem="go")
+        .candidate(CRYPTO, "patch", CRYPTO_COMMIT)
+        .candidate(CRYPTO, "minor", "v0.59.0")
+        .vulnerability(CRYPTO, "GO-1", CRYPTO_COMMIT)
+    )
+    [unit] = record.select()["units"]
+    assert targets(unit) == {CRYPTO: "v0.59.0"}
+
+
+def test_a_pseudo_version_target_stays_marked_in_a_merged_unit():
+    record = (
+        crypto_fix(CRYPTO_COMMIT)
+        .dependency(GO_MOD + "go", "1.25.14", ecosystem="golang-version")
+        .candidate(GO_MOD + "go", "minor", "1.27.2")
+        .lifecycle("go", "1.25", "end_of_life", [GO_MOD + "go"], **GO_LINES)
+    )
+    [unit] = record.select()["units"]
+    assert unit["name"] == "go-proxy"
+    assert {t["dependency"]: t.get("pseudo_version") for t in unit["targets"]} == {
+        GO_MOD + "go": None,
+        CRYPTO: True,
+    }
+
+
+def test_a_batch_target_that_pins_a_commit_is_marked_too():
+    # A reviewer should see a commit pin whatever the reason; only a security target's
+    # needs-review reason says no tagged release reaches the fix.
+    record = (
+        Record()
+        .dependency(CRYPTO, "v0.55.0", ecosystem="go")
+        .candidate(
+            CRYPTO,
+            "minor",
+            CRYPTO_COMMIT,
+            group="gomod-minor-patch",
+            released_at=DAYS_BEFORE_THIRD[20],
+        )
+    )
+    [unit] = record.select(THIRD)["units"]
+    assert unit["reasons"] == ["batch"]
+    [target] = unit["targets"]
+    assert target["pseudo_version"] is True

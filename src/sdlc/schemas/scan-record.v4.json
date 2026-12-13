@@ -1164,7 +1164,7 @@
         },
         "pseudo_version": {
           "const": true,
-          "description": "The version is a Go pseudo-version, chosen because no tagged in-scope candidate reaches the fix. Present only when so."
+          "description": "The version is a Go module's pseudo-version: it pins a commit, not a tag. A security target is one only when no tagged in-scope candidate reaches the fix. Present only when so."
         }
       },
       "allOf": [

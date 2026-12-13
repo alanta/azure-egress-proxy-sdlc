@@ -235,8 +235,7 @@ def _security_fixes(
                 and c["update_type"] != "digest"
                 and c["version"] in common
             ),
-            # A tagged release before a commit, then the smallest (design decision 2).
-            key=lambda c: (pseudo.of_go_module(entries[dep_id], c["version"]), *_size(c)),
+            key=lambda c: _fix_order(entries[dep_id], c),
         )
         if reaching:
             fixes[dep_id] = _Fix(advisories, reaching)
@@ -458,7 +457,8 @@ def _leaving(
             f"of {entry['name']} is {lookup['state']}. {lookup['reason']}",
         }
     held, left, leaves_all = [], set(), False
-    for candidate in sorted(candidates, key=_size):
+    # Smallest first, with a tagged release before a Go pseudo-version, as for a fix alone.
+    for candidate in sorted(candidates, key=lambda c: _fix_order(entry, c)):
         if candidate["update_type"] == "digest":
             continue
         found = [
@@ -828,6 +828,12 @@ def _size(candidate: dict[str, Any]) -> tuple:
     version last, as the scan orders fix_reached_by."""
     version = osv.version_order(candidate["version"])
     return SIZES.index(candidate["update_type"]), version is None, version or ()
+
+
+def _fix_order(entry: dict[str, Any], candidate: dict[str, Any]) -> tuple:
+    """Among candidates that reach a fix: a tagged release before a Go pseudo-version, which
+    pins a commit, then the smallest (design decision 2)."""
+    return pseudo.of_go_module(entry, candidate["version"]), *_size(candidate)
 
 
 def _newness(candidate: dict[str, Any]) -> tuple:

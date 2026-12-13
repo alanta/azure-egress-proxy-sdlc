@@ -31,7 +31,7 @@ Every task that changes logic gets a read-only review round after its implementa
   - a unit without a scope isn't merged;
   - the same module's unit keeps its name when a lifecycle reason joins;
   - the same inputs give the same units.
-- [ ] 3.2 Order tagged releases before Go pseudo-versions among the candidates that reach a fix, with pseudo-versions recognised by Go's own syntax. Flag a pseudo-version target (decision 2). Verify with tests:
+- [x] 3.2 Order tagged releases before Go pseudo-versions among the candidates that reach a fix, with pseudo-versions recognised by Go's own syntax. Flag a pseudo-version target (decision 2). Verify with tests:
   - `x/crypto` with a pseudo-version and a tagged fix gets the tagged one;
   - only a pseudo-version gives a flagged target;
   - a NuGet or Docker version is never taken for a pseudo-version.
