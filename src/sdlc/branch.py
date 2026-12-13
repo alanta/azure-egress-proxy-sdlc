@@ -13,7 +13,10 @@ A step whose `failed` is set is a marker (`commit_marker`): an empty commit that
 agent attempt that failed, in the system's own words, so a later run with the same base and
 targets doesn't attempt it again. Its tree is its parent's, so nothing unchecked is ever
 pushed, and it is the branch's last commit: a failed apply is the branch's only step, and a
-failed repair sits on the change it tried to repair, with `Sdlc-Repair: true`.
+failed repair sits on the change it tried to repair, with `Sdlc-Repair: true`. Its subject line
+ends in `[skip ci]`, which GitHub honours for `push` and `pull_request`, so a marker pushed on
+top of a PR's change doesn't start the subject's CI again; the PR's CI is read on the change
+below it (`Found.change`). A marker without it, as earlier runs wrote, is read all the same.
 
 A branch is only trusted when it is exactly what commit_step and commit_marker build: a line
 of step commits on its base, all naming the same base and targets, with steps that follow the
@@ -54,6 +57,8 @@ IDENTITY = ("sdlc", "sdlc@noreply.invalid")
 FORK_REF = "refs/sdlc-fork/"
 # Where a closed PR's head is fetched to in the checkout.
 CLOSED_REF = "refs/sdlc-closed/"
+# What a marker's subject line ends in, so that GitHub doesn't start CI for it.
+SKIP_CI = "[skip ci]"
 
 
 class BranchError(Exception):
@@ -70,11 +75,19 @@ class Found:
     reasons: list[str]  # the unit's reasons, in the selection's order
     repair: bool
     steps: list[dict[str, Any]]  # oldest first, as record steps with this_run false
+    below_marker: str = ""  # the commit below the tip, when the tip is a marker
 
     @property
     def failed(self) -> str | None:
         """How the attempt its marker remembers failed, when its last commit is a marker."""
         return self.steps[-1].get("failed")
+
+    @property
+    def change(self) -> str:
+        """The branch's change: its last commit that isn't a marker, whose CI the PR shows. A
+        marker is the branch's last commit, and empty, so this is the commit below it; for a
+        failed apply's marker, which is the only step, that is the base."""
+        return self.below_marker if self.failed is not None else self.commit
 
 
 @dataclass(frozen=True)
@@ -293,7 +306,8 @@ def _found(checkout: Path, tip: str) -> Found:
     problems = step_problems(steps, "steps")
     if problems:
         raise ValueError("; ".join(problems))
-    return Found(tip, base, last["targets"], last["reasons"], last["repair"], steps)
+    below = _git("rev-parse", f"{tip}^", cwd=checkout).strip() if "failed" in steps[-1] else ""
+    return Found(tip, base, last["targets"], last["reasons"], last["repair"], steps, below)
 
 
 def _tree(checkout: Path, commit: str) -> str:
@@ -415,9 +429,10 @@ def commit_marker(
     reasons: list[str],
 ) -> str:
     """Commit a marker on the checkout's HEAD: an empty commit whose trailers remember an
-    agent attempt that failed (`step`, with `failed` set), and return it. The working tree is
-    put back at HEAD first, so the marker's tree is HEAD's. Raises BranchError when the step
-    isn't a failed attempt the record accepts, or git can't commit it."""
+    agent attempt that failed (`step`, with `failed` set), and return it. Its subject line ends
+    in `[skip ci]`. The working tree is put back at HEAD first, so the marker's tree is HEAD's.
+    Raises BranchError when the step isn't a failed attempt the record accepts, or git can't
+    commit it."""
     try:
         canonical_reasons(reasons)
     except ValueError as error:
@@ -430,6 +445,8 @@ def commit_marker(
         recorded | {"this_run": True, "changed_files": []}, "step"
     ):
         raise BranchError("not a failed attempt the prepare record accepts")
+    first = subject.splitlines()[0].strip() if subject.strip() else "Record a failed attempt"
+    subject = f"{first} {SKIP_CI}"
     name, email = IDENTITY
     try:
         _git("reset", "--quiet", "--hard", cwd=checkout)

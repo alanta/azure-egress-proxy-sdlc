@@ -11,7 +11,9 @@ For each unit, in a disposable checkout of the scanned commit:
 - a rebuild applies the unit on a fresh branch at the scanned commit and checks the result:
   the generic applier applies a routine unit, the agent a breaking one (`agent`), and the same
   check gates both. A kept branch isn't rebuilt, so the agent doesn't run again for it;
-- a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token;
+- a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token,
+  on the change itself: for a branch that ends in a repair's marker, which doesn't start CI,
+  the commit below the marker (`branch.Found.change`);
 - a kept branch whose PR's CI definitely failed, and that carries no repair, is repaired once
   (`_repair`): the agent gets the unit, the delivered change's diff and the failed checks'
   output (`sdlc.repair`), in the same sandbox, copy-back and commit as an apply. The repaired
@@ -322,7 +324,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
             raise
         recheck = _kept(entry | {"steps": kept.steps, "check": checked}, kept)
         if checked["result"] == check.PASSED:
-            delivered = _deliver(checkout, run, recheck, unit, kept.commit, None)
+            delivered = _deliver(checkout, run, recheck, unit, kept.change, None)
             try:
                 return _repair(checkout, run, delivered, unit, kept)
             except Exception as error:
@@ -492,7 +494,7 @@ def _repair(
     may be transient leaves the branch as it is, and the next run repairs again."""
     if entry["outcome"] != "checks_failed" or kept.repair:
         return entry
-    if kept.commit != entry["ci"]["head"]:  # the failed CI isn't the kept branch's
+    if kept.change != entry["ci"]["head"]:  # the failed CI isn't the kept branch's
         return entry | {"repair": {"state": "not_run", "detail": REPAIR_CI_OTHER}}
     name = entry["name"]
     deferred = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
@@ -639,8 +641,10 @@ def _deliver(
     push: tuple[str | None, branch.Found | None] | None,
 ) -> dict[str, Any]:
     """Push the change, unless `push` is None because the fork already has it at `head`, then
-    open or update the PR and read its CI. `push` is the fork's head this run read, which the
-    push may replace, and the fork's branch when it could be read."""
+    open or update the PR and read the CI of `head`. `push` is the fork's head this run read,
+    which the push may replace, and the fork's branch when it could be read. A kept branch
+    that ends in a marker is delivered with the commit below the marker as `head`, the change
+    whose CI the PR shows."""
     name = entry["name"]
     if push is not None:
         expected, kept = push

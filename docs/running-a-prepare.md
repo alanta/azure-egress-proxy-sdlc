@@ -143,9 +143,9 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 ### Marks and extras
 
 - **`[needs review]`** is in the PR title and body when the change touches `.github/`, `infra/`, `CODEOWNERS`, build or resolution files (`nuget.config`, `global.json`, Dockerfiles, MSBuild inputs and the like) beyond a version replaced on its recorded line, `scripts/`, or raises a Go directive, or when the agent made any part of it. Read those PRs as you would a change from a stranger.
-- **Marker commits.** After a failed agent attempt, an empty commit on the scanned commit is pushed to `sdlc/<unit>`, so that no PR is opened for it and the next run doesn't call the agent again for the same base and targets. It only ever follows a failure of the agent's own (its turns, budget or timeout, a refusal, a failed check). An error that may be transient (a container that couldn't run, an API error) leaves no marker, and the next run tries again.
+- **Marker commits.** After a failed agent attempt, an empty commit on the scanned commit is pushed to `sdlc/<unit>`, so that no PR is opened for it and the next run doesn't call the agent again for the same base and targets. It only ever follows a failure of the agent's own (its turns, budget or timeout, a refusal, a failed check). An error that may be transient (a container that couldn't run, an API error) leaves no marker, and the next run tries again. A marker's subject line ends in `[skip ci]`, so a marker pushed on top of a PR's change doesn't start the subject's CI, nor ask for its approval again; the PR's CI is read on the change below the marker.
 - **One repair.** For a delivered unit whose CI failed (`failure`, `timed_out`, `cancelled` or `startup_failure`), the next run gives the agent the diff and the failed checks' output, once. The repair goes through the same check, and the PR's CI is read on the run after. A failed repair leaves a marker on top of the change; the unit is then `checks_failed` for good. A repair counts toward `--max-agent-units`.
-- **Repair state.** The outcome says what CI said of the PR's head; the *Repair* line and the branch's `repair done` say what the repair did about it. The two combine:
+- **Repair state.** The outcome says what CI said of the PR's change (its head, or the commit below a marker); the *Repair* line and the branch's `repair done` say what the repair did about it. The two combine:
 
   | *Repair* | Meaning | What to do |
   |---|---|---|
@@ -155,10 +155,10 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
   | `deferred` | The agent wasn't given the unit: `--max-agent-units` or `--agent-unit` kept it out (always so with `--max-agent-units 0`). | Run again with room for it. |
   | `not_run` | The repair couldn't be made before the agent ran: no Claude token, the failed CI isn't of the branch's head, git couldn't read the change, or the change was pushed this run. *Repair* gives the reason. | Fix the cause, or wait for the next run; a change pushed this run is repaired, if its CI fails, by the run after. |
 
-  No *Repair* line at all, with `repair done` on the branch, means the branch already carries a repair or the marker of a failed one. For example, `checks_unknown` with "repair done" and a marker on the branch, after an attempt that failed, means:
+  No *Repair* line at all, with `repair done` on the branch, means the branch already carries a repair or the marker of a failed one. For example, `checks_failed` with "repair done" and a marker on the branch, after an attempt that failed, means:
   - the one repair is used up;
-  - CI on the marker commit hasn't reported yet;
-  - the next run reports the unit as `checks_failed` once CI reads failed, and no further repair is made.
+  - the CI read is that of the change below the marker, which failed;
+  - no further repair is made: fix the PR by hand, or close it.
 
 - **Closed and gone PRs.** *Closed PRs* lists PRs of units the scan no longer selects (for instance the dependency is already at the target on `main`), closed with a comment giving the reason. The fork's branch stays.
 - **Batch PRs left open.** Outside the batch window (days 1 to 7) no batch unit is selected, so a batch PR is left as it is rather than closed.

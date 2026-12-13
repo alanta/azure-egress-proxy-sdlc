@@ -547,6 +547,30 @@ def test_a_marker_is_an_empty_commit_read_back_as_the_failed_attempt(origin):
     assert isinstance(existing, Found) and not decision.rebuild
     assert existing.failed == "check_failed"
     assert existing.steps == [FAILED_APPLY | {"this_run": False, "changed_files": []}]
+    # GitHub starts no CI for it; a failed apply's marker has no change below it but the base.
+    assert git(origin, "log", "-1", "--format=%s", marker) == "Record [skip ci]"
+    assert existing.commit == marker and existing.change == scanned
+
+
+def test_a_marker_without_skip_ci_as_earlier_runs_wrote_is_read_back(origin):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        start(path, "batch-go", scanned)
+        text = message(
+            "Record a failed attempt", FAILED_APPLY, scanned, TARGETS, False, reasons=["batch"]
+        )
+        git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
+        git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
+    existing, decision = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Found) and not decision.rebuild
+    assert existing.failed == "check_failed" and existing.change == scanned
+
+
+def test_a_branch_without_a_marker_is_its_own_change(origin):
+    build_and_push(origin, "batch-go")
+    tip = git(origin, "rev-parse", "sdlc/batch-go")
+    existing, _ = read_and_decide(origin, "batch-go")
+    assert isinstance(existing, Found) and existing.change == existing.commit == tip
 
 
 def test_a_marker_needs_a_failed_attempt(origin):
@@ -594,6 +618,7 @@ def test_a_failed_repair_marker_sits_on_the_change_it_tried_to_repair(origin):
     """A repair reuses the marker: a failed repair is an empty commit on the delivered change,
     with Sdlc-Repair true, so no further repair is attempted."""
     scanned, _ = build_and_push(origin, "batch-go")
+    delivered = git(origin, "rev-parse", "sdlc/batch-go")
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         git(path, "fetch", "--quiet", str(origin), "sdlc/batch-go")
         start(path, "batch-go", "FETCH_HEAD")
@@ -603,6 +628,8 @@ def test_a_failed_repair_marker_sits_on_the_change_it_tried_to_repair(origin):
     existing, _ = read_and_decide(origin, "batch-go")
     assert isinstance(existing, Found) and existing.repair and existing.failed == "agent_error"
     assert [s.get("role", "apply") for s in existing.steps] == ["apply", "repair"]
+    # The PR's change, whose CI is read, is the delivered one below the marker.
+    assert existing.change == delivered and existing.commit != delivered
 
 
 def test_a_step_trailer_not_in_canonical_form_is_unreadable(origin):

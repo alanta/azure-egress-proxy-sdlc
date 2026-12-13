@@ -1082,9 +1082,13 @@ def test_a_failed_repair_is_remembered_by_a_marker_on_the_delivered_change(repos
     assert trailers["repair"] is True
     assert trailers["step"]["role"] == "repair" and trailers["step"]["failed"] == "refused"
     assert CLAUDE_TOKEN not in git(fork_path, "log", "-1", "--format=%B", tip)
+    # GitHub doesn't start the subject's CI for the marker.
+    assert git(fork_path, "log", "-1", "--format=%s", tip).endswith(" [skip ci]")
     assert len(github.writes()) == writes  # no PR was updated
 
-    # The next run checks the delivered change again, and makes no further repair.
+    # The next run checks the delivered change again, and makes no further repair. It reads
+    # the CI of the delivered change below the marker, which has no CI of its own.
+    recorded.reads.clear()
     [again] = run_once(repo, fork_path, github, scan, runner=fake, ci=recorded)
     assert len(fake.calls) == 1
     assert again["outcome"] == "checks_failed" and "repair" not in again
@@ -1093,6 +1097,10 @@ def test_a_failed_repair_is_remembered_by_a_marker_on_the_delivered_change(repos
         (False, "refused"),
     ]
     assert again["branch"]["repair"] is True and on_fork(fork_path) == tip
+    assert again["ci"]["head"] == head
+    assert [u for u in recorded.reads if "/check-runs?" in u] == [
+        f"https://api.github.com/repos/{SUBJECT}/commits/{head}/check-runs?filter=latest&per_page=100"
+    ]
 
 
 def test_a_repair_that_fails_its_check_is_remembered(repos, checked):
