@@ -297,6 +297,23 @@ def test_the_guard_accepts_the_systems_own_push(origin):
     fork = fork_of(origin[1])
     deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", None)
     deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", "b" * 40)
+    for branch in ("integration", "base", "trial", "release"):
+        deliver.guard(fork, fork.url, f"{HEAD}:refs/heads/sdlc/{branch}", None)
+
+
+@pytest.mark.parametrize("branch", ["sdlc/main", "sdlc/Integration", "sdlc/integration/x"])
+def test_the_guard_refuses_a_branch_neither_a_units_nor_the_factorys(origin, branch):
+    fork = replace(fork_of(origin[1]), default_branch="sdlc/main")
+    with pytest.raises(deliver.PushRefused):
+        deliver.guard(fork, fork.url, f"{HEAD}:refs/heads/{branch}", None)
+
+
+def test_the_integration_branch_is_pushed_to_the_fork(origin):
+    repo, fork_path = origin
+    fork = fork_of(fork_path)
+    head = git(repo, "rev-parse", "HEAD")
+    deliver.push_branch(repo, fork, "sdlc/integration", head, None, TOKEN)
+    assert git(fork_path, "rev-parse", "refs/heads/sdlc/integration") == head
 
 
 def test_a_refused_push_never_runs_git(origin, calls):

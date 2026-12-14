@@ -13,6 +13,7 @@
     "prepared_at",
     "date",
     "tools",
+    "verification_policy",
     "units",
     "integration",
     "release_pr",
@@ -128,6 +129,51 @@
           }
         }
       }
+    },
+    "verification_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "description": "Where the checks the subject declares for verification came from: the subject's .github/update-verify.json5 at the scanned commit, a trial file (--trial-verify), or none, when the subject declares none.",
+      "properties": {
+        "source": {
+          "enum": [
+            "subject",
+            "trial",
+            "none"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The policy's file: the subject's path, or the trial file as given."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "path"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
     },
     "units": {
       "type": "array",

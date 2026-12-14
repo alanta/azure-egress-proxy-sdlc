@@ -63,6 +63,8 @@ PRS = {
 }
 FAILURES = {
     "target_not_reached": "target not reached",
+    "derived_target_not_reached": "derived target not reached",
+    "declaration_added": "declaration added",
     "other_dependency_changed": "other dependency changed",
     "lock_drift": "lock drift",
     "unknown": "unknown",
@@ -70,6 +72,8 @@ FAILURES = {
 
 
 def render(record: dict[str, Any]) -> str:
+    if record["schema_version"] == "2":
+        return render_integration(record)
     units = record["units"]
     lines = [
         f"# Prepare {text(record['subject']['repository'])} at {record['scan']['commit']}",
@@ -366,3 +370,199 @@ def verification(v: dict[str, Any]) -> list[str]:
             tail = [line for line in c["excerpt"].splitlines() if line.strip()][-EXCERPT_LINES:]
             lines += [f"    - {text(line)}" for line in tail]
     return lines
+
+
+OUTCOMES_V2 = {
+    "integrated": "integrated",
+    "apply_failed": "left out, apply failed",
+    "check_failed": "left out, check failed",
+    "verify_failed": "left out, verification failed",
+    "verify_unknown": "left out this run, verification unknown",
+    "refusals_unknown": "left out this run, what the sandbox's proxy refused is unknown",
+    "ci_failed": "left out, CI failed",
+    "no_applier_yet": "no applier yet",
+    "already_attempted": "already attempted",
+    "deferred": "deferred",
+    "held": "held for the maintainer",
+    "closed_by_maintainer": "closed by the maintainer, left closed",
+}
+FOUND = {
+    "absent": "absent",
+    "same_scan": "built on the same scanned commit",
+    "moved": "built on an earlier scanned commit",
+    "unreadable": "unreadable",
+    "unknown": "not read",
+}
+MARKERS_V2 = {
+    "pushed": "pushed to the fork, so later runs for the same scanned commit, targets and "
+    "reasons don't attempt it again",
+    "not_pushed": "not pushed",
+    "failed": "failed",
+    "found": "found from an earlier run",
+}
+REPAIRS_V2 = {
+    "passed": "made this run; the repaired change passed its check and verification",
+    "failed": "made this run, and failed",
+    "not_remembered": "made this run, and failed in a way that may be transient, so it isn't "
+    "remembered",
+    "deferred": "deferred to a later run",
+    "held": "held",
+    "not_run": "not made",
+}
+
+
+def render_integration(record: dict[str, Any]) -> str:
+    """The report of a run that builds the integration (prepare record version 2)."""
+    units = record["units"]
+    integration = record["integration"]
+    policy = record["verification_policy"]
+    policy_said = (
+        "none declared"
+        if policy["source"] == "none"
+        else f"{text(policy['path'])} ({policy['source']})"
+    )
+    lines = [
+        f"# Prepare {text(record['subject']['repository'])} at {record['scan']['commit']}",
+        "",
+        f"Scan record: {text(record['scan']['path'])}. "
+        f"Fork: {text(record['fork']['repository'])}. Prepared at {text(record['prepared_at'])} "
+        f"for {text(record['date']['value'])} ({record['date']['source']}). "
+        f"Verification policy: {policy_said}.",
+        "",
+        "## Summary",
+        "",
+        f"{count(len(units), 'unit')} selected.",
+        "",
+    ]
+    tally = Counter(u["outcome"] for u in units)
+    lines += [f"- {OUTCOMES_V2[o]}: {tally[o]}" for o in OUTCOMES_V2 if tally[o]]
+    lines += ["", "## Integration", ""]
+    lines += _integration(integration)
+    lines += ["", "## Needs the maintainer", ""]
+    lines += [
+        f"- {e['category']}, {text(_concerns(e))}: {text(e['reason'])}"
+        + "".join(f"\n  - {text(x)}" for x in e["evidence"])
+        for e in record["escalations"]
+    ] or ["Nothing."]
+    lines += ["", "## Units", ""]
+    if not units:
+        lines += ["No units were selected.", ""]
+    for unit in units:
+        lines += _unit_v2(unit)
+    spending = record["spending"]
+    spent = (
+        f"unknown: {text(spending['reason'])}"
+        if spending["spent_usd"] is None
+        else f"${spending['spent_usd']:.2f}"
+    )
+    lines += [
+        "## Agent spending",
+        "",
+        f"Spent {spent} of a ${spending['cap_usd']:.2f} cap; each step at most "
+        f"${spending['step_usd']:.2f}, and a step starts only with ${spending['minimum_usd']:.2f} "
+        "left.",
+        "",
+        "## Tools",
+        "",
+    ]
+    lines += [
+        f"- {text(t['name'])} {text(t['version'])} in {_short(t['image'])}" for t in record["tools"]
+    ] or ["No sandbox was started."]
+    release = record["release_pr"]
+    lines += ["", "## Release PR", "", f"{release['action']}: {text(release.get('reason', ''))}"]
+    if record["closing"]["state"] == "not_done":
+        lines += ["", f"Unit PRs not closed: {text(record['closing']['reason'])}"]
+    return "\n".join(lines) + "\n"
+
+
+def _concerns(escalation: dict[str, Any]) -> str:
+    concerns = escalation["concerns"]
+    return concerns.get("unit") or f"setting {concerns['setting']}"
+
+
+def _integration(integration: dict[str, Any]) -> list[str]:
+    found = integration["found"]
+    why = f": {text(found['reason'])}" if "reason" in found else ""
+    guard = integration["guard"]
+    push = integration["push"]
+    lines = [
+        f"- Branch: {integration['branch']} on {integration['scanned']}, found "
+        f"{FOUND[found['state']]}{why}",
+        f"- Tip: {integration['tip']}",
+        f"- Guard: {guard['state']}",
+    ]
+    lines += [f"  - {text(p['setting'])}: {text(p['detail'])}" for p in guard["problems"]]
+    error = f": {text(push['error'])}" if "error" in push else ""
+    lines.append(f"- Push: {push['state'].replace('_', ' ')}{error}")
+    lines.append(
+        "- Groups, from the scanned commit up:" if integration["groups"] else "- Groups: none"
+    )
+    for g in integration["groups"]:
+        repaired = ", with its repair" if g["repair"] else ""
+        commits = count(g["commits"], "commit")
+        lines.append(f"  - {text(g['unit'])}: {commits}{repaired}, top {g['top']}")
+    dry = integration["dry_run"]
+    reason = f": {text(dry['reason'])}" if "reason" in dry else ""
+    lines.append(f"- Dry run: {dry['state'].replace('_', ' ')}{reason}")
+    releasable = integration["releasable"]
+    lines.append(f"- Releasable: {'yes' if releasable['value'] else 'no'}")
+    lines += [f"  - waits for: {text(w)}" for w in releasable["waits_for"]]
+    return lines
+
+
+def _unit_v2(unit: dict[str, Any]) -> list[str]:
+    breaking = " (breaking)" if unit["breaking"] else ""
+    lines = [
+        f"### {unit['position']}. {text(unit['name'])}{breaking}",
+        "",
+        f"- Outcome: {OUTCOMES_V2[unit['outcome']]}",
+    ]
+    if "joined" in unit:
+        lines.append(f"- Joined: {unit['joined']}")
+    if "built_on" in unit:
+        lines.append(f"- Built on: {unit['built_on']}")
+    for t in unit["targets"]:
+        pseudo = ", a pseudo-version" if t.get("pseudo_version") else ""
+        lines.append(
+            f"- Target: {text(t['dependency'])} {_version(t['current'])} to "
+            f"{text(t['version'])}{pseudo}"
+        )
+    if "stopped" in unit:
+        s = unit["stopped"]
+        dep = f" [{text(s['dependency'])}]" if "dependency" in s else ""
+        lines.append(f"- Stopped: {text(s['detail'])}{dep}")
+    if "closed_pr" in unit:
+        lines += _closed(unit["closed_pr"])
+    if "marker" in unit:
+        m = unit["marker"]
+        detail = f": {text(m['detail'])}" if "detail" in m else ""
+        lines.append(
+            f"- Marker ({m['outcome'].replace('_', ' ')}): {MARKERS_V2[m['state']]}{detail}"
+        )
+    if unit.get("review"):
+        lines.append("- Needs review: " + ", ".join(text(_evidence(r)) for r in unit["review"]))
+    if "repair" in unit:
+        r = unit["repair"]
+        detail = f": {text(r['detail'])}" if "detail" in r else ""
+        lines.append(f"- Repair, for its {r['trigger']}: {REPAIRS_V2[r['state']]}{detail}")
+    lines.append(f"- Steps: {len(unit['steps'])}" if unit["steps"] else "- Steps: none")
+    for step in unit["steps"]:
+        lines += _step(step)
+        if "budget_usd" in step:
+            lines.append(f"    - budget ${step['budget_usd']:.2f}")
+    if "check" in unit:
+        lines += _check(unit["check"])
+        for d in unit["check"]["derived_targets"]:
+            lines.append(
+                f"  - derived target: {text(d['dependency'])} {text(d['current'])} to "
+                f"{text(d['version'])}, after go in {text(d['raise']['file'])} went to "
+                f"{text(d['raise']['to'])}"
+            )
+    if "verification" in unit:
+        lines += verification(unit["verification"])
+    return [*lines, ""]
+
+
+def _evidence(reason: dict[str, Any]) -> str:
+    detail = reason.get("path") or reason.get("dependency")
+    return f"{reason['kind']} ({detail})" if detail else reason["kind"]

@@ -70,6 +70,11 @@ _REFSPEC = re.compile(r"^([0-9a-f]{40}):refs/heads/(sdlc/[^\s:]+)$")
 Send = Callable[[str, str, str, dict[str, Any] | None], Response]
 
 
+# The factory's own branches on the fork (integrated-release, design decisions 3, 8 and 10):
+# the integration, the scanned commit it is built on, the prefix under test and the release.
+FACTORY_BRANCHES = ("sdlc/integration", "sdlc/base", "sdlc/trial", "sdlc/release")
+
+
 class DeliveryError(Exception):
     """The push or the PR failed; the message says why. `pr` is the unit's PR, when one exists."""
 
@@ -243,7 +248,8 @@ def actions_off(fork: Fork, token: str, *, send: Send = send) -> None:
 
 
 def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
-    """Refuse any push but one commit to sdlc/<unit> of the verified fork. Raises PushRefused."""
+    """Refuse any push but one commit to sdlc/<unit> or one of the factory's own branches
+    (`FACTORY_BRANCHES`) of the verified fork, never its default branch. Raises PushRefused."""
     owner, _, _ = fork.repository.partition("/")
     if fork.default_branch is None:
         raise PushRefused("the fork hasn't been verified as the machine account's fork")
@@ -260,11 +266,12 @@ def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
     if not match:
         raise PushRefused(f"the refspec {refspec!r} isn't a commit to refs/heads/sdlc/<unit>")
     branch = match.group(2)
-    try:
-        if branch_name(branch.removeprefix("sdlc/")) != branch:
-            raise ValueError(branch)
-    except ValueError as error:
-        raise PushRefused(f"{branch!r} isn't a unit's branch") from error
+    if branch not in FACTORY_BRANCHES:
+        try:
+            if branch_name(branch.removeprefix("sdlc/")) != branch:
+                raise ValueError(branch)
+        except ValueError as error:
+            raise PushRefused(f"{branch!r} isn't a unit's branch or the factory's") from error
     if branch == fork.default_branch:
         raise PushRefused(f"{branch} is the fork's default branch")
     if lease is not None and not COMMIT.match(lease):
@@ -274,15 +281,23 @@ def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
 def push(
     checkout: Path, fork: Fork, unit_name: str, head: str, expected: str | None, token: str
 ) -> None:
-    """Push `head` to sdlc/<unit> on the fork, replacing only `expected`, the fork's head as
-    this run read it (None: the fork must not have the branch). Raises DeliveryError, and
-    LeaseRefused when the fork's branch isn't at `expected` any more.
+    """Push `head` to sdlc/<unit> on the fork, as `push_branch` does."""
+    push_branch(checkout, fork, branch_name(unit_name), head, expected, token)
+
+
+def push_branch(
+    checkout: Path, fork: Fork, branch: str, head: str, expected: str | None, token: str
+) -> None:
+    """Push `head` to a branch of the fork, sdlc/<unit> or one of the factory's own
+    (`FACTORY_BRANCHES`), replacing only `expected`, the fork's head as this run read it
+    (None: the fork must not have the branch). Raises DeliveryError, PushRefused when the
+    guard refuses it, and LeaseRefused when the fork's branch isn't at `expected` any more.
 
     The push doesn't run in the checkout, whose git config a tool run on it could have
     written. It runs in a bare repository made for it, with only the commit fetched into it,
     no configuration but its own, and the credential helper scoped to github.com. The guard
     then checks the URL git itself says it will use."""
-    ref = f"refs/heads/{branch_name(unit_name)}"
+    ref = f"refs/heads/{branch}"
     refspec = f"{head}:{ref}"
     guard(fork, fork.url, refspec, expected)
     with tempfile.TemporaryDirectory(prefix="sdlc-push-") as tmp:

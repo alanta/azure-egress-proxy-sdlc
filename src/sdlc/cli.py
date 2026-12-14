@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sdlc import (
-    closing,
     consistency,
     coverage,
     deliver,
@@ -30,7 +29,7 @@ from sdlc import (
 )
 from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
-from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
+from sdlc.prepare import RECORD_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render as render_prepare
 from sdlc.record import SCHEMA_VERSION, assembled_problems
@@ -197,60 +196,41 @@ def prepare(
     record_path, record = scanned.record_path, scanned.record
     if scanned.code or record_path is None or record is None:
         return scanned.code or 1
-    name = repository.split("/")[1]
     units: list[dict] = []
     tokens = tuple(
         os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
     )
-    gone: dict = {
-        "closing": {"state": "not_done", "reason": "the run stopped before it got there"},
-        "closed_prs": [],
-        "batch_prs_left_open": [],
-        "prs_not_closed": [],
-    }
     try:
-        unexpected = prepare_units(
+        run, integration = prepare_units(
             repository,
             ref,
             record,
             scanned.policy,
             fork_account,
             units,
-            gone,
             agent_units,
             max_agent_units,
             trial_checks,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
-        if not units:
-            # No unit was reached, so nothing was pushed.
-            print(f"error: {message}; no prepare record written", file=sys.stderr)
-            return 1
-        # A unit done may have pushed and opened a PR: the record says what is on GitHub.
-        print(f"error: {message}; the units not reached are recorded as stopped", file=sys.stderr)
-        done = {unit["name"] for unit in units}
-        units += [
-            preparing.stopped_by(unit, error, tokens)
-            for unit in record["selection"]["units"]
-            if unit["name"] not in done
-        ]
-        unexpected = ["the run"]
-    prepared = {
-        "schema_version": PREPARE_SCHEMA_VERSION,
-        "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
-        "subject": {"repository": repository},
-        "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
-        "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "units": units,
-        **gone,
-    }
-    problems = validate_prepare_record(prepared)
+        # The units done may have pushed markers; the fork keeps them, and the next run reads
+        # them. Without the integration's state there is no record that holds together.
+        print(f"error: {message}; no prepare record written", file=sys.stderr)
+        return 1
+    prepared = preparing.record(
+        run,
+        units,
+        integration,
+        scan_path=record_path.name,
+        prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    problems = validate_prepare_record(prepared, PREPARE_SCHEMA_VERSION)
     if problems:
         print("error: the prepare record fails its schema:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
-        # What was pushed and opened is kept for whoever looks into it.
+        # What was pushed is kept for whoever looks into it.
         kept = record_path.with_name("prepare.invalid.json")
         try:
             kept.write_text(json.dumps(prepared, indent=2) + "\n")
@@ -268,8 +248,8 @@ def prepare(
         return 1
     print(f"prepare record: {json_path}")
     print(f"prepare report: {report_path}")
-    if unexpected:
-        print(f"error: an unexpected error stopped {', '.join(unexpected)}", file=sys.stderr)
+    if run.unexpected:
+        print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)
         return 1
     return 0
 
@@ -292,14 +272,12 @@ def prepare_units(
     policy_text: str | None,
     fork_account: str,
     entries: list[dict],
-    gone: dict,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
     trial_checks: verify_policy.VerifyPolicy | None = None,
-) -> list[str]:
-    """Take each unit the scan selected through apply, check and delivery, adding its entry
-    to `entries`, then close the PRs of units that are gone, updating `gone`; return the
-    units and PRs an unexpected error stopped."""
+) -> tuple[preparing.Run, dict]:
+    """Build the integration from the units the scan selected, adding each unit's entry to
+    `entries`; return the run and the record's integration."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -315,16 +293,8 @@ def prepare_units(
     with checkout(revision, history=True) as path:
         # Strictly, from the scanned commit or the trial file, before anything is applied.
         run.verification_policy = trial_checks or verify_policy.load_at(path, revision.commit)
-        preparing.prepare_units(path, run, entries=entries)
-        gone.update(closing.close_gone(path, run))
-    for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):
-        for pr in gone[entries_of]:
-            print(f"PR #{pr['pr']['number']} of {pr['unit']}: {kind}, {pr['reason']}")
-    for pr in gone["batch_prs_left_open"]:
-        print(f"PR #{pr['pr']['number']} of {pr['unit']}: left open, the batch window is closed")
-    if gone["closing"]["state"] == "not_done":
-        print(f"no PR was closed: {gone['closing']['reason']}")
-    return run.unexpected
+        integration = preparing.prepare_units(path, run, entries=entries)
+    return run, integration
 
 
 def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:

@@ -1,16 +1,15 @@
-"""A PR the maintainer closed stays closed: nothing is pushed for its unit, and no PR opened,
-until the unit's targets change (the update-delivery spec, "Respect a PR the maintainer
-closed")."""
+"""A PR the maintainer closed stays closed: a unit whose last PR the maintainer closed isn't
+attempted, until the unit's targets change (the update-delivery spec, "Respect a PR the
+maintainer closed"). The PRs are those of the units' branches from before the integration."""
 
 import json
 
 import pytest
-from test_deliver import ACCOUNT, FakeGitHub, git
+from test_deliver import ACCOUNT, SUBJECT, FakeGitHub, git
 from test_prepare import (
     READ_TOKEN,
     UNIT,
     agent_bump,
-    leak,
     on_fork,
     run_once,
     run_whole,
@@ -20,26 +19,43 @@ from test_prepare import calls as calls  # a fixture, used by name
 from test_prepare import checked as checked  # a fixture, used by name
 from test_prepare import repos as repos  # a fixture, used by name
 
-from sdlc import closed
+from sdlc import apply, branch, closed, deliver
 from sdlc.dependabot import Response
-from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render
+from sdlc.subject import Revision, checkout
 
 MAINTAINER = "alanta"
+BRANCH = f"sdlc/{UNIT}"
+
+
+def unit_pr(repo, fork_path, github, scan=None, number=None):
+    """A unit's PR from before the integration, open: its branch on the fork, one applier step
+    on the scanned commit with the unit branch's trailers."""
+    scan = scan or scan_of(repo)
+    [unit] = scan["selection"]["units"]
+    base = scan["subject"]["commit"]
+    with checkout(Revision(SUBJECT, "main", base), url=str(repo), history=True) as path:
+        branch.start(path, unit["name"], base)
+        applied = apply.apply_unit(path, unit, scan["inventory"], base, toolchains=[])
+        assert isinstance(applied, apply.Applied)
+        git(path, "push", "--quiet", "--force", str(fork_path), f"HEAD:refs/heads/{BRANCH}")
+    number = number or max(github.prs, default=0) + 1
+    github.head_of = lambda name: on_fork(fork_path, name)
+    github.add(number, BRANCH)
+    return number
 
 
 def closed_by(repo, fork_path, github, number, by=MAINTAINER, *, merged=False):
     """Close the PR as `by` does, with the subject keeping its head as refs/pull/<n>/head."""
     github.close(number, by, merged=merged)
-    git(repo, "fetch", "--quiet", str(fork_path), f"+sdlc/{UNIT}:refs/pull/{number}/head")
+    git(repo, "fetch", "--quiet", str(fork_path), f"+{BRANCH}:refs/pull/{number}/head")
 
 
 def delivered_and_closed(repo, fork_path, github, scan=None, **close):
-    [first] = run_once(repo, fork_path, github, scan)
-    assert first["delivery"]["pr"] == "opened"
-    closed_by(repo, fork_path, github, first["pr"]["number"], **close)
+    number = unit_pr(repo, fork_path, github, scan)
+    closed_by(repo, fork_path, github, number, **close)
     github.calls.clear()
-    return first
+    return number
 
 
 def moved(repo):
@@ -53,62 +69,66 @@ def respected(unit, number=1, closer="maintainer"):
     assert unit["closed_pr"]["closed_by"] == closer
     assert unit["closed_pr"].get("pr", {}).get("number") == number
     assert unit["steps"] == []
-    for key in ("branch", "pr", "delivery", "check", "ci", "marker"):
+    for key in ("built_on", "check", "verification", "marker", "repair"):
         assert key not in unit
     return unit
+
+
+def kept_targets(scan):
+    [unit] = scan["selection"]["units"]
+    return [{f: t[f] for f in ("dependency", "current", "version")} for t in unit["targets"]]
 
 
 def test_a_pr_the_maintainer_closed_isnt_reopened_or_replaced(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
-    first = delivered_and_closed(repo, fork_path, github)
-    tip = on_fork(fork_path)
-    moved(repo)  # a new base would rebuild the branch, were the close not respected
-    github.calls.clear()
+    first = scan_of(repo)
+    delivered_and_closed(repo, fork_path, github, first)
+    tip = on_fork(fork_path, BRANCH)
+    moved(repo)  # a new scanned commit doesn't change the targets
     for _ in range(2):  # and the next run does the same
-        [unit] = run_once(repo, fork_path, github, scan_of(repo))
+        record = run_whole(repo, fork_path, github, scan_of(repo))
+        [unit] = record["units"]
         respected(unit)
-        assert unit["closed_pr"]["targets"] == first["targets"]
+        assert unit["closed_pr"]["targets"] == kept_targets(first)
         assert "closed by the maintainer" in unit["stopped"]["detail"]
-        assert github.writes() == [] and on_fork(fork_path) == tip
+        assert record["integration"]["groups"] == []
+        assert on_fork(fork_path, BRANCH) == tip and on_fork(fork_path, "sdlc/integration") is None
         assert list(github.prs) == [1] and github.prs[1]["state"] == "closed"
-        assert checked["heads"] == ["HEAD"]  # only the first run's change was checked
+        assert [m for m, _, _ in github.writes()] == []
+        assert checked["heads"] == []
 
 
 def test_the_closed_prs_targets_are_read_when_its_branch_is_gone(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)
-    git(fork_path, "update-ref", "-d", f"refs/heads/sdlc/{UNIT}")
+    git(fork_path, "update-ref", "-d", f"refs/heads/{BRANCH}")
     [unit] = run_once(repo, fork_path, github, scan_of(repo))
     respected(unit)
     assert unit["closed_pr"]["targets"] is not None
-    assert on_fork(fork_path) is None and github.writes() == []
+    assert on_fork(fork_path, BRANCH) is None
 
 
-def test_new_targets_get_a_new_pr(repos, checked):
+def test_new_targets_are_integrated(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)
-    [unit] = run_once(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
-    assert unit["outcome"] == "checks_unknown"
-    assert unit["delivery"] == {"push": "pushed", "pr": "opened"}
-    assert unit["pr"]["number"] == 2 and github.prs[1]["state"] == "closed"
-    assert git(fork_path, "show", f"sdlc/{UNIT}:Dockerfile").startswith("FROM python:3.16")
+    record = run_whole(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and github.prs[1]["state"] == "closed"
+    tip = record["integration"]["tip"]
+    assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.16")
 
 
 def test_a_pr_the_system_closed_is_handled_as_usual(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
-    run_once(repo, fork_path, github)
-    # The unit isn't selected: the run closes its PR, with its closing comment.
-    _, gone = run_whole(repo, fork_path, github, scan_of(repo, chosen=False))
-    assert [c["pr"]["number"] for c in gone["closed_prs"]] == [1]
-    git(repo, "fetch", "--quiet", str(fork_path), f"+sdlc/{UNIT}:refs/pull/1/head")
-    # It is selected again for the same targets: it gets a new PR.
+    number = unit_pr(repo, fork_path, github)
+    github.comments[number] = [deliver.CLOSING_MARKER + "\nClosed"]
+    closed_by(repo, fork_path, github, number, by=ACCOUNT)
     [unit] = run_once(repo, fork_path, github, scan_of(repo))
-    assert unit["outcome"] == "checks_unknown" and unit["delivery"]["pr"] == "opened"
-    assert unit["pr"]["number"] == 2
+    assert unit["outcome"] == "integrated"
 
 
 def test_a_merged_pr_is_handled_as_usual(repos, checked):
@@ -116,28 +136,28 @@ def test_a_merged_pr_is_handled_as_usual(repos, checked):
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github, merged=True)
     [unit] = run_once(repo, fork_path, github, scan_of(repo))
-    assert unit["outcome"] == "checks_unknown" and unit["pr"]["number"] == 2
+    assert unit["outcome"] == "integrated"
 
 
 def test_an_open_pr_after_a_closed_one_is_handled_as_usual(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)
-    run_once(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
+    unit_pr(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
     [unit] = run_once(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
-    assert unit["delivery"] == {"push": "not_needed", "pr": "unchanged"}
+    assert unit["outcome"] == "integrated"
 
 
 def test_the_most_recent_closed_pr_decides(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)  # #1, for 3.15
-    [second] = run_once(repo, fork_path, github, scan_of(repo, version="3.16-alpine"))
-    closed_by(repo, fork_path, github, second["pr"]["number"])  # #2, for 3.16
+    newer = scan_of(repo, version="3.16-alpine")
+    delivered_and_closed(repo, fork_path, github, newer)  # #2, for 3.16
     # Back at #1's targets: the most recent close was for other targets.
     [unit] = run_once(repo, fork_path, github, scan_of(repo))
-    assert unit["outcome"] == "checks_unknown" and unit["pr"]["number"] == 3
-    closed_by(repo, fork_path, github, 3)
+    assert unit["outcome"] == "integrated"
+    delivered_and_closed(repo, fork_path, github)  # #3, for 3.15
     [unit] = run_once(repo, fork_path, github, scan_of(repo))
     respected(unit, number=3)
 
@@ -175,14 +195,12 @@ def test_a_close_by_someone_unknown_is_respected(repos, checked, setup, why):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)
-    tip = on_fork(fork_path)
-    github.calls.clear()
     setup(github)
     [unit] = run_once(repo, fork_path, github, scan_of(repo, version="3.15-alpine"))
     respected(unit, closer="unknown")
     assert why in unit["stopped"]["detail"]
     assert "Unknown is respected" in unit["stopped"]["detail"]
-    assert github.writes() == [] and on_fork(fork_path) == tip
+    assert checked["heads"] == []
 
 
 def test_targets_that_cant_be_read_are_respected(repos, checked):
@@ -194,7 +212,6 @@ def test_targets_that_cant_be_read_are_respected(repos, checked):
     respected(unit)
     assert unit["closed_pr"]["targets"] is None
     assert "couldn't be read" in unit["stopped"]["detail"]
-    assert github.writes() == []
 
 
 def test_a_head_that_isnt_the_one_github_gave_is_unreadable(repos, checked):
@@ -222,7 +239,7 @@ def test_prs_that_cant_all_be_listed_are_respected(repos, checked, failure):
         malformed = {
             "number": "x",
             "state": "closed",
-            "head": {"ref": f"sdlc/{UNIT}", "repo": {"owner": {"login": ACCOUNT}}},
+            "head": {"ref": BRANCH, "repo": {"owner": {"login": ACCOUNT}}},
             "base": {"ref": "main", "repo": {"full_name": "alanta/demo"}},
         }
         return Response(200, {}, json.dumps([malformed]).encode())
@@ -232,48 +249,30 @@ def test_prs_that_cant_all_be_listed_are_respected(repos, checked, failure):
     assert unit["outcome"] == "closed_by_maintainer"
     assert unit["closed_pr"] == {"closed_by": "unknown", "targets": None}
     assert "couldn't all be listed" in unit["stopped"]["detail"]
-    assert on_fork(fork_path) is None and github.writes() == []
+    assert checked["heads"] == []
 
 
-def test_no_marker_is_pushed_over_a_closed_prs_branch(repos, checked):
+def test_a_closed_prs_breaking_unit_never_reaches_the_agent(repos, checked):
     from test_agent import Fake
 
     repo, fork_path = repos
     github = FakeGitHub()
-    scan = scan_of(repo, breaking=True)
-    [first] = run_once(repo, fork_path, github, scan, runner=Fake(agent_bump))
-    closed_by(repo, fork_path, github, first["pr"]["number"])
-    github.calls.clear()
-    tip = on_fork(fork_path)
-    moved(repo)  # the branch would be rebuilt, and the failed attempt marked
-    fake = Fake(leak)
+    delivered_and_closed(repo, fork_path, github, scan_of(repo, breaking=True))
+    tip = on_fork(fork_path, BRANCH)
+    moved(repo)
+    fake = Fake(agent_bump)
     [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=fake)
     respected(unit)
-    assert fake.calls == [] and "marker" not in unit
-    assert on_fork(fork_path) == tip and github.writes() == []
+    assert fake.calls == [] and on_fork(fork_path, BRANCH) == tip
 
 
 def test_the_record_and_report_show_the_closed_pr(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered_and_closed(repo, fork_path, github)
-    units, gone = run_whole(repo, fork_path, github, scan_of(repo))
-    record = {
-        "schema_version": "1",
-        "scan": {"path": "record.json", "commit": git(repo, "rev-parse", "HEAD")},
-        "subject": {"repository": "alanta/demo"},
-        "fork": {"account": ACCOUNT, "repository": f"{ACCOUNT}/demo"},
-        "prepared_at": "2026-12-12T10:00:00+00:00",
-        "units": units,
-        **gone,
-    }
-    assert validate_prepare_record(record) == []
-    report = render(record)
-    assert "- Outcome: closed by the maintainer, left closed" in report
-    assert "- Closed PR: [#1](https://github.com/alanta/demo/pull/1), closed by the maintainer" in (
-        report
-    )
-    assert "closed PR target: dockerfile:Dockerfile:python" in report
+    report = render(run_whole(repo, fork_path, github, scan_of(repo)))
+    assert "closed by the maintainer" in report
+    assert "[#1](https://github.com/alanta/demo/pull/1)" in report
 
 
 def test_who_closed_a_pr_is_read_from_its_last_close(repos):

@@ -1,15 +1,19 @@
-"""Closing the PRs of units that are gone, over a local subject and fork and a fake GitHub API."""
+"""Closing the PRs of units that are gone, over a local subject and fork and a fake GitHub API.
+
+The PRs are those of the units' branches from before the integration; `sdlc prepare` doesn't
+close them yet, so these tests call the closing directly."""
 
 import json
 
 import pytest
+from test_closed import unit_pr
 from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
-from test_prepare import DEP, READ_TOKEN, UNIT, on_fork, run_whole, scan_of
-from test_prepare import checked as checked  # a fixture, used by name
+from test_prepare import CLAUDE_TOKEN, DEP, READ_TOKEN, UNIT, on_fork, scan_of
 from test_prepare import repos as repos  # a fixture, used by name
 
-from sdlc import closing, deliver
+from sdlc import closing, deliver, prepare
 from sdlc.dependabot import Response
+from sdlc.subject import Revision, checkout
 
 SECURITY_UNIT = "security-docker-python"
 
@@ -21,11 +25,28 @@ def merged_upstream(repo, version="3.15-alpine"):
 
 
 def delivered(repo, fork_path, github, **unit):
-    """A first run that opens the unit's PR."""
-    [entry], gone = run_whole(repo, fork_path, github, scan_of(repo, **unit))
-    assert entry["pr"]["number"] == max(github.prs)
-    assert gone["closing"] == {"state": "done"} and gone["closed_prs"] == []
-    return entry["pr"]
+    """A unit's open PR from before the integration."""
+    number = unit_pr(repo, fork_path, github, scan_of(repo, **unit))
+    return {"number": number, "url": f"https://github.com/{SUBJECT}/pull/{number}"}
+
+
+def run_whole(repo, fork_path, github, scan):
+    """Close the PRs of the units that are gone after `scan`: no unit, and what it did."""
+    run = prepare.Run(
+        scan=scan,
+        policy=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT, url_for=lambda r: str(fork_path)),
+        base="main",
+        machine_token=TOKEN,
+        read_token=READ_TOKEN,
+        send=github,
+        get=github.listing(READ_TOKEN),
+        claude_token=CLAUDE_TOKEN,
+        subject_url=str(repo),
+    )
+    revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
+    with checkout(revision, url=str(repo), history=True) as path:
+        return [], closing.close_gone(path, run)
 
 
 def gone_scan(repo, *, window=True, **unit):
@@ -34,7 +55,7 @@ def gone_scan(repo, *, window=True, **unit):
     return scan
 
 
-def test_the_pr_of_a_unit_that_is_gone_is_closed_with_a_comment(repos, checked):
+def test_the_pr_of_a_unit_that_is_gone_is_closed_with_a_comment(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     pr = delivered(repo, fork_path, github)
@@ -51,14 +72,14 @@ def test_the_pr_of_a_unit_that_is_gone_is_closed_with_a_comment(repos, checked):
     assert scan["subject"]["commit"] in comment
     # Only the PR's state is changed, and the fork's branch stays.
     assert github.writes()[-1][2] == {"state": "closed"}
-    assert on_fork(fork_path) is not None
+    assert on_fork(fork_path, f"sdlc/{UNIT}") is not None
 
     writes = len(github.writes())
     units, again = run_whole(repo, fork_path, github, scan)
     assert again["closed_prs"] == [] and len(github.writes()) == writes
 
 
-def test_comment_and_close_use_only_the_machine_token(repos, checked):
+def test_comment_and_close_use_only_the_machine_token(repos):
     repo, fork_path = repos
     github = FakeGitHub()  # it refuses any token but the machine account's
     delivered(repo, fork_path, github)
@@ -68,7 +89,7 @@ def test_comment_and_close_use_only_the_machine_token(repos, checked):
     assert TOKEN != READ_TOKEN
 
 
-def test_upstream_text_in_the_comment_is_escaped(repos, checked):
+def test_upstream_text_in_the_comment_is_escaped(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -82,7 +103,7 @@ def test_upstream_text_in_the_comment_is_escaped(repos, checked):
     assert "`[l](http://evil.example)`" in comment
 
 
-def test_someone_elses_pr_is_never_touched(repos, checked):
+def test_someone_elses_pr_is_never_touched(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -100,7 +121,7 @@ def test_someone_elses_pr_is_never_touched(repos, checked):
     assert all(pr["state"] == "open" for pr in github.prs.values())
 
 
-def test_a_pr_into_another_base_branch_is_left_to_that_branchs_runs(repos, checked):
+def test_a_pr_into_another_base_branch_is_left_to_that_branchs_runs(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -125,13 +146,13 @@ def test_a_pr_into_another_base_branch_is_left_to_that_branchs_runs(repos, check
         "version_unknown",
     ],
 )
-def test_a_partial_scan_closes_nothing_and_says_why(repos, checked, partial):
+def test_a_partial_scan_closes_nothing_and_says_why(repos, partial):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
     merged_upstream(repo)
     scan = gone_scan(repo)
-    [entry] = scan["inventory"]
+    entry = scan["inventory"][0]  # the python declaration
     if partial == "lookup_failed":
         entry["lookup"] = {"state": "unknown", "datasource": "docker", "reason": "timeout"}
         why = f"the lookup of {DEP} failed"
@@ -162,7 +183,7 @@ def test_a_partial_scan_closes_nothing_and_says_why(repos, checked, partial):
     assert github.comments == {} and github.prs[1]["state"] == "open"
 
 
-def test_an_unpinned_install_doesnt_keep_a_pr_open(repos, checked):
+def test_an_unpinned_install_doesnt_keep_a_pr_open(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -174,7 +195,7 @@ def test_an_unpinned_install_doesnt_keep_a_pr_open(repos, checked):
     assert closed["reason"] == f"no longer selected: {DEP} is no longer declared on main"
 
 
-def test_a_skipped_lookup_counts_as_no_in_scope_update(repos, checked):
+def test_a_skipped_lookup_counts_as_no_in_scope_update(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -185,7 +206,7 @@ def test_a_skipped_lookup_counts_as_no_in_scope_update(repos, checked):
     assert closed["reason"] == f"no longer selected: {DEP}: it has no in-scope update to batch"
 
 
-def test_a_run_older_than_the_branch_closes_nothing(repos, checked):
+def test_a_run_older_than_the_branch_closes_nothing(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     older = git(repo, "rev-parse", "HEAD")
@@ -201,7 +222,7 @@ def test_a_run_older_than_the_branch_closes_nothing(repos, checked):
     assert github.comments == {} and github.prs[1]["state"] == "open"
 
 
-def test_an_unread_security_source_keeps_a_security_pr_open(repos, checked):
+def test_an_unread_security_source_keeps_a_security_pr_open(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github, name=SECURITY_UNIT, reasons=["security"])
@@ -220,7 +241,7 @@ def test_an_unread_security_source_keeps_a_security_pr_open(repos, checked):
     assert "Dependabot alerts" in kept["reason"] and github.prs[1]["state"] == "open"
 
 
-def test_an_unread_security_source_doesnt_keep_a_batch_pr_open(repos, checked):
+def test_an_unread_security_source_doesnt_keep_a_batch_pr_open(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -234,7 +255,7 @@ def test_an_unread_security_source_doesnt_keep_a_batch_pr_open(repos, checked):
 
 
 @pytest.mark.parametrize("failure", ["page", "loop", "malformed"])
-def test_prs_that_cant_all_be_listed_close_nothing(repos, checked, failure):
+def test_prs_that_cant_all_be_listed_close_nothing(repos, failure):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -262,7 +283,7 @@ def test_prs_that_cant_all_be_listed_close_nothing(repos, checked, failure):
     assert github.comments == {} and github.prs[1]["state"] == "open"
 
 
-def test_a_batch_pr_outside_the_window_is_left_as_it_is(repos, checked):
+def test_a_batch_pr_outside_the_window_is_left_as_it_is(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     pr = delivered(repo, fork_path, github)
@@ -275,7 +296,7 @@ def test_a_batch_pr_outside_the_window_is_left_as_it_is(repos, checked):
     assert len(github.writes()) == writes and github.prs[1]["state"] == "open"
 
 
-def test_a_batch_pr_inside_the_window_whose_update_waits_is_closed(repos, checked):
+def test_a_batch_pr_inside_the_window_whose_update_waits_is_closed(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -291,7 +312,7 @@ def test_a_batch_pr_inside_the_window_whose_update_waits_is_closed(repos, checke
     )
 
 
-def test_a_batch_pr_whose_group_takes_the_reserved_name_is_closed_saying_so(repos, checked):
+def test_a_batch_pr_whose_group_takes_the_reserved_name_is_closed_saying_so(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -307,7 +328,7 @@ def test_a_batch_pr_whose_group_takes_the_reserved_name_is_closed_saying_so(repo
     )
 
 
-def test_a_security_pr_outside_the_window_is_closed(repos, checked):
+def test_a_security_pr_outside_the_window_is_closed(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github, name=SECURITY_UNIT, reasons=["security"])
@@ -319,7 +340,7 @@ def test_a_security_pr_outside_the_window_is_closed(repos, checked):
     assert github.prs[1]["state"] == "closed"
 
 
-def test_a_dependency_now_in_another_unit_names_it(repos, checked):
+def test_a_dependency_now_in_another_unit_names_it(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -329,7 +350,7 @@ def test_a_dependency_now_in_another_unit_names_it(repos, checked):
     assert closed["reason"] == f"no longer selected: {DEP} is now in the unit {SECURITY_UNIT}"
 
 
-def test_a_pr_whose_head_moved_is_left_open(repos, checked):
+def test_a_pr_whose_head_moved_is_left_open(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -341,7 +362,7 @@ def test_a_pr_whose_head_moved_is_left_open(repos, checked):
     assert github.comments == {}
 
 
-def test_a_branch_that_doesnt_say_what_its_unit_was_is_left_open(repos, checked):
+def test_a_branch_that_doesnt_say_what_its_unit_was_is_left_open(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -353,7 +374,7 @@ def test_a_branch_that_doesnt_say_what_its_unit_was_is_left_open(repos, checked)
     assert kept["reason"].startswith("its branch on the fork doesn't say what its unit was")
 
 
-def test_a_failed_close_is_recorded_and_tried_again(repos, checked):
+def test_a_failed_close_is_recorded_and_tried_again(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -375,7 +396,7 @@ def test_a_failed_close_is_recorded_and_tried_again(repos, checked):
     assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "closed"
 
 
-def test_a_failed_comment_is_recorded_as_not_posted(repos, checked):
+def test_a_failed_comment_is_recorded_as_not_posted(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)
@@ -432,7 +453,7 @@ def test_a_pr_that_isnt_ours_to_close_is_refused(change, why):
     assert github.writes() == []
 
 
-def test_a_scan_without_dependencies_closes_nothing(repos, checked):
+def test_a_scan_without_dependencies_closes_nothing(repos):
     repo, fork_path = repos
     github = FakeGitHub()
     delivered(repo, fork_path, github)

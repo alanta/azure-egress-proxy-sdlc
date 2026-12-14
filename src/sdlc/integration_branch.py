@@ -60,7 +60,7 @@ KEYS = (UNIT, *branch.KEYS, DERIVED_KEY, REVIEW)
 # from the commit; what the sandbox's proxy refused, which stays in the run's record; the
 # derived targets an applier step moved, which `Sdlc-Derived` holds as the check found them;
 # and the budget a step of this run was given.
-NOT_RECORDED = (*branch.DERIVED, "derived_targets", "budget_usd")
+NOT_RECORDED = (*branch.DERIVED, "derived_targets")
 REVIEW_ORDER = ("breaking", "agent", "directive_raise", "pseudo_version", "path")
 AGENT_REVIEW = {"kind": "agent"}
 

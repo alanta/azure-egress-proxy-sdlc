@@ -48,6 +48,10 @@
       "image": "localhost/sdlc-proxy:0123456789abcdef@sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
     }
   ],
+  "verification_policy": {
+    "source": "trial",
+    "path": "policies/azure-egress-proxy.verify.json5"
+  },
   "units": [
     {
       "name": "go-proxy",

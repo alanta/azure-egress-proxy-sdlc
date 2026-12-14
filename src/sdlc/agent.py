@@ -105,7 +105,8 @@ APPLY = "apply"
 REPAIR = "repair"
 # How long one run may take, and what it may spend, before Claude Code or the host stops it.
 TIMEOUT = 45 * 60
-MAX_BUDGET_USD = "5"
+# A step's budget when the caller gives none: the step budget the maintainer set (decision 11).
+STEP_BUDGET_USD = 1.5
 WORKFLOWS = ".github/workflows/"
 # How many refusals the record lists, and how long a host name may be there.
 REFUSALS_LISTED = 200
@@ -304,7 +305,7 @@ def _bounded(value: Any) -> Any:
     return value
 
 
-def command(text: str, session: str) -> list[str]:
+def command(text: str, session: str, budget_usd: float = STEP_BUDGET_USD) -> list[str]:
     """Claude Code's command line: headless, with the pinned model, a budget, no project
     customizations (hooks, MCP servers, CLAUDE.md, skills), and the session id the host
     chose. It holds no secret; the token goes by name in the environment."""
@@ -321,7 +322,7 @@ def command(text: str, session: str) -> list[str]:
         "--strict-mcp-config",
         "--no-session-persistence",
         "--max-budget-usd",
-        MAX_BUDGET_USD,
+        f"{budget_usd:.2f}",
         "--session-id",
         session,
     ]
@@ -405,6 +406,7 @@ def apply_unit(
     raises: Iterable[dict[str, Any]] = (),
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
     the checkout, which is on the unit's branch at the scanned commit `base`. Take back what
@@ -427,6 +429,7 @@ def apply_unit(
         tuple(derived),
         policy,
         tuple(raises),
+        budget_usd,
     )
 
 
@@ -444,6 +447,7 @@ def repair_unit(
     raises: Iterable[dict[str, Any]] = (),
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
     holds `failure` (the diff and the failed checks' output). The checkout is on the unit's
@@ -466,6 +470,7 @@ def repair_unit(
         tuple(derived),
         policy,
         tuple(raises),
+        budget_usd,
     )
 
 
@@ -483,6 +488,7 @@ def _attempt(
     derived: tuple[dict[str, Any], ...] = (),
     policy: VerifyPolicy = NO_POLICY,
     raises: tuple[dict[str, Any], ...] = (),
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
@@ -514,7 +520,7 @@ def _attempt(
     comments = versions([*unit["targets"], *derived])
     try:
         with sandbox.workspace(checkout) as work:
-            ran = runner(work, command(text, session), token, settings)
+            ran = runner(work, command(text, session, budget_usd), token, settings)
             if ran.result is not None:
                 result, own_stop = parse_result(ran.result, session)
             else:
@@ -527,6 +533,7 @@ def _attempt(
                 "claude_code_version": ran.claude_code_version,
                 "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "result": result,
+                "budget_usd": budget_usd,
             }
             refused = _listed(ran.refused)
             seen = {"refused_hosts": refused, "changed_files": []}
@@ -580,7 +587,7 @@ def _attempt(
     except BaseException:
         _reset(checkout)
         raise
-    return Applied(committed | {"refused_hosts": refused})
+    return Applied(committed | {"refused_hosts": refused, "budget_usd": budget_usd})
 
 
 def _failed(step: dict[str, Any], why: str) -> dict[str, Any]:
@@ -866,7 +873,6 @@ def _agent_toolchain(
     rather than fetch it."""
     targets = list(targets)
     raises = list(raises)
-    by_id = {entry["id"]: entry for entry in inventory}
     files = sorted(f for f in footprint.files if PurePosixPath(f).name == "go.mod")
     files += sorted(
         f"{where}/go.mod" if where != "." else "go.mod"
@@ -887,20 +893,10 @@ def _agent_toolchain(
             if r.get("file") == file and isinstance(r.get("to"), str)
         }
         asked = {d: values[0] for d, values in now.items()}
-        for target in targets:
-            location = by_id.get(target.get("dependency"), {}).get("location") or {}
-            line, version = location.get("line"), target.get("version")
-            if location.get("file") != file or before_text is None or not _plain(version):
-                continue
-            if not isinstance(line, int) or isinstance(line, bool):
-                continue
-            # Renovate names both lines `go`; the scanned line's first word tells them apart,
-            # and a `toolchain` line's value carries the `go` the version doesn't.
-            directive = directive_on(before_text, line)
-            if directive in ("go", "toolchain"):
-                value = version if directive == "go" else f"go{version}"
-                asked[directive] = value
-                accepted.add((directive, value))
+        for moved in directive_targets(checkout, base, targets, inventory):
+            if moved["file"] == file:
+                asked[moved["directive"]] = moved["to"]
+                accepted.add((moved["directive"], moved["to"]))
         found = gotoolchain.toolchain(asked.get("go"), asked.get("toolchain"), accepted)
         if (
             found.setting is not None
@@ -912,6 +908,35 @@ def _agent_toolchain(
         ):
             highest = found.setting
     return highest
+
+
+def directive_targets(
+    checkout: Path, base: str, targets: Iterable[dict[str, Any]], inventory: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """The go.mod `go` and `toolchain` lines the unit's targets move, each as the value the
+    directive takes: `{"file", "directive", "to"}`. A target's line is read from `base`, the
+    commit the change is built on, at the line `inventory` gives for it; Renovate names both
+    lines `go`, so the line's first word tells them apart, and a `toolchain` line's value
+    carries the `go` the version doesn't. Verification accepts these values as it accepts the
+    raises the check accepted; so does the agent's sandbox."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    found = []
+    texts: dict[str, str | None] = {}
+    for target in targets:
+        location = by_id.get(target.get("dependency"), {}).get("location") or {}
+        file, line, version = location.get("file"), location.get("line"), target.get("version")
+        if not isinstance(file, str) or PurePosixPath(file).name != "go.mod":
+            continue
+        if not isinstance(line, int) or isinstance(line, bool) or not _plain(version):
+            continue
+        if file not in texts:
+            texts[file] = _text_at(checkout, base, file)
+        text = texts[file]
+        directive = directive_on(text, line) if text is not None else None
+        if directive in ("go", "toolchain"):
+            value = version if directive == "go" else f"go{version}"
+            found.append({"file": file, "directive": directive, "to": value})
+    return found
 
 
 def _text_at(checkout: Path, commit: str, file: str) -> str | None:

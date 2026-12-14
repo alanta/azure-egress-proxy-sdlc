@@ -1,74 +1,84 @@
-"""Take each unit a scan selected through apply, check and delivery, and read its CI back.
+"""Build the integration: each unit the scan selected, in its order, applied, checked and
+verified on the integration's state so far (integrated-release, design decisions 3, 4 and 6).
 
-For each unit, in a disposable checkout of the scanned commit:
+In a disposable checkout of the scanned commit, `sdlc/integration` starts at the scanned
+commit. For each selected unit, in the selection's order:
+
 - a unit whose last PR the maintainer closed, for the same targets, is left alone
-  (`closed.respected`): nothing is built, pushed or opened for it, not even a marker;
-- read the unit's branch from the fork, and decide whether to rebuild it (design decision 2);
-- a branch that is kept is checked again as it is on the fork. One that passes is delivered
-  without a push. One whose check can't establish what it does is left as it is, unknown, and
-  so is one that carries a repair: rebuilding it would drop the repair. Only a definite
-  failure of a branch without a repair rebuilds it;
-- a rebuild applies the unit on a fresh branch at the scanned commit and checks the result:
-  the generic applier applies a routine unit, the agent a breaking one (`agent`), and the same
-  check gates both. A kept branch isn't rebuilt, so the agent doesn't run again for it;
-- a change that passed is delivered (`deliver`), and its PR's CI read with the scan's token,
-  on the change itself: for a branch that ends in a repair's marker, which doesn't start CI,
-  the commit below the marker (`branch.Found.change`);
-- a kept branch whose PR's CI definitely failed, and that carries no repair, is repaired once
-  (`_repair`): the agent gets the unit, the delivered change's diff and the failed checks'
-  output (`sdlc.repair`), in the same sandbox, copy-back and commit as an apply. CI that
-  awaits approval is pending, never failed, so another app's failed check doesn't spend the
-  repair before the subject's own CI has run: the repair is deferred, with the reason. The repaired
-  change goes through the same check; one that passes is pushed with `Sdlc-Repair: true`, and
-  its CI is read again by the next run. A repair that fails, by the agent's own stop, a
-  refusal or a check that failed definitely, is remembered by a marker commit on top of the
-  delivered change, with `Sdlc-Repair: true`, so the PR's change stays as it was and no
-  further repair is made. A branch that carries a repair, or its marker, whose CI failed is
-  reported as failed. An error that may be transient leaves no marker, and the next run
-  repairs again.
+  (`closed.respected`);
+- a unit whose marker on `sdlc/<unit>` is for the same scanned commit, targets and reasons
+  isn't attempted: it is already attempted, or held (`marker`);
+- a breaking unit the run can't give the agent is deferred, without a marker: beyond
+  `--max-agent-units`, not among the units the run names, or with less of the run's agent cap
+  left than a step needs (decision 11);
+- otherwise its change is made on the state so far, the commit it is built on: by the
+  deterministic applier, or by the agent for a breaking unit. The scan's inventory is given
+  with each line moved as the earlier units' changes moved it (`relocated`), and the applier
+  the Go toolchain's declarations of that commit, with what the earlier units moved;
+- the change is checked against the commit it was built on, then verified by the system's own
+  commands (`verify`), whatever the agent ran or said. Each commit is stamped with the
+  integration branch's trailers (`integration_branch.stamp`) right after its check;
+- a check that failed on a reason a repair can address, or a verification that definitely
+  failed, gets the unit's one repair by the agent, which is checked and verified in turn;
+- a change that passes joins the branch, and the next unit builds on it. One that doesn't is
+  left out, and the next unit builds on the state without it. A definite failure is
+  remembered by a marker on `sdlc/<unit>` (decision 4); a result that may be transient, an
+  unknown verification and an unknown proxy log leave none, so the next run tries again. A
+  host the sandbox's proxy refused during the unit's agent steps or verification holds the
+  unit for the maintainer, with a marker (decision 11).
 
-The agent gets a breaking unit only when it needs a rebuild: at most `max_agent_units` of them
-per run, in the selection's order, and only those `agent_units` names when it is set; a unit
-refused before the agent runs doesn't count. Any other is deferred to a later run, with the
-reason. A repair counts like an apply, and one the run can't give the agent is deferred too,
-with the reason. An agent attempt that fails, by the agent's own stop, a refusal or a check
-that failed definitely, is remembered on the fork by a marker commit (`branch.commit_marker`)
-on `sdlc/<unit>`, unless the unit has an open PR, whose checked change is kept. An error that may
-be transient, such as a container that couldn't run or a check that could only say what it
-couldn't tell, is never remembered: the next run tries again. A later run that finds the
-marker, with the same base and targets, doesn't give the unit to the agent again: it records
-the unit as already attempted, with the earlier outcome.
-
-Nothing is pushed until GitHub confirms that Actions is off on the fork (`deliver.actions_off`).
-Every unit ends with an outcome; a failure to read the fork, push or open the PR is a failed
-delivery, never a success. So is an error nothing here expected: it is recorded for its unit,
-by its type only, whatever was pushed before it, and the run goes on with the next unit.
+The branch is then pushed to the fork when it differs from the fork's. Nothing is pushed until
+the fork's guard is met (`Run.guard`). Every unit ends with an outcome, and an error nothing here
+expected is recorded for its unit, by its type only, and the run goes on with the next unit, on
+the state without it.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, closed, deliver, derive, footprint, repair, verify_policy
+from sdlc import (
+    agent,
+    check,
+    closed,
+    deliver,
+    derive,
+    footprint,
+    integration_branch,
+    marker,
+    verify,
+    verify_policy,
+)
+from sdlc import repair as repairing
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import (
-    DETAIL_LENGTH,
-    FAILED,
-    FAILED_ATTEMPTS,
-    TARGET_FIELDS,
-    awaits_approval_failed,
-)
+from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS
 from sdlc.subject import SubjectError, _git, github_url
 
+INTEGRATED = "integrated"
 APPLY_FAILED = "apply_failed"
 CHECK_FAILED = "check_failed"
-DELIVERY_FAILED = "delivery_failed"
+VERIFY_FAILED = "verify_failed"
+VERIFY_UNKNOWN = "verify_unknown"
+REFUSALS_UNKNOWN = "refusals_unknown"
 ALREADY_ATTEMPTED = "already_attempted"
 DEFERRED = "deferred"
+HELD = "held"
 CLOSED_BY_MAINTAINER = "closed_by_maintainer"
 MAX_AGENT_UNITS = 2
+# The version of the prepare record a run writes: the integration's (integrated-release).
+RECORD_VERSION = "2"
+# The spending limits (design decision 11; the maintainer's decision 4).
+CAP_USD = 5.0
+STEP_USD = 1.5
+MINIMUM_USD = 0.5
+CENTS = 0.005
+# The check's failures a repair can address: a target or a derived target not reached, and a
+# lock file behind its declarations, which refreshing the lock files mends.
+REPAIRABLE = (check.TARGET_NOT_REACHED, check.DERIVED_NOT_REACHED, check.LOCK_DRIFT)
+
 AGENT_NOT_GIVEN = (
     "A breaking unit goes to the agent, and this run gives the agent only the units it names; "
     "it is deferred to a later run."
@@ -77,60 +87,65 @@ AGENT_UNITS_SPENT = (
     "A breaking unit goes to the agent, and this run gave the agent as many units as it may "
     "({count}); it is deferred to a later run."
 )
+REPAIR_NOT_GIVEN = (
+    "A repair goes to the agent, which this run gives only the units it names; the unit is "
+    "deferred to a later run."
+)
+REPAIR_UNITS_SPENT = (
+    "A repair goes to the agent, and this run gave the agent as many units as it may "
+    "({count}); the unit is deferred to a later run."
+)
+CAP_SPENT = (
+    "The agent's work is deferred to a later run: {left} of the run's agent cap is left, less "
+    "than the {minimum} a step needs."
+)
+COST_UNKNOWN = (
+    "The agent's work is deferred to a later run: the cost of an earlier agent step couldn't "
+    "be read, so what is left of the run's agent cap isn't known."
+)
 ATTEMPTED = (
-    "An earlier run gave this change to the agent, and the attempt failed: {why}. The fork's "
-    "marker remembers it, so the agent doesn't attempt it again until the scanned commit or "
-    "the targets change."
+    "An earlier run for the same scanned commit, targets and reasons left the unit out: "
+    "{why}. Its marker on the fork remembers it, so it isn't attempted again until the scanned "
+    "commit, the targets or the reasons change."
 )
-MARKER_KEPT_PR = (
-    "The unit has an open PR, whose checked change is kept, so no marker was pushed; the next "
-    "run attempts the unit again."
+HELD_MARKER = (
+    "An earlier run held the unit for the maintainer ({category}); its marker on the fork keeps "
+    "it held until the scanned commit, the targets or the reasons change."
 )
-NOT_RECHECKED = (
-    "The fork's branch couldn't be checked again, so what it does is unknown; it is left as it "
-    "is, and so is its PR."
+MARKERS_UNREAD = (
+    "Whether an earlier run left the unit out can't be read from the fork, so it isn't "
+    "attempted this run: {error}"
 )
-UNKNOWN_CHECK = (
+LINE_MOVED = (
+    "an earlier unit's change rewrote line {line} of {file}, where the scan found {dependency}, "
+    "so the change can't be made on the integration's state; it may be made once that unit "
+    "changes, so it isn't remembered"
+)
+CHECK_UNKNOWN = (
     "the change's check couldn't tell whether it passes ({failures} unknown); that may be "
     "transient, so it isn't remembered and the next run tries again"
 )
-REPAIRED_FAILED = (
-    "The fork's branch carries a repair and failed its check again. It isn't rebuilt, which "
-    "would drop the repair; it is left as it is, and so is its PR."
+VERIFY_UNKNOWN_DETAIL = (
+    "the change passed its check, but its verification couldn't establish a result; it isn't "
+    "remembered, and the next run tries again"
 )
-REPAIR_NOT_GIVEN = (
-    "CI failed, and a repair goes to the agent, which this run gives only the units it names; "
-    "the repair is deferred to a later run."
+REFUSALS_UNKNOWN_DETAIL = (
+    "what the sandbox's proxy refused the agent couldn't be read, so whether the agent stayed "
+    "within the allowlist isn't known; the unit stops here, isn't remembered, and the next run "
+    "tries again"
 )
-REPAIR_UNITS_SPENT = (
-    "CI failed, and this run gave the agent as many units as it may ({count}); the repair is "
-    "deferred to a later run."
-)
-REPAIR_AWAITING_APPROVAL = (
-    "the subject's CI awaits approval, so its own checks haven't run; another app's check that "
-    "failed isn't repaired before they have, and the repair is deferred to a later run"
-)
-REPAIR_NOT_RUN = "the repair couldn't be made: {why}"
-REPAIR_CI_OTHER = "the failed CI is not of the branch's head, so the branch isn't repaired"
-REPAIR_AFTER_PUSH = (
-    "the change was pushed this run, so it isn't repaired before the next run reads its CI again"
-)
-REPAIR_NOT_REMEMBERED = (
-    "the repair failed in a way that may be transient, so it isn't remembered and the next run "
-    "repairs again: {why}"
-)
-REPAIR_FAILED = (
-    "the repair failed: {why}. Its marker on top of the delivered change remembers it, so no "
-    "further repair is made."
-)
+REFUSED_HOSTS = "the sandbox's proxy refused {hosts} during the unit's {where}"
+MARKER_NOT_PUSHED = "the fork's guard isn't met, so nothing is pushed this run"
+
+UNIT_KEYS = ("name", "position", "reasons", "breaking", "targets", "scopes")
 
 
 @dataclass
 class Run:
-    """What a prepare run delivers with: the scan record it works from, the policy text the
-    scan's inventory was made with, the fork, the PR's base branch and the tokens, and how it
-    runs the agent: the Claude token, the runner, and the breaking units the agent may take
-    (all of them when None)."""
+    """What a prepare run integrates with: the scan record it works from, the policy text the
+    scan's inventory was made with, the fork, the subject's branch and the tokens, the
+    verification policy, and how it runs the agent: the Claude token, the runner, the breaking
+    units the agent may take (all of them when None), how many, and the spending limits."""
 
     scan: dict[str, Any]
     policy: str | None
@@ -144,25 +159,26 @@ class Run:
     agent_runner: agent.Runner = agent.run_in_sandbox
     agent_units: frozenset[str] | None = None
     max_agent_units: int = MAX_AGENT_UNITS
+    cap_usd: float = CAP_USD
+    step_usd: float = STEP_USD
     # The checks the subject declares for verification, read before anything is applied.
     verification_policy: verify_policy.VerifyPolicy = verify_policy.NO_POLICY
-    # How a repair downloads a failed job's log from the signed URL GitHub redirects to.
-    download: repair.Download = repair.download
+    # How a change is verified; tests give a fake.
+    verifier: Callable[..., verify.Verified] = verify.verify
     # Where git fetches the subject from, for the head of a PR the maintainer closed.
     subject_url: str | None = None
-    # How many breaking units this run gave the agent.
+    # How many units this run gave the agent, and what its agent steps cost: None once a
+    # step's cost couldn't be read.
     given: int = 0
-    _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
-    _actions: deliver.DeliveryError | bool = field(default=False, repr=False)
-    # The inventory of each commit changes are built on, by commit, made once.
-    _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
+    spent: float | None = 0.0
+    # The tools of the images this run used, by name and image.
+    tools: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     # The units an error nothing here expected stopped, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
-    # Units whose fork branch may have been pushed to, or read for a check, when an error
-    # that wasn't a DeliveryError escaped: whether anything was pushed isn't known.
-    pushing: set[str] = field(default_factory=set)
-    # Each delivered unit's check runs as read, with their ids, which the record doesn't keep.
-    check_runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
+    _guard: dict[str, Any] | None = field(default=None, repr=False)
+    # The inventory of each commit changes are built on, by commit, made once.
+    _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
@@ -190,16 +206,42 @@ class Run:
             tokens=self.tokens(),
         )
 
-    def gives_agent(self, unit_name: str) -> bool:
-        return self.agent_units is None or unit_name in self.agent_units
+    def budget(self) -> float | None:
+        """The budget of the next agent step: the smaller of the step budget and what is left
+        of the cap, or None when less than the minimum is left, or what is left is unknown."""
+        if self.spent is None:
+            return None
+        left = self.cap_usd - self.spent
+        if left < MINIMUM_USD - CENTS:
+            return None
+        return round(min(self.step_usd, left), 2)
 
     def withheld(self, unit_name: str, not_given: str, spent: str) -> str | None:
         """Why this run doesn't give the unit to the agent, or None when it does."""
-        if not self.gives_agent(unit_name):
+        if self.agent_units is not None and unit_name not in self.agent_units:
             return not_given
         if self.given >= self.max_agent_units:
             return spent.format(count=self.max_agent_units)
+        if self.spent is None:
+            return COST_UNKNOWN
+        if self.budget() is None:
+            left = max(0.0, self.cap_usd - self.spent)
+            return CAP_SPENT.format(left=f"${left:.2f}", minimum=f"${MINIMUM_USD:.2f}")
         return None
+
+    def spend(self, step: dict[str, Any] | None) -> None:
+        """Count an agent step's cost, and name its image's Claude Code among the tools."""
+        if step is None or step.get("kind") != "agent":
+            return
+        self.tool("claude-code", step["claude_code_version"], step["image"])
+        cost = step["result"].get("cost_usd")
+        if cost is None or self.spent is None:
+            self.spent = None
+        else:
+            self.spent += cost
+
+    def tool(self, name: str, version: str, image: str) -> None:
+        self.tools.setdefault((name, image), {"name": name, "version": version, "image": image})
 
     def verified_fork(self) -> deliver.Fork:
         """The fork as GitHub confirms it, asked once per run. Raises DeliveryError."""
@@ -212,19 +254,22 @@ class Run:
             raise self._verified
         return self._verified
 
-    def pushable_fork(self) -> deliver.Fork:
-        """The verified fork, once GitHub confirms Actions is off on it, asked once per run.
-        Raises DeliveryError."""
-        fork = self.verified_fork()
-        if self._actions is False:
+    def guard(self) -> dict[str, Any]:
+        """The fork's guard as the record holds it, checked once per run: passed only when the
+        fork is the machine account's and GitHub confirms Actions is off on it."""
+        if self._guard is None:
+            problems = []
             try:
+                fork = self.verified_fork()
                 deliver.actions_off(fork, self.machine_token, send=self.send)
-                self._actions = True
             except deliver.DeliveryError as error:
-                self._actions = error
-        if isinstance(self._actions, deliver.DeliveryError):
-            raise self._actions
-        return fork
+                detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH]
+                problems.append({"setting": "actions", "detail": detail or "unknown"})
+            self._guard = {"state": "failed" if problems else "passed", "problems": problems}
+        return self._guard
+
+    def may_push(self) -> bool:
+        return self.guard()["state"] == "passed"
 
     def base_inventory(self, checkout: Path, commit: str) -> check.Inventory | None:
         """The inventory of a commit changes are built on, made once; None makes each check try
@@ -237,74 +282,153 @@ class Run:
         return self._base_inventories[commit]
 
 
+@dataclass
+class _State:
+    """The integration as the run builds it: the commit the next unit is built on."""
+
+    scanned: str
+    built_on: str
+
+
 def prepare_units(
     checkout: Path,
     run: Run,
     report: Callable[[str], None] = print,
     entries: list[dict] | None = None,
-) -> list[dict]:
-    """The prepare record's entry for every unit of the scan's selection, in its order, each
-    added to `entries` as soon as it is done, so a caller has them whatever happens next."""
+) -> dict[str, Any]:
+    """Build the integration from the scan's selection and push it, adding each unit's entry
+    to `entries` as soon as it is done. Returns the record's `integration`, with the units in
+    `entries`."""
     entries = [] if entries is None else entries
+    scanned = run.scan["subject"]["commit"]
+    found = _found(checkout, run)
+    state = _State(scanned, scanned)
     for unit in run.scan["selection"]["units"]:
         try:
-            entry = prepare_unit(checkout, run, unit)
+            # Each unit that makes a change starts from the state so far (`_start`).
+            entry = prepare_unit(checkout, run, unit, state)
         except Exception as error:  # recorded for the unit, and the run fails
             run.unexpected.append(unit["name"])
-            entry = stopped_by(unit, error, run.tokens(), push_unknown=unit["name"] in run.pushing)
+            entry = stopped_by(unit, error)
         report(f"{entry['name']}: {entry['outcome']}")
         entries.append(_bounded(entry))
-    return entries
+    tip = state.built_on
+    groups: list[dict[str, Any]] = []
+    if tip != scanned:
+        built = integration_branch.read_at(checkout, tip)
+        if not isinstance(built, integration_branch.Integration):
+            raise RuntimeError(f"the integration this run built can't be read: {built.why}")
+        groups = [g.record() for g in built.groups]
+    return {
+        "branch": integration_branch.BRANCH,
+        "scanned": scanned,
+        "found": found[0],
+        "tip": tip,
+        "groups": groups,
+        "guard": run.guard(),
+        "push": _push(checkout, run, tip, found[1]),
+        "dry_run": {
+            "state": "not_started",
+            "dispatched": False,
+            "outputs": [],
+            "reason": "This run doesn't run the subject's CI on the fork, so no dry run starts.",
+        },
+        "releasable": {"value": False, "waits_for": _waits_for(groups)},
+    }
+
+
+def _waits_for(groups: list[dict[str, Any]]) -> list[str]:
+    if not any(g["unit"] != integration_branch.NAME for g in groups):
+        return ["A unit on the integration: none joined it this run."]
+    return ["The subject's CI and the release dry run on the integration's tip on the fork."]
+
+
+def _found(checkout: Path, run: Run) -> tuple[dict[str, Any], str | None]:
+    """How the run found `sdlc/integration` on the fork, for the record, and the tip the push
+    may replace."""
+    scanned = run.scan["subject"]["commit"]
+    try:
+        found = integration_branch.read(checkout, run.fork.url)
+    except integration_branch.IntegrationError as error:
+        reason = deliver.redact(str(error), *run.tokens())[:DETAIL_LENGTH]
+        return {"state": "unknown", "reason": reason or "unknown"}, None
+    if found is None:
+        return {"state": "absent"}, None
+    if isinstance(found, integration_branch.Unreadable):
+        reason = found.why[:DETAIL_LENGTH] or "unknown"
+        return {"state": "unreadable", "tip": found.tip, "reason": reason}, found.tip
+    state = "same_scan" if found.base == scanned else "moved"
+    return {"state": state, "tip": found.tip}, found.tip
+
+
+def _push(checkout: Path, run: Run, tip: str, fork_tip: str | None) -> dict[str, Any]:
+    """Push the integration's tip to the fork in place of what the run found there, unless
+    the fork has it already or the guard isn't met."""
+    if not run.may_push():
+        return {"state": "not_attempted"}
+    if fork_tip == tip or (fork_tip is None and tip == run.scan["subject"]["commit"]):
+        return {"state": "not_needed"}  # the fork has it, or has nothing to replace
+    try:
+        fork = run.verified_fork()
+        deliver.push_branch(
+            checkout, fork, integration_branch.BRANCH, tip, fork_tip, run.machine_token
+        )
+    except deliver.PushRefused as error:
+        run.unexpected.append(integration_branch.NAME)  # the guard refused the system's own push
+        return {"state": "failed", "error": _detail(str(error), run)}
+    except deliver.LeaseRefused as error:
+        return {"state": "refused", "error": _detail(str(error), run)}
+    except deliver.DeliveryError as error:
+        return {"state": "failed", "error": _detail(str(error), run)}
+    return {"state": "pushed"}
+
+
+def _detail(text: str, run: Run) -> str:
+    return (deliver.redact(text, *run.tokens()) or "unknown error")[:DETAIL_LENGTH]
+
+
+def _start(checkout: Path, at: str) -> None:
+    """Put the checkout's `sdlc/integration` at a commit, with a clean tree."""
+    _git("checkout", "--quiet", "--force", "-B", integration_branch.BRANCH, at, cwd=checkout)
+    _git("clean", "--quiet", "-ffdx", cwd=checkout)
 
 
 def _entry(unit: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "name": unit["name"],
-        "breaking": unit["breaking"],
-        "targets": [{f: t[f] for f in TARGET_FIELDS} for t in unit["targets"]],
-        "outcome": "",
-        "steps": [],
-    }
+    entry = {k: unit[k] for k in UNIT_KEYS}
+    entry["targets"] = [
+        {f: t[f] for f in (*TARGET_FIELDS, "pseudo_version") if f in t} for t in unit["targets"]
+    ]
+    return entry | {"outcome": "", "steps": []}
+
+
+def _targets(unit: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{f: t[f] for f in TARGET_FIELDS} for t in unit["targets"]]
 
 
 def _bounded(entry: dict[str, Any]) -> dict[str, Any]:
     """The entry with its details cut to the length the record allows."""
-    for key, field_name in (("stopped", "detail"), ("delivery", "error"), ("marker", "detail")):
+    for key in ("stopped", "marker", "repair"):
         part = entry.get(key)
-        if part and len(part.get(field_name, "")) > DETAIL_LENGTH:
-            part[field_name] = part[field_name][: DETAIL_LENGTH - 6] + " [cut]"
+        if part and len(part.get("detail", "")) > DETAIL_LENGTH:
+            part["detail"] = part["detail"][: DETAIL_LENGTH - 6] + " [cut]"
     return entry
 
 
-def stopped_by(
-    unit: dict[str, Any],
-    error: BaseException,
-    tokens: tuple[str, ...],
-    *,
-    push_unknown: bool = False,
-) -> dict:
-    """The entry of a unit an unexpected error stopped. Before any push, its change couldn't
-    be made and the fork's branch is as it was. If git may have pushed, or the kept branch
-    was being checked, it is a failed delivery whose push state is unknown."""
+def stopped_by(unit: dict[str, Any], error: BaseException) -> dict[str, Any]:
+    """The entry of a unit an unexpected error stopped: left out, its change not made, and
+    nothing pushed for it."""
     # Only its type: its text may quote git's output, or names the agent chose.
     detail = f"an unexpected error stopped the unit: {type(error).__name__}"
-    if push_unknown:
-        detail += "; whether anything was pushed to the fork isn't known"
-        return _entry(unit) | {
-            "outcome": DELIVERY_FAILED,
-            "stopped": {"detail": detail},
-            "delivery": {"push": "failed", "pr": "not_attempted", "error": detail},
-        }
     return _entry(unit) | {"outcome": APPLY_FAILED, "stopped": {"detail": detail}}
 
 
-def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, Any]:
+def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) -> dict[str, Any]:
+    """Integrate one unit on the state so far, and return its entry. `state.built_on` moves to
+    its change when it joins."""
     name = unit["name"]
-    scanned = run.scan["subject"]["commit"]
     entry = _entry(unit)
-    targets = entry["targets"]
+    targets = _targets(unit)
 
-    # A PR the maintainer closed for these targets: nothing is pushed, and no PR opened.
     held = closed.respected(checkout, run.closed_reader(), name, targets)
     if held is not None:
         return entry | {
@@ -314,197 +438,151 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         }
 
     try:
-        existing = branch.read(checkout, run.fork.url, name)
-    except branch.BranchError as error:
-        return _failed(entry, "read_failed", "not_attempted", str(error), run)
-    kept = existing if isinstance(existing, branch.Found) else None
-
-    if not branch.decide(existing, scanned, targets, unit["reasons"]).rebuild and kept is not None:
-        # A failed apply's marker; a failed repair's sits on a delivered change, checked below.
-        if kept.failed is not None and kept.steps[-1].get("role") != "repair":
-            why = FAILED_ATTEMPTS[kept.failed][1]
-            return _kept(entry | {"steps": kept.steps}, kept) | {
-                "outcome": ALREADY_ATTEMPTED,
-                "stopped": {"detail": ATTEMPTED.format(why=why)},
-            }
-        try:
-            checked = _check(
-                checkout,
-                scanned,
-                targets,
-                run.policy,
-                head=branch.FORK_REF + name,
-                base_inventory=run.base_inventory(checkout, scanned),
+        found = marker.read(checkout, run.fork.url, name)
+    except marker.MarkerError as error:
+        detail = MARKERS_UNREAD.format(error=_detail(str(error), run))
+        return entry | {"outcome": DEFERRED, "stopped": {"detail": detail}}
+    earlier = found if isinstance(found, marker.Marker) else None
+    lease = found.tip if found is not None else None
+    if earlier is not None and earlier.matches(state.scanned, targets, unit["reasons"]):
+        if earlier.outcome == HELD:
+            detail = HELD_MARKER.format(category=earlier.category)
+            return (
+                entry
+                | {"outcome": HELD, "stopped": {"detail": detail}}
+                | {"marker": earlier.record()}
             )
-        except SubjectError as error:
-            checked = _unknown_check(f"git couldn't read the fork's branch to check it: {error}")
-        except Exception:
-            run.pushing.add(name)  # the kept branch's state, and so the push's, is unknown
-            raise
-        recheck = _kept(entry | {"steps": kept.steps, "check": checked}, kept)
-        if checked["result"] == check.PASSED:
-            delivered = _deliver(checkout, run, recheck, unit, kept.change, None)
-            try:
-                return _repair(checkout, run, delivered, unit, kept)
-            except Exception as error:
-                if name in run.pushing:  # whether the repair or its marker was pushed is unknown
-                    raise
-                run.unexpected.append(name)  # recorded for the unit, and the run fails
-                detail = f"an unexpected error stopped the repair: {type(error).__name__}"
-                return delivered | {"repair": {"state": "not_run", "detail": detail}}
-        if not _definite(checked):
-            return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": NOT_RECHECKED}}
-        if kept.repair:
-            return recheck | {"outcome": CHECK_FAILED, "stopped": {"detail": REPAIRED_FAILED}}
-        # A definite failure of a branch without a repair: the change is made again.
+        why = earlier.outcome.replace("_", " ")
+        return entry | {
+            "outcome": ALREADY_ATTEMPTED,
+            "stopped": {"detail": ATTEMPTED.format(why=why)},
+            "marker": earlier.record(),
+        }
 
     if unit["breaking"]:
         deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
         if deferred is not None:
-            return _kept(entry, kept) | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
-    try:
-        branch.start(checkout, name, scanned)
-        if unit["breaking"]:
-            made = agent.apply_unit(
-                checkout,
-                unit,
-                run.scan["inventory"],
-                scanned,
-                token=run.claude_token,
-                footprint=footprint.of_units([unit], run.scan, run.verification_policy),
-                policy=run.verification_policy,
-                known_tokens=run.tokens(),
-                runner=run.counted_runner,
-            )
-            if isinstance(made, agent.Refused):
-                stopped = made.stopped
-                failed = _kept(entry, kept) | {
-                    "outcome": stopped.outcome,
-                    "stopped": stopped.stopped,
-                }
-                if made.step is None:  # the agent didn't run: nothing to remember
-                    return failed
-                if "failed" not in made.step:  # may be transient: not remembered
-                    return failed | {"steps": [made.step]}
-                return _mark(checkout, run, failed | {"steps": [made.step]}, unit, existing)
-            applied: Any = made
-        else:
-            applied = apply_unit(
-                checkout,
-                unit,
-                run.scan["inventory"],
-                scanned,
-                toolchains=derive.record_declarations(run.scan),
-            )
-        if isinstance(applied, Stopped):
-            return _kept(entry, kept) | {"outcome": applied.outcome, "stopped": applied.stopped}
-        entry["steps"] = [applied.step]
-        checked = _check(
+            return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
+
+    built_on = state.built_on
+    inventory, moved = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
+    for target in targets:
+        if target["dependency"] in moved:
+            file, line = moved[target["dependency"]]
+            detail = LINE_MOVED.format(line=line, file=file, dependency=target["dependency"])
+            return entry | {
+                "outcome": APPLY_FAILED,
+                "built_on": built_on,
+                "stopped": {"detail": detail, "dependency": target["dependency"]},
+            }
+    unit_footprint = footprint.of_units([unit], run.scan, run.verification_policy)
+    entry["built_on"] = built_on
+    _start(checkout, built_on)
+    if unit["breaking"]:
+        budget = run.budget()
+        made = agent.apply_unit(
             checkout,
-            scanned,
-            targets,
-            run.policy,
-            base_inventory=run.base_inventory(checkout, scanned),
+            unit,
+            inventory,
+            built_on,
+            token=run.claude_token,
+            footprint=unit_footprint,
+            policy=run.verification_policy,
+            known_tokens=run.tokens(),
+            runner=run.counted_runner,
+            budget_usd=budget if budget is not None else STEP_USD,
         )
-        head = _git("rev-parse", "HEAD", cwd=checkout).strip()
-    except SubjectError as error:
-        stopped = {"detail": f"the change couldn't be built or checked: {error}"}
-        return _kept(entry | {"steps": []}, kept) | {"outcome": APPLY_FAILED, "stopped": stopped}
+        if isinstance(made, agent.Refused):
+            run.spend(made.step)
+            failed = entry | {"outcome": made.stopped.outcome, "stopped": made.stopped.stopped}
+            if made.step is None:  # the agent didn't run: nothing to remember
+                return failed
+            failed["steps"] = [made.step]
+            if made.step["refused_hosts"] is None:
+                return _refusals_unknown(failed)
+            if made.step["refused_hosts"]:
+                return _hold(checkout, run, failed, unit, lease, "agent step")
+            if "failed" not in made.step:  # may be transient: not remembered
+                return failed
+            return _mark(checkout, run, failed, unit, lease)
+        step = made.step
+        run.spend(step)
+    else:
+        toolchains = _toolchains(checkout, run, built_on)
+        applied = apply_unit(checkout, unit, inventory, built_on, toolchains=toolchains)
+        if isinstance(applied, Stopped):
+            return entry | {"outcome": applied.outcome, "stopped": applied.stopped}
+        step = applied.step
+        if applied.derived:
+            step = step | {"derived_targets": applied.derived}
+    entry["steps"] = [step]
+    if step.get("refused_hosts") is None and step["kind"] == "agent":
+        return _refusals_unknown(entry)
+    if step.get("refused_hosts"):
+        return _hold(checkout, run, entry, unit, lease, "agent step")
+
+    checked = _check(checkout, run, built_on, targets)
+    _stamp(checkout, entry, step, built_on, checked, state.scanned)
     entry["check"] = checked
     if checked["result"] != check.PASSED:
-        failures = len(checked["failures"])
-        stopped = {"detail": f"the change failed its check ({failures} failures)"}
-        failed = _kept(entry, kept) | {"outcome": CHECK_FAILED, "stopped": stopped}
-        if not unit["breaking"]:
-            return failed
-        if not _definite(checked):  # only what it couldn't tell: may be transient
-            return failed | {"stopped": {"detail": UNKNOWN_CHECK.format(failures=failures)}}
-        step = entry["steps"][0] | {"failed": "check_failed"}
-        return _mark(checkout, run, failed | {"steps": [step]}, unit, existing)
-    expected = existing.commit if existing is not None else None
-    delivered = _deliver(checkout, run, entry, unit, head, (expected, kept))
-    if delivered["outcome"] == "checks_failed":  # a branch pushed this run isn't repaired
-        return delivered | {"repair": {"state": "not_run", "detail": REPAIR_AFTER_PUSH}}
-    return delivered
+        return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+    verified = _verify(checkout, run, built_on, checked, unit, inventory)
+    entry["verification"] = verified
+    return _verified(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
 
 
-def _mark(
+def _verified(
     checkout: Path,
     run: Run,
     entry: dict[str, Any],
     unit: dict[str, Any],
-    existing: branch.Found | branch.Unreadable | None,
+    inventory: list[dict[str, Any]],
+    unit_footprint: footprint.Footprint,
+    lease: str | None,
+    state: _State,
 ) -> dict[str, Any]:
-    """Remember the failed agent attempt of `entry`, whose last step says how it failed, with
-    a marker commit on the scanned commit, pushed to the unit's branch in place of what the
-    fork had. Not when the unit has an open PR: its checked change is kept, and the next run
-    attempts the unit again. Opens or updates no PR."""
-    name = entry["name"]
-    scanned = run.scan["subject"]["commit"]
-    try:
-        fork = run.pushable_fork()
-        pr = deliver.open_pr(fork, run.base, name, run.machine_token, send=run.send)
-    except deliver.DeliveryError as error:
-        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
-        return entry | {"marker": {"state": "failed", "detail": detail}}
-    if pr is not None:
-        return entry | {"pr": pr, "marker": {"state": "not_pushed", "detail": MARKER_KEPT_PR}}
-    expected = existing.commit if existing is not None else None
-    subject = f"Record a failed attempt at {name} (agent)"
-    return _push_marker(checkout, run, entry, unit, fork, scanned, expected, subject)
+    """Join a change whose check passed when its verification passed too; repair one whose
+    verification failed; leave out one whose verification is unknown."""
+    verified = entry["verification"]
+    if verified["result"] == "passed":
+        if verified["refused_hosts"]:
+            return _hold(checkout, run, entry, unit, lease, "verification")
+        return _join(checkout, entry, state)
+    if verified["result"] == "unknown":
+        return entry | {"outcome": VERIFY_UNKNOWN, "stopped": {"detail": VERIFY_UNKNOWN_DETAIL}}
+    entry["outcome"] = VERIFY_FAILED
+    failed = [c["name"] for c in verified["commands"] if c["state"] == "failed"]
+    entry["stopped"] = {"detail": f"the change failed its verification: {', '.join(failed)}"}
+    if any(s.get("role") == "repair" for s in entry["steps"]):
+        return _mark(checkout, run, entry, unit, lease)
+    return _repair(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
 
 
-def _push_marker(
+def _check_failed(
     checkout: Path,
     run: Run,
     entry: dict[str, Any],
     unit: dict[str, Any],
-    fork: deliver.Fork,
-    parent: str,
-    expected: str | None,
-    subject: str,
+    inventory: list[dict[str, Any]],
+    unit_footprint: footprint.Footprint,
+    lease: str | None,
+    state: _State | None = None,
 ) -> dict[str, Any]:
-    """Commit the marker of `entry`'s last step, a failed attempt, on `parent`, and push it to
-    the unit's branch in place of `expected`, the fork's head this run read. The marker is
-    empty, so nothing unchecked is pushed. A failed apply's marker sits on the scanned commit,
-    a failed repair's on the delivered change, with `Sdlc-Repair: true`."""
-    name = entry["name"]
-    step = entry["steps"][-1]
-    repaired = step.get("role") == "repair"
-    try:
-        branch.start(checkout, name, parent)
-        marker = branch.commit_marker(
-            checkout,
-            subject,
-            step,
-            run.scan["subject"]["commit"],
-            entry["targets"],
-            repaired,
-            reasons=unit["reasons"],
-        )
-    except (branch.BranchError, SubjectError):
-        detail = "the marker wasn't pushed: it couldn't be committed"
-        return entry | {"marker": {"state": "failed", "detail": detail}}
-    try:
-        run.pushing.add(name)
-        deliver.push(checkout, fork, name, marker, expected, run.machine_token)
-    except deliver.PushRefused as error:
-        run.unexpected.append(name)
-        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
-        return entry | {"marker": {"state": "failed", "detail": detail}}
-    except deliver.DeliveryError as error:
-        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
-        return entry | {"marker": {"state": "failed", "detail": detail}}
-    return entry | {
-        "marker": {"state": "pushed"},
-        "branch": {
-            "name": branch.branch_name(name),
-            "base": run.scan["subject"]["commit"],
-            "targets": entry["targets"],
-            "repair": repaired,
-            "state": "marked",
-        },
-    }
+    """A change whose check failed: repaired once when every definite failure is one a repair
+    can address, else left out, with a marker when something definitely failed."""
+    checked = entry["check"]
+    failures = checked["failures"]
+    definite = [f for f in failures if f["kind"] != check.UNKNOWN]
+    entry["outcome"] = CHECK_FAILED
+    if not definite:
+        detail = CHECK_UNKNOWN.format(failures=len(failures))
+        return entry | {"stopped": {"detail": detail}}
+    kinds = sorted({f["kind"] for f in definite})
+    entry["stopped"] = {"detail": f"the change failed its check: {', '.join(kinds)}"}
+    repaired = any(s.get("role") == "repair" for s in entry["steps"])
+    if repaired or any(f["kind"] not in REPAIRABLE for f in definite) or state is None:
+        return _mark(checkout, run, entry, unit, lease)
+    return _repair(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
 
 
 def _repair(
@@ -512,155 +590,205 @@ def _repair(
     run: Run,
     entry: dict[str, Any],
     unit: dict[str, Any],
-    kept: branch.Found,
+    inventory: list[dict[str, Any]],
+    unit_footprint: footprint.Footprint,
+    lease: str | None,
+    state: _State,
 ) -> dict[str, Any]:
-    """Repair the kept branch's delivered change once, when its PR's CI definitely failed and
-    the branch carries no repair, nor a repair's marker; else return `entry` as it is, so a
-    unit whose repaired change fails CI is reported as failed. While the subject's CI awaits
-    approval, its CI is pending, and another app's check that failed defers the repair, with
-    the reason, so that the one repair isn't spent before the subject's own CI has run.
-
-    The agent gets the unit, the diff of the delivered change and the failed checks' output.
-    A repaired change that passes its check is pushed and its PR updated, and the next run
-    reads its CI. A repair that fails for the agent's own stop, a refusal or a check that
-    failed definitely is remembered by a marker on top of the delivered change. Anything that
-    may be transient leaves the branch as it is, and the next run repairs again."""
-    if kept.repair:
-        return entry
-    if entry["outcome"] == "checks_pending" and awaits_approval_failed(entry.get("ci")):
-        return entry | {"repair": {"state": "deferred", "detail": REPAIR_AWAITING_APPROVAL}}
-    if entry["outcome"] != "checks_failed":
-        return entry
-    if kept.change != entry["ci"]["head"]:  # the failed CI isn't the kept branch's
-        return entry | {"repair": {"state": "not_run", "detail": REPAIR_CI_OTHER}}
+    """The unit's one repair, by the agent, of a change whose check or verification
+    definitely failed: checked and verified in turn, it joins the branch when both pass."""
     name = entry["name"]
+    trigger = "verification" if entry["outcome"] == VERIFY_FAILED else "check"
+    before = {"check": entry["check"]}
+    if trigger == "verification":
+        before["verification"] = entry["verification"]
+    repair: dict[str, Any] = {"trigger": trigger, "before": before}
     deferred = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
     if deferred is not None:
-        return entry | {"repair": {"state": "deferred", "detail": deferred}}
-    scanned = run.scan["subject"]["commit"]
-    runs = run.check_runs.get(name, [])
-    failed = [{"name": r["name"], "conclusion": r["conclusion"]} for r in runs]
-    failed = [r for r in failed if r["conclusion"] in FAILED]
-    try:
-        branch.start(checkout, name, kept.commit)
-        diff = repair.diff(checkout, scanned, kept.commit)
-    except SubjectError:
-        why = "git couldn't check out the delivered change or show its diff"
-        return entry | {"repair": {"state": "not_run", "detail": REPAIR_NOT_RUN.format(why=why)}}
-    checks, output = repair.failed_output(
-        run.fork.subject,
-        runs,
-        run.read_token,
-        get=run.get,
-        fetch=run.download,
-        tokens=run.tokens(),
-    )
-    attempted = {"failed_checks": failed[: repair.MAX_CHECKS], "output": output}
+        repair |= {"state": "deferred", "detail": deferred}
+        return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}, "repair": repair}
+    built_on = entry["built_on"]
+    failure = {
+        "failed_checks": _failed_checks(entry, trigger),
+        "output": _failed_output(entry, trigger),
+        "diff": _diff(checkout, built_on),
+    }
+    budget = run.budget()
     made = agent.repair_unit(
         checkout,
         unit,
-        run.scan["inventory"],
-        scanned,
-        {"failed_checks": checks, "output": output, "diff": diff},
+        inventory,
+        built_on,
+        failure,
         token=run.claude_token,
-        footprint=footprint.of_units([unit], run.scan, run.verification_policy),
-        raises=(entry.get("check") or {}).get("directive_raises") or (),
+        footprint=unit_footprint,
+        derived=entry["check"]["derived_targets"],
+        raises=[
+            *entry["check"]["directive_raises"],
+            *agent.directive_targets(checkout, built_on, unit["targets"], inventory),
+        ],
         policy=run.verification_policy,
         known_tokens=run.tokens(),
         runner=run.counted_runner,
+        budget_usd=budget if budget is not None else STEP_USD,
     )
     if isinstance(made, agent.Refused):
+        run.spend(made.step)
         why = made.stopped.stopped["detail"]
         if made.step is None:  # the agent didn't run: nothing to remember
-            detail = REPAIR_NOT_RUN.format(why=why)
-            return entry | {"repair": {"state": "not_run", "detail": detail}}
-        steps = [*entry["steps"], made.step]
+            return entry | {"repair": repair | {"state": "not_run", "detail": why}}
+        entry["steps"] = [*entry["steps"], made.step]
+        if made.step["refused_hosts"] is None:
+            repair |= {"state": "not_remembered", "detail": REFUSALS_UNKNOWN_DETAIL}
+            return _refusals_unknown(entry | {"repair": repair})
+        if made.step["refused_hosts"]:
+            repair |= {"state": "failed", "detail": f"the repair was held: {why}"}
+            return _hold(checkout, run, entry | {"repair": repair}, unit, lease, "repair")
         if "failed" not in made.step:  # may be transient: not remembered
-            detail = REPAIR_NOT_REMEMBERED.format(why=why)
+            return entry | {"repair": repair | {"state": "not_remembered", "detail": why}}
+        entry["repair"] = repair | {"state": "failed", "detail": f"the repair failed: {why}"}
+        return _mark(checkout, run, entry, unit, lease)
+
+    step = made.step
+    run.spend(step)
+    entry["steps"] = [*entry["steps"], step]
+    if step["refused_hosts"] is None:
+        repair |= {"state": "not_remembered", "detail": REFUSALS_UNKNOWN_DETAIL}
+        _start(checkout, built_on)
+        return _refusals_unknown(entry | {"repair": repair})
+    if step["refused_hosts"]:
+        repair |= {"state": "failed", "detail": "the sandbox's proxy refused a host"}
+        return _hold(checkout, run, entry | {"repair": repair}, unit, lease, "repair")
+    below = _git("rev-parse", "HEAD^", cwd=checkout).strip()
+    targets = _targets(unit)
+    checked = _check(checkout, run, built_on, targets)
+    _stamp(checkout, entry, step, below, checked, state.scanned)
+    entry["check"] = checked
+    entry.pop("verification", None)
+    if checked["result"] != check.PASSED:
+        definite = [f for f in checked["failures"] if f["kind"] != check.UNKNOWN]
+        if not definite:
+            detail = CHECK_UNKNOWN.format(failures=len(checked["failures"]))
+            repair |= {"state": "not_remembered", "detail": f"the repaired change: {detail}"}
             return entry | {
-                "steps": steps,
-                "repair": {"state": "not_remembered", "detail": detail, **attempted},
+                "outcome": CHECK_FAILED,
+                "repair": repair,
+                "stopped": {"detail": detail},
             }
-        detail = REPAIR_FAILED.format(why=why)
-        repaired = {"state": "failed", "detail": detail, **attempted}
-        return _mark_repair(checkout, run, entry | {"steps": steps, "repair": repaired}, unit, kept)
-
-    steps = [*entry["steps"], made.step]
-    try:
-        checked = _check(
-            checkout,
-            scanned,
-            entry["targets"],
-            run.policy,
-            base_inventory=run.base_inventory(checkout, scanned),
-        )
-        head = _git("rev-parse", "HEAD", cwd=checkout).strip()
-    except SubjectError as error:
-        checked = _unknown_check(f"git couldn't read the repaired change to check it: {error}")
-    if checked["result"] == check.PASSED:
-        repaired = {k: v for k, v in entry.items() if k not in ("ci", "delivery")}
-        repaired |= {"steps": steps, "check": checked, "repair": {"state": "passed", **attempted}}
-        return _deliver(checkout, run, repaired, unit, head, (kept.commit, kept))
-    failures = len(checked["failures"])
-    if not _definite(checked):  # only what it couldn't tell: may be transient
-        why = f"its check couldn't tell whether it passes ({failures} unknown)"
-        repaired = {
-            "state": "not_remembered",
-            "detail": REPAIR_NOT_REMEMBERED.format(why=why),
-            "check": checked,
-            **attempted,
+        repair |= {"state": "failed", "detail": "the repaired change failed its check"}
+        entry["repair"] = repair
+        return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease)
+    entry["verification"] = _verify(checkout, run, built_on, checked, unit, inventory)
+    result = entry["verification"]["result"]
+    if result == "passed" and not entry["verification"]["refused_hosts"]:
+        return _join(checkout, entry | {"repair": repair | {"state": "passed"}}, state)
+    if result == "passed":
+        repair |= {"state": "failed", "detail": "the sandbox's proxy refused a host"}
+        return _hold(checkout, run, entry | {"repair": repair}, unit, lease, "verification")
+    if result == "unknown":
+        repair |= {"state": "not_remembered", "detail": VERIFY_UNKNOWN_DETAIL}
+        return entry | {
+            "outcome": VERIFY_UNKNOWN,
+            "repair": repair,
+            "stopped": {"detail": VERIFY_UNKNOWN_DETAIL},
         }
-        return entry | {"steps": steps, "repair": repaired}
-    steps[-1] = steps[-1] | {"failed": "check_failed"}
-    why = f"the repaired change failed its check ({failures} failures)"
-    repaired = {
-        "state": "failed",
-        "detail": REPAIR_FAILED.format(why=why),
-        "check": checked,
-        **attempted,
-    }
-    return _mark_repair(checkout, run, entry | {"steps": steps, "repair": repaired}, unit, kept)
+    repair |= {"state": "failed", "detail": "the repaired change failed its verification"}
+    entry["repair"] = repair
+    return _verified(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
 
 
-def _mark_repair(
-    checkout: Path, run: Run, entry: dict[str, Any], unit: dict[str, Any], kept: branch.Found
-) -> dict[str, Any]:
-    """Remember the failed repair of `entry` with a marker on top of the delivered change, in
-    place of it on the fork. The PR keeps the delivered change, and isn't updated."""
-    try:
-        fork = run.pushable_fork()
-    except deliver.DeliveryError as error:
-        detail = deliver.redact(f"the marker wasn't pushed: {error}", *run.tokens())
-        return entry | {"marker": {"state": "failed", "detail": detail}}
-    subject = f"Record a failed repair of {entry['name']} (agent)"
-    return _push_marker(checkout, run, entry, unit, fork, kept.commit, kept.commit, subject)
+def _join(checkout: Path, entry: dict[str, Any], state: _State) -> dict[str, Any]:
+    """The change joins the integration: the next unit builds on it."""
+    state.built_on = _git("rev-parse", "HEAD", cwd=checkout).strip()
+    entry = {k: v for k, v in entry.items() if k != "stopped"}
+    return entry | {"outcome": INTEGRATED, "joined": "built", "review": review(entry)}
 
 
-# How a failure of the check reads in version 1 of the prepare record, which this flow still
-# writes, for the kinds it doesn't have. Both are definite failures of a declaration that isn't
-# one of the unit's targets, as "another dependency changed" is in version 1; their details say
-# what happened. Version 2 records them as they are, with the derived targets (task 6.2).
-VERSION_1_KINDS = {
-    check.DERIVED_NOT_REACHED: check.OTHER_CHANGED,
-    check.DECLARATION_ADDED: check.OTHER_CHANGED,
-}
-
-
-def _check(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    """The check of a change, as version 1 of the prepare record holds it: without the derived
-    targets, which version 1 has no place for (the changed paths and the compared ids still
-    show each one), and with the failures it has no kind for as another dependency changed."""
-    checked = dict(check.check(*args, **kwargs))
-    checked.pop("derived_targets", None)
-    checked["failures"] = [
-        f | {"kind": VERSION_1_KINDS.get(f["kind"], f["kind"])} for f in checked["failures"]
+def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each reason the unit's change needs review (decision 10): a breaking unit, an agent's
+    step, a Go directive raise, a pseudo-version target and each path the diff policy flags,
+    in the integration branch's canonical order."""
+    reasons: list[dict[str, Any]] = []
+    if entry["breaking"]:
+        reasons.append({"kind": "breaking"})
+    if any(s["kind"] == "agent" for s in entry["steps"]):
+        reasons.append({"kind": "agent"})
+    checked = entry.get("check") or {}
+    if checked.get("directive_raises"):
+        reasons.append({"kind": "directive_raise"})
+    reasons += [
+        {"kind": "pseudo_version", "dependency": t["dependency"]}
+        for t in entry["targets"]
+        if t.get("pseudo_version")
     ]
-    return checked
+    reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
+    return integration_branch.canonical_review(reasons)
 
 
-def _definite(checked: dict[str, Any]) -> bool:
-    """Whether a failed check found something wrong, rather than only what it couldn't tell."""
-    return any(f["kind"] != check.UNKNOWN for f in checked["failures"])
+def _stamp(
+    checkout: Path,
+    entry: dict[str, Any],
+    step: dict[str, Any],
+    below: str,
+    checked: dict[str, Any],
+    scanned: str,
+) -> None:
+    """Stamp the step's commit with the integration branch's trailers, from its check."""
+    integration_branch.stamp(
+        checkout,
+        entry["name"],
+        step,
+        below,
+        scanned,
+        _targets(entry),
+        entry["reasons"],
+        checked["derived_targets"],
+        review(entry | {"check": checked}),
+    )
+
+
+def _check(
+    checkout: Path, run: Run, built_on: str, targets: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The check of the checkout's HEAD against the commit it was built on."""
+    try:
+        return check.check(
+            checkout,
+            built_on,
+            targets,
+            run.policy,
+            base_inventory=run.base_inventory(checkout, built_on),
+        )
+    except SubjectError as error:
+        return _unknown_check(f"git couldn't read the change to check it: {error}")
+
+
+def _verify(
+    checkout: Path,
+    run: Run,
+    built_on: str,
+    checked: dict[str, Any],
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The system's own verification of the checkout's HEAD. The Go releases it may set are
+    those of the commit the change was built on, the raises the check accepted and the
+    unit's targets on go.mod's `go` and `toolchain` lines."""
+    raises = [
+        *checked["directive_raises"],
+        *agent.directive_targets(checkout, built_on, unit["targets"], inventory),
+    ]
+    verified = run.verifier(
+        checkout,
+        built_on=built_on,
+        scanned=run.scan["subject"]["commit"],
+        policy=run.verification_policy,
+        raises=raises,
+        withheld=run.tokens(),
+    )
+    for tool in verified.tools:
+        run.tool(tool["name"], tool["version"], tool["image"])
+    return verified.record
 
 
 def _unknown_check(detail: str) -> dict[str, Any]:
@@ -674,98 +802,300 @@ def _unknown_check(detail: str) -> dict[str, Any]:
         "needs_review": False,
         "review_paths": [],
         "directive_raises": [],
+        "derived_targets": [],
     }
 
 
-def _branch(name: str, found: branch.Found, state: str) -> dict[str, Any]:
-    return {
-        "name": branch.branch_name(name),
-        "base": found.base,
-        "targets": found.targets,
-        "repair": found.repair,
-        "state": state,
-    }
+def _toolchains(checkout: Path, run: Run, built_on: str) -> list[derive.Declaration] | None:
+    """The Go toolchain's declarations in the commit a change is built on: the scan's on the
+    scanned commit, else those of the commit's inventory, with what earlier units moved."""
+    if built_on == run.scan["subject"]["commit"]:
+        return derive.record_declarations(run.scan)
+    inventory = run.base_inventory(checkout, built_on)
+    return check.toolchain_declarations(inventory) if inventory is not None else None
 
 
-def _kept(entry: dict[str, Any], kept: branch.Found | None) -> dict[str, Any]:
-    """The entry with the fork's branch as it stays, when there is one that can be read."""
-    if kept is None:
-        return entry
-    return entry | {"branch": _branch(entry["name"], kept, "unchanged")}
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def _deliver(
+def relocated(
+    checkout: Path, scanned: str, built_on: str, inventory: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, tuple[str, int]]]:
+    """The scan's inventory with each declaration's line where it is in `built_on`, as the
+    earlier units' changes moved it, and the declarations on a line they rewrote, by id, with
+    their file and scanned line: those have no line in the copy."""
+    if built_on == scanned:
+        return inventory, {}
+    changed = set(check.changed_paths(checkout, scanned, built_on))
+    maps: dict[str, list[tuple[int, int, int, int]]] = {}
+    moved: dict[str, tuple[str, int]] = {}
+    copied = []
+    for entry in inventory:
+        location = entry.get("location") or {}
+        file, line = location.get("file"), location.get("line")
+        if file not in changed or not isinstance(line, int) or isinstance(line, bool):
+            copied.append(entry)
+            continue
+        if file not in maps:
+            maps[file] = _hunks(checkout, scanned, built_on, file)
+        now = _moved_line(maps[file], line)
+        if now is None:
+            moved[entry["id"]] = (file, line)
+            copied.append(entry | {"location": {k: v for k, v in location.items() if k != "line"}})
+        else:
+            copied.append(entry | {"location": location | {"line": now}})
+    return copied, moved
+
+
+def _hunks(checkout: Path, old: str, new: str, file: str) -> list[tuple[int, int, int, int]]:
+    out = _git(
+        "diff",
+        "-U0",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-color",
+        old,
+        new,
+        "--",
+        file,
+        cwd=checkout,
+    )
+    hunks = []
+    for line in out.splitlines():
+        found = HUNK.match(line)
+        if found:
+            a, b, c, d = found.groups()
+            hunks.append((int(a), int(b or 1), int(c), int(d or 1)))
+    return hunks
+
+
+def _moved_line(hunks: list[tuple[int, int, int, int]], line: int) -> int | None:
+    """Where an old line is after the hunks, or None when a hunk rewrote it (or removed it)."""
+    shift = 0
+    for start, count, _new_start, new_count in hunks:
+        if count == 0:
+            if start < line:  # lines added after `start`
+                shift += new_count
+            continue
+        if start + count - 1 < line:
+            shift += new_count - count
+        elif start <= line:
+            return None
+    return line + shift
+
+
+def _diff(checkout: Path, built_on: str) -> str:
+    """The change's diff against the commit it was built on, bounded, for the repair prompt."""
+    try:
+        return repairing.diff(checkout, built_on, "HEAD")
+    except SubjectError:
+        return ""
+
+
+def _failed_checks(entry: dict[str, Any], trigger: str) -> list[dict[str, str]]:
+    """What failed, by name, for the repair prompt."""
+    if trigger == "check":
+        kinds = sorted({f["kind"] for f in entry["check"]["failures"]})
+        return [{"name": f"check: {kind}", "conclusion": "failure"} for kind in kinds]
+    return [
+        {"name": c["name"], "conclusion": "failure"}
+        for c in entry["verification"]["commands"]
+        if c["state"] == "failed"
+    ]
+
+
+def _failed_output(entry: dict[str, Any], trigger: str) -> list[dict[str, Any]]:
+    """The failures' details for the repair prompt: the check's own words, or each failed
+    command with its exit code and excerpt, cleaned and bounded by verification."""
+    if trigger == "check":
+        return [
+            {k: f[k] for k in ("kind", "dependency", "detail") if k in f}
+            for f in entry["check"]["failures"]
+        ]
+    return [
+        {
+            "name": c["name"],
+            "command": c["command"],
+            "directory": c["directory"],
+            "exit_code": c["exit_code"],
+            "excerpt": c.get("excerpt", ""),
+        }
+        for c in entry["verification"]["commands"]
+        if c["state"] == "failed"
+    ]
+
+
+def _refusals_unknown(entry: dict[str, Any]) -> dict[str, Any]:
+    return entry | {"outcome": REFUSALS_UNKNOWN, "stopped": {"detail": REFUSALS_UNKNOWN_DETAIL}}
+
+
+def _hold(
     checkout: Path,
     run: Run,
     entry: dict[str, Any],
     unit: dict[str, Any],
-    head: str,
-    push: tuple[str | None, branch.Found | None] | None,
+    lease: str | None,
+    where: str,
 ) -> dict[str, Any]:
-    """Push the change, unless `push` is None because the fork already has it at `head`, then
-    open or update the PR and read the CI of `head`. `push` is the fork's head this run read,
-    which the push may replace, and the fork's branch when it could be read. A kept branch
-    that ends in a marker is delivered with the commit below the marker as `head`, the change
-    whose CI the PR shows."""
-    name = entry["name"]
-    if push is not None:
-        expected, kept = push
-        try:
-            fork = run.pushable_fork()
-            run.pushing.add(name)
-            deliver.push(checkout, fork, name, head, expected, run.machine_token)
-        except deliver.PushRefused as error:
-            # The guard refused what the system itself built: a bug, so the run fails.
-            run.unexpected.append(name)
-            return _failed(_kept(entry, kept), "failed", "not_attempted", str(error), run)
-        except deliver.LeaseRefused as error:
-            # The fork's branch moved since it was read: what it holds now isn't known.
-            return _failed(entry, "refused", "not_attempted", str(error), run)
-        except deliver.DeliveryError as error:
-            return _failed(_kept(entry, kept), "failed", "not_attempted", str(error), run)
-        entry["branch"] = {
-            "name": branch.branch_name(name),
-            "base": run.scan["subject"]["commit"],
-            "targets": entry["targets"],
-            "repair": any(s.get("role") == "repair" for s in entry["steps"]),
-            "state": "pushed",
-        }
-    pushed = "pushed" if push is not None else "not_needed"
+    """Hold the unit for the maintainer: a host the sandbox's proxy refused (supply chain).
+    Its marker keeps it held for the same scanned commit, targets and reasons."""
+    hosts = sorted(
+        {h for s in entry["steps"] if s.get("this_run") for h in s.get("refused_hosts") or []}
+        | set((entry.get("verification") or {}).get("refused_hosts") or [])
+    )
+    detail = REFUSED_HOSTS.format(hosts=", ".join(hosts[:5]) or "a host", where=where)
+    entry = entry | {"outcome": HELD, "stopped": {"detail": detail}}
+    return _mark(checkout, run, entry, unit, lease, category="supply_chain")
+
+
+def _mark(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    lease: str | None,
+    *,
+    category: str | None = None,
+) -> dict[str, Any]:
+    """Remember the unit's outcome with a marker on `sdlc/<unit>`, on the scanned commit, in
+    place of `lease`, what the run found there. A failed agent attempt's outcome is the one its
+    step says, as the marker of a unit's branch said."""
+    last = entry["steps"][-1] if entry["steps"] else {}
+    if entry["outcome"] == APPLY_FAILED and "failed" in last and last.get("role") != "repair":
+        entry["outcome"] = FAILED_ATTEMPTS[last["failed"]][0]
+    repaired = any(s.get("role") == "repair" for s in entry["steps"])
+    record: dict[str, Any] = {"outcome": entry["outcome"], "repair": repaired}
+    if category is not None:
+        record["category"] = category
+    if not run.may_push():
+        return entry | {"marker": record | {"state": "not_pushed", "detail": MARKER_NOT_PUSHED}}
+    scanned = run.scan["subject"]["commit"]
     try:
+        made = marker.commit(
+            checkout,
+            entry["name"],
+            scanned,
+            _targets(unit),
+            unit["reasons"],
+            repaired,
+            entry["outcome"],
+            category=category,
+        )
         fork = run.verified_fork()
-        pr, action = deliver.ensure_pr(
-            fork,
-            run.base,
-            name,
-            deliver.title(entry),
-            deliver.body(entry, unit, run.scan),
-            run.machine_token,
-            send=run.send,
-        )
+        deliver.push(checkout, fork, entry["name"], made, lease, run.machine_token)
+    except marker.MarkerError as error:
+        detail = _detail(f"the marker wasn't pushed: {error}", run)
+        return entry | {"marker": record | {"state": "failed", "detail": detail}}
+    except deliver.PushRefused as error:
+        run.unexpected.append(entry["name"])  # the guard refused the system's own push
+        detail = _detail(f"the marker wasn't pushed: {error}", run)
+        return entry | {"marker": record | {"state": "failed", "detail": detail}}
     except deliver.DeliveryError as error:
-        failed = _failed(entry, pushed, "failed", str(error), run)
-        return failed | ({"pr": error.pr} if error.pr else {})
-    except Exception as error:  # whatever was pushed is still recorded
-        run.unexpected.append(name)
-        return _failed(entry, pushed, "failed", f"an unexpected error: {error!r}", run)
-    entry["pr"] = pr
-    entry["delivery"] = {"push": pushed, "pr": action}
-    try:
-        entry["ci"], run.check_runs[name] = ci.read(
-            run.fork.subject, head, run.read_token, get=run.get
-        )
-    except Exception as error:  # the PR is there; its CI is unknown
-        run.unexpected.append(name)
-        reason = deliver.redact(f"an unexpected error: {error!r}", *run.tokens())
-        entry["ci"] = {"state": "unknown", "head": head, "check_runs": [], "reason": reason}
-    entry["outcome"] = f"checks_{entry['ci']['state']}"
-    return entry
+        detail = _detail(f"the marker wasn't pushed: {error}", run)
+        return entry | {"marker": record | {"state": "failed", "detail": detail}}
+    return entry | {"marker": record | {"state": "pushed"}}
 
 
-def _failed(entry: dict[str, Any], push: str, pr: str, error: str, run: Run) -> dict[str, Any]:
-    detail = deliver.redact(error, *run.tokens()) or "unknown error"
-    return entry | {
-        "outcome": DELIVERY_FAILED,
-        "stopped": {"detail": detail},
-        "delivery": {"push": push, "pr": pr, "error": detail},
+def spending(run: Run) -> dict[str, Any]:
+    """The record's spending: the run's limits and what its agent steps cost."""
+    spent: dict[str, Any] = {
+        "cap_usd": run.cap_usd,
+        "step_usd": run.step_usd,
+        "minimum_usd": MINIMUM_USD,
+        "spent_usd": None if run.spent is None else round(run.spent, 6),
     }
+    if run.spent is None:
+        spent["reason"] = "the cost of an agent step couldn't be read"
+    return spent
+
+
+def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict[str, Any]]:
+    """What needs the maintainer, from facts this run's code observed: each guard setting that
+    isn't met stops every push; each unit held for a refused host; and each integrated unit
+    with a reason for review, which the release PR lists."""
+    found = [
+        {
+            "category": "permissions",
+            "concerns": {"setting": problem["setting"]},
+            "reason": "The fork's guard isn't met, so nothing is pushed.",
+            "evidence": [problem["detail"]],
+            "holds": "pushes",
+        }
+        for problem in guard["problems"]
+    ]
+    for unit in units:
+        if unit["outcome"] == HELD:
+            found.append(
+                {
+                    "category": "supply_chain",
+                    "concerns": {"unit": unit["name"]},
+                    "reason": "The sandbox's proxy refused a host the unit's work asked for.",
+                    "evidence": [unit["stopped"]["detail"]],
+                    "holds": "unit",
+                }
+            )
+        if unit.get("review"):
+            found.append(
+                {
+                    "category": "review",
+                    "concerns": {"unit": unit["name"]},
+                    "reason": "The unit's change needs review before it is released.",
+                    "evidence": [_evidence(r) for r in unit["review"]],
+                    "holds": "nothing",
+                }
+            )
+    return found
+
+
+def _evidence(reason: dict[str, Any]) -> str:
+    detail = reason.get("path") or reason.get("dependency")
+    return f"{reason['kind']}: {detail}" if detail else reason["kind"]
+
+
+def tools(run: Run) -> list[dict[str, str]]:
+    return sorted(run.tools.values(), key=lambda t: (t["image"], t["name"]))
+
+
+def record(
+    run: Run,
+    units: list[dict[str, Any]],
+    integration: dict[str, Any],
+    *,
+    scan_path: str,
+    prepared_at: str,
+) -> dict[str, Any]:
+    """The prepare record of a run that built `integration` from `units`."""
+    scan = run.scan
+    return {
+        "schema_version": RECORD_VERSION,
+        "scan": {"path": scan_path, "commit": scan["subject"]["commit"]},
+        "subject": {"repository": run.fork.subject},
+        "fork": {"account": run.fork.account, "repository": run.fork.repository},
+        "prepared_at": prepared_at,
+        "date": {"value": scan["selection"]["date"], "source": "scan"},
+        "tools": tools(run),
+        "verification_policy": policy_source(run.verification_policy),
+        "units": units,
+        "integration": integration,
+        "release_pr": {
+            "action": "none",
+            "reason": "This run doesn't open a release PR: the integration isn't releasable.",
+        },
+        "escalations": escalations(units, integration["guard"]),
+        "spending": spending(run),
+        "closing": {
+            "state": "not_done",
+            "reason": "This run doesn't close the PRs of the units' branches yet.",
+        },
+        "closed_prs": [],
+        "prs_not_closed": [],
+    }
+
+
+def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:
+    """Where the verification policy came from. A trial file given by an absolute path is
+    named by its file name alone, so the record names no local directory."""
+    source = dict(policy.source)
+    if source.get("source") == "trial" and Path(source["path"]).is_absolute():
+        source["path"] = Path(source["path"]).name
+    return source
