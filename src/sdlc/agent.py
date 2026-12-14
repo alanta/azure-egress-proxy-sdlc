@@ -92,8 +92,7 @@ from jsonschema import Draft202012Validator
 
 from sdlc import check, gotoolchain, gover, sandbox, verify
 from sdlc import footprint as footprints
-from sdlc.apply import APPLY_FAILED, VERSION, Stopped
-from sdlc.apply import _directive as apply_directive
+from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
 from sdlc.branch import BranchError, commit_step
 from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
@@ -897,7 +896,7 @@ def _agent_toolchain(
                 continue
             # Renovate names both lines `go`; the scanned line's first word tells them apart,
             # and a `toolchain` line's value carries the `go` the version doesn't.
-            directive = apply_directive(before_text, line)
+            directive = directive_on(before_text, line)
             if directive in ("go", "toolchain"):
                 value = version if directive == "go" else f"go{version}"
                 asked[directive] = value

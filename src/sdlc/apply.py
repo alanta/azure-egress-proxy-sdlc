@@ -189,7 +189,7 @@ def _derive(
     raises = []
     for file, before in sorted(modules.items()):
         first = next(e for e in edits if e.file == file)
-        if any(_directive(before, e.line) == "go" for e in edits if e.file == file):
+        if any(directive_on(before, e.line) == "go" for e in edits if e.file == file):
             # A target moves the directive: the target's, as the check counts it. Renovate
             # names both version directives `go`, so the line says which it is, not the id.
             continue
@@ -253,7 +253,7 @@ def _derive(
     return derived
 
 
-def _directive(text: str, line: int) -> str | None:
+def directive_on(text: str, line: int) -> str | None:
     """The go.mod directive on a line, by its first word: `go`, `toolchain` or another."""
     numbered = lines(text)
     words = numbered[line - 1].split() if 1 <= line <= len(numbered) else []
