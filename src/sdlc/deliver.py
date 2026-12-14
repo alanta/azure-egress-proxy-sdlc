@@ -227,26 +227,6 @@ def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     return replace(fork, default_branch=default)
 
 
-def actions_off(fork: Fork, token: str, *, send: Send = send) -> None:
-    """Confirm that GitHub Actions is disabled on the fork, so nothing pushed there runs with
-    the fork's token, agent-written code included. Raises DeliveryError when it is enabled, or
-    when GitHub's answer doesn't say."""
-    where = f"{API}/repos/{fork.repository}/actions/permissions"
-    try:
-        answer = _call(send, "GET", where, token)
-    except DeliveryError as error:
-        raise DeliveryError(
-            f"whether Actions is off on {fork.repository} isn't known: {error}"
-        ) from error
-    enabled = answer.get("enabled") if isinstance(answer, dict) else None
-    if enabled is not False:
-        said = "on" if enabled is True else "not known"
-        raise DeliveryError(
-            f"GitHub Actions is {said} on {fork.repository}; nothing is pushed until it is "
-            "disabled, so that what is pushed never runs there with the fork's token."
-        )
-
-
 def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
     """Refuse any push but one commit to sdlc/<unit> or one of the factory's own branches
     (`FACTORY_BRANCHES`) of the verified fork, never its default branch. Raises PushRefused."""

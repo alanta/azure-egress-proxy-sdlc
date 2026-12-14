@@ -859,7 +859,7 @@ DEFER_AGENT = ("--max-agent-units", "0")
 
 @pytest.fixture
 def prepare_tokens(offline_scan, monkeypatch):
-    from sdlc import closed, deliver, dependabot, integration_branch, marker
+    from sdlc import closed, deliver, dependabot, fork_guard, integration_branch, marker
 
     def unavailable(repository, token):
         raise dependabot.Unavailable("not read in this test")
@@ -875,7 +875,7 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(integration_branch, "read", lambda *args: None)
     monkeypatch.setattr(marker, "read", lambda *args: None)
     monkeypatch.setattr(deliver, "verify", lambda fork, token, send: fork)
-    monkeypatch.setattr(deliver, "actions_off", lambda fork, token, send: None)
+    monkeypatch.setattr(fork_guard, "check", lambda fork, token, send: [])
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 

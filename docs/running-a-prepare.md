@@ -11,16 +11,7 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 - **A container runtime.** The scan's tools, the update tools and the agent's sandbox all run in containers. For podman, set `SDLC_CONTAINER_RUNTIME=podman`.
 - **The machine account.** `alanta-factory` owns the forks and opens the PRs. It is not a collaborator on the subject and owns nothing but its forks. Another account can be used with `--fork-account` or `SDLC_FORK_ACCOUNT`.
 - **A fork with the Actions guard.** The fork of the subject (`alanta-factory/azure-egress-proxy`; for the scratch repository `alanta-factory/azure-egress-proxy-scratch`) receives code an agent wrote. The guard lets the subject's CI and release dry run run there on that code. GitHub can't limit Actions to some branches, so the fork limits what can run and what it can reach ([the fork guard](#the-fork-guard), below).
-- **This version checks for Actions off.** Every run asks GitHub before its first push and pushes nothing unless the answer says Actions is off on the fork; an answer that can't be read counts as on. The unit is then recorded as `delivery_failed`, with the reason. With the guard applied, Actions is on, so a run delivers nothing. To deliver with this version, turn Actions off again on the fork you run against (for the scratch repository, `alanta-factory/azure-egress-proxy-scratch`), and read the settings back as below:
-
-  ```bash
-  scripts/with-github-token.py --with machine bash -c \
-    'GH_TOKEN="$SDLC_MACHINE_TOKEN" gh api -X PUT repos/alanta-factory/azure-egress-proxy/actions/permissions -F enabled=false -F sha_pinning_required=true'
-  ```
-
-  Turning it on again takes the guard's steps again.
-
-  The check of the guard itself replaces this check with the integration branch ([`integrated-release`](../openspec/changes/integrated-release/design.md), decision 8).
+- **Every run checks the guard.** Before its first push, a run reads the fork's settings with the machine token and pushes nothing, not even a marker, unless every one meets [the fork guard](#the-fork-guard): no active workflow but `ci.yml` and `release.yml`, SHA pinning required where GitHub offers it, a read-only default workflow token that can't create or approve PRs, no Actions secrets, variables or environments, and a machine token with no scopes beyond `repo` and `workflow`. Actions being off meets it too. A setting that differs, or that GitHub's answer doesn't give, is listed in the record's `integration.guard` and raises a `permissions` escalation naming it.
 - **Three tokens**, all checked before anything runs. A missing one fails with `error: ... not set; nothing was scanned or written.`
 
 | Token | Variable | What it is |
@@ -249,7 +240,7 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 | `apply_failed` | The change couldn't be made: the applier found the current value not on its recorded line, or the agent failed or its files were refused. *Stopped* says why. | Read the reason. For an agent that stopped, a marker is pushed and the unit isn't attempted again for the same base and targets. |
 | `check_failed` | The change was made but failed its check (a target not reached, another dependency changed, lock drift), or the check couldn't tell. | Read the *Check* failures. Nothing unchecked is pushed. An open PR keeps its earlier checked change. |
 | `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin, or a dependency with no declaration line. The usual cause of the second is a transitive package that appears only in a lock file, such as NuGet's `packages.lock.json`: there is no line to edit. *Stopped* names the dependency and the reason. | Update it by hand: for a transitive package, add a direct reference to the wanted version, or update the package that pulls it in, then regenerate the lock file with the ecosystem's tool, and open the PR yourself. For a digest pin, change the pin and its comment together. |
-| `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or Actions isn't off on the fork. *Delivery* gives the error. | Fix the cause (the token, or Actions on the fork: see "This version checks for Actions off" above) and run again. |
+| `delivery_failed` | The change was checked but not delivered: the push or the PR failed, the fork's branch moved or couldn't be read, or the fork's guard isn't met. *Delivery* gives the error. | Fix the cause (the token, or the fork's settings: see "Every run checks the guard" above) and run again. |
 | `already_attempted` | The agent already failed on this base and these targets, and its marker is on the fork. The agent isn't called again. | Wait for a new base commit or new targets, or do the unit by hand. To retry anyway, delete the fork's branch `sdlc/<unit>`. |
 | `deferred` | The unit needs the agent, and the cap or `--agent-unit` kept it out (also a repair). | Run again with room for it. |
 | `closed_by_maintainer` | The unit's most recent PR was closed unmerged by someone else, or by someone this run couldn't tell, for the same targets. Nothing runs for it. | Nothing: the system respects it. See "Undoing" to let it handle the unit again. |
@@ -287,7 +278,7 @@ An unknown is reported as unknown: a PR list, a CI state or a closer that couldn
 
 ## Safety rules
 
-- The system never pushes to the subject. It pushes only to the machine account's fork, and only after confirming Actions is off there.
+- The system never pushes to the subject. It pushes only to the machine account's fork, and only after confirming the fork's guard.
 - PRs are drafts. Nothing is merged by the system.
 - Tokens are never written to disk or put in a command line, and the agent's sandbox holds only the Claude token, with no route out except an allowlisting proxy.
 - This repository is public: nothing non-public may be logged, and the agent's output is recorded only in the system's own words.

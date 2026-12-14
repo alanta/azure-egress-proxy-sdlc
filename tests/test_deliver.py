@@ -356,8 +356,19 @@ class FakeGitHub:
             "default_branch": "main",
         }
         self.fail: dict[str, Response] = {}
-        # The fork's Actions permissions, as GitHub answers for them.
-        self.actions = {"enabled": False, "sha_pinning_required": False}
+        # The fork's guarded settings, as GitHub answers for them: by default, the guard's.
+        self.actions = {"enabled": True, "sha_pinning_required": True}
+        self.workflow_token = {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False,
+        }
+        self.workflows = [
+            {"path": ".github/workflows/ci.yml", "state": "active"},
+            {"path": ".github/workflows/release.yml", "state": "active"},
+            {"path": ".github/workflows/deploy.yml", "state": "disabled_manually"},
+        ]
+        self.counts = {"actions/secrets": 0, "actions/variables": 0, "environments": 0}
+        self.scopes: str | None = "repo, workflow"  # the machine token's, as GitHub says
         # A comment is its body, written by the machine account, or (author, body).
         self.comments: dict[int, list[str | tuple[str, str]]] = {}
         # How many items the scan's listings give a page; None gives them all at once.
@@ -476,7 +487,18 @@ class FakeGitHub:
         if method == "GET" and path == f"/repos/{FORK}":
             return ok(self.fork)
         if method == "GET" and path == f"/repos/{FORK}/actions/permissions":
-            return ok(self.actions)
+            headers = {} if self.scopes is None else {"x-oauth-scopes": self.scopes}
+            return Response(200, headers, json.dumps(self.actions).encode())
+        if method == "GET" and path == f"/repos/{FORK}/actions/permissions/workflow":
+            return ok(self.workflow_token)
+        if method == "GET" and path == f"/repos/{FORK}/actions/workflows":
+            page = int(parse_qs(parts.query).get("page", ["1"])[0])
+            size = int(parse_qs(parts.query).get("per_page", ["30"])[0])
+            listed = self.workflows[(page - 1) * size :][:size]
+            return ok({"total_count": len(self.workflows), "workflows": listed})
+        for what, count in self.counts.items():
+            if method == "GET" and path == f"/repos/{FORK}/{what}":
+                return ok({"total_count": count})
         if method == "GET" and path == f"/repos/{SUBJECT}/pulls":
             query = parse_qs(parts.query)
             owner, branch = query["head"][0].split(":")
@@ -892,22 +914,3 @@ def test_the_body_mentions_no_one_and_links_no_issue():
     assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)
 
 
-@pytest.mark.parametrize(
-    ("answer", "said"),
-    [
-        ({"enabled": True}, "GitHub Actions is on"),
-        ({}, "GitHub Actions is not known"),
-        ([], "GitHub Actions is not known"),
-        (None, "isn't known: GitHub answered 404"),
-    ],
-)
-def test_actions_must_be_confirmed_off_on_the_fork(answer, said):
-    github = FakeGitHub()
-    fork = verified(github)
-    deliver.actions_off(fork, TOKEN, send=github)
-    if answer is None:
-        github.fail["GET"] = Response(404, {}, b'{"message": "Not Found"}')
-    else:
-        github.actions = answer
-    with pytest.raises(deliver.DeliveryError, match=said):
-        deliver.actions_off(fork, TOKEN, send=github)

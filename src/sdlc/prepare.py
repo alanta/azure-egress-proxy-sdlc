@@ -53,6 +53,7 @@ from sdlc import (
     deliver,
     derive,
     footprint,
+    fork_guard,
     integration_branch,
     marker,
     verify,
@@ -268,20 +269,23 @@ class Run:
         return self._verified
 
     def guard(self) -> dict[str, Any]:
-        """The fork's guard as the record holds it, checked once per run: passed only when the
-        fork is the machine account's and GitHub confirms Actions is off on it."""
+        """The fork's guard as the record holds it, checked once per run, before anything is
+        pushed: the fork is the machine account's fork of the subject, and its settings meet
+        the guard (`fork_guard`). A setting that can't be read is never taken as met."""
         if self._guard is None:
-            problems = []
             try:
                 fork = self.verified_fork()
-                deliver.actions_off(fork, self.machine_token, send=self.send)
+                problems = fork_guard.check(fork, self.machine_token, send=self.send)
             except deliver.DeliveryError as error:
                 detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH]
-                problems.append({"setting": "actions", "detail": detail or "unknown"})
+                problems = [fork_guard.Problem("fork", detail or "unknown")]
             except Exception as error:  # unknown is a guard that isn't met, never a pass
                 detail = f"the guard couldn't be checked: {type(error).__name__}"
-                problems.append({"setting": "actions", "detail": detail})
-            self._guard = {"state": "failed" if problems else "passed", "problems": problems}
+                problems = [fork_guard.Problem("fork", detail, known=False)]
+            self._guard = {
+                "state": fork_guard.state(problems),
+                "problems": [p.record() for p in problems],
+            }
         return self._guard
 
     def may_push(self) -> bool:
@@ -1275,16 +1279,23 @@ def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict
     """What needs the maintainer, from facts this run's code observed: each guard setting that
     isn't met stops every push; each unit held for a refused host; and each integrated unit
     with a reason for review, which the release PR lists."""
-    found = [
-        {
-            "category": "permissions",
-            "concerns": {"setting": problem["setting"]},
-            "reason": "The fork's guard isn't met, so nothing is pushed.",
-            "evidence": [problem["detail"]],
-            "holds": "pushes",
-        }
-        for problem in guard["problems"]
-    ]
+    found: list[dict[str, Any]] = []
+    for problem in guard["problems"]:
+        setting = problem["setting"]
+        same = [f for f in found if f["concerns"] == {"setting": setting}]
+        if same:
+            same[0]["evidence"].append(problem["detail"])
+            continue
+        found.append(
+            {
+                "category": "permissions",
+                "concerns": {"setting": setting},
+                "reason": "A setting of the fork's guard isn't met, or couldn't be read, so "
+                "nothing is pushed.",
+                "evidence": [problem["detail"]],
+                "holds": "pushes",
+            }
+        )
     for unit in units:
         if unit["outcome"] == HELD:
             found.append(

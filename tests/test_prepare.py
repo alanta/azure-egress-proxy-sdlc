@@ -561,7 +561,7 @@ def test_a_host_the_proxy_refused_during_verification_holds_the_unit(
 def test_nothing_is_pushed_while_the_forks_guard_isnt_met(repos, checked, verifier):
     repo, fork_path = repos
     github = FakeGitHub()
-    github.actions["enabled"] = True
+    github.workflows.append({"path": ".github/workflows/deploy-2.yml", "state": "active"})
     checked["passes"] = False
     checked["failure"] = OTHER_CHANGED
     record = run_whole(repo, fork_path, github, scan_of(repo, nginx=True), verifier=verifier)
@@ -569,7 +569,9 @@ def test_nothing_is_pushed_while_the_forks_guard_isnt_met(repos, checked, verifi
     assert left["marker"]["state"] == "not_pushed" and other["marker"]["state"] == "not_pushed"
     assert record["integration"]["guard"]["state"] == "failed"
     assert record["integration"]["push"] == {"state": "not_attempted"}
-    assert [e["category"] for e in record["escalations"]] == ["permissions"]
+    [escalation] = record["escalations"]
+    assert escalation["category"] == "permissions" and escalation["holds"] == "pushes"
+    assert escalation["concerns"] == {"setting": "workflow .github/workflows/deploy-2.yml"}
     assert on_fork(fork_path, f"sdlc/{UNIT}") is None
     assert on_fork(fork_path, "sdlc/integration") is None
 
@@ -1087,10 +1089,10 @@ def test_a_guard_that_cant_be_checked_isnt_met(repos, checked, verifier, monkeyp
     def broken(*args, **kwargs):
         raise KeyError("a response without a field")
 
-    monkeypatch.setattr(prepare.deliver, "actions_off", broken)
+    monkeypatch.setattr(prepare.fork_guard, "check", broken)
     record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
     guard = record["integration"]["guard"]
-    assert guard["state"] == "failed"
+    assert guard["state"] == "unknown"
     assert guard["problems"][0]["detail"] == "the guard couldn't be checked: KeyError"
     assert record["integration"]["push"] == {"state": "not_attempted"}
     assert on_fork(fork_path, "sdlc/integration") is None
