@@ -1988,7 +1988,8 @@ def test_a_derived_declaration_that_is_removed_fails(go_toolchain_repo):
         ("go: 1.25 # the 1.25 line", "go: 1.25 # the 1.27 line", False),
         ("# the line", "# the 1.27 line", False),
         ("# the 3.12-alpine base", "# the 4.0-alpine base", True),
-        ("# x.y", "# x.y", True),
+        ("# x.y", "# x.y", False),
+        ("\u00a0# the 1.25 line", "\u00a0# the 1.27 line", False),
     ],
 )
 def test_a_comment_line_may_change_by_whole_versions_only(was, now, allowed):
@@ -2009,10 +2010,66 @@ def test_the_longest_old_version_counts_at_a_place():
 
 
 def test_comments_dont_widen_a_target_line_or_allow_added_lines():
+    pairs = [("1.25", "1.27")]
     diff = "@@ -3 +3 @@\n-# the 1.25 line\n+# the 1.27 line\n"
-    assert not checking.beyond_targets(diff, None, [("1.25", "1.27")])
-    assert checking.beyond_targets(diff, None, [])
+    assert not checking.beyond_targets(diff, None, pairs, set())
+    assert checking.beyond_targets(diff, None, [], set())
+    # Without the base's lines, nothing counts as a comment; inside a block, nothing is one.
+    assert checking.beyond_targets(diff, None, pairs)
+    assert checking.beyond_targets(diff, None, pairs, {3})
     added = "@@ -3,0 +4 @@\n+# the 1.27 line\n"
-    assert checking.beyond_targets(added, None, [("1.25", "1.27")])
+    assert checking.beyond_targets(added, None, pairs, set())
     removed = "@@ -3 +2,0 @@\n-# the 1.25 line\n"
-    assert checking.beyond_targets(removed, None, [("1.25", "1.27")])
+    assert checking.beyond_targets(removed, None, pairs, set())
+    newline = "@@ -9 +9 @@\n-# keep\n\\ No newline at end of file\n+# keep\n"
+    assert checking.beyond_targets(newline, None, pairs, set())
+
+
+def test_a_comment_check_takes_time_in_proportion_to_the_line():
+    import time
+
+    was = "# " + "-".join(["1"] * 2000)
+    started = time.monotonic()
+    assert not checking.comment_replaced(was, was.replace("1", "1-1") + "x", [("1", "1-1")])
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("versions", [[("1.2+3", "1.2+4")], [("1.2.*", "1.3.*")]])
+def test_regex_specials_in_versions_are_literal(versions):
+    old, new = versions[0]
+    assert checking.comment_replaced(f"# {old}", f"# {new}", versions)
+    assert not checking.comment_replaced("# 1.2x3", "# 1.2+4", versions)
+
+
+WORKFLOW_BLOCKS = """on: push
+# 1.25 line 2: a comment
+jobs:
+  build:
+    steps:
+      - run: |
+          # 1.25 line 7: the shell's
+          echo hi
+
+        # 1.25 line 10: still the block's, deeper than its key
+      # 1.25 line 11: a comment again
+      - run: >-
+          #!/bin/sh 1.25
+      - name: "a quoted
+          # 1.25 line 15: inside the quotes
+          end"
+      # 1.25 line 17: a comment
+      - name: 'it''s
+          # 1.25 line 19: inside
+          done'
+      - with:
+          script: |-
+            #ver = '1.25'
+      # line 24
+      - run: echo "x" # 1.25
+      - |
+        # line 27
+"""
+
+
+def test_lines_inside_multi_line_scalars_are_found():
+    assert checking.block_lines(WORKFLOW_BLOCKS) == {7, 8, 9, 10, 13, 15, 16, 19, 20, 23, 27, 28}

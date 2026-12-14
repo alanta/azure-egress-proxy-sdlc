@@ -654,6 +654,34 @@ def test_any_other_change_to_a_comment_refuses_the_unit(checkout, attempt, now):
         assert unchanged(checkout, base)
 
 
+def test_a_hash_line_in_a_run_block_is_the_scripts_not_a_comment(checkout, attempt):
+    block = "      - run: |\n          # 1.25 is the line\n          echo hi\n"
+    commented(checkout, block)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + block.replace("1.25", "1.27"))
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+
+
+def test_a_version_that_isnt_plain_allows_no_comment_change(checkout):
+    odd = "1.27${{ github.event.pull_request.title }}"
+    unit = WORKFLOW_UNIT | {
+        "targets": [*UNIT["targets"], {**WORKFLOW_UNIT["targets"][1], "version": odd}]
+    }
+    commented(checkout)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, WORKFLOW + COMMENT.replace("1.25", odd, 1))
+
+    made = run(checkout, Fake(change), unit, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused)
+    assert agent.versions(unit["targets"]) == [("3.12-alpine", "4.0-alpine")]
+
+
 def test_a_comment_in_a_workflow_without_targets_may_follow_any_target(checkout, attempt):
     """UNIT's target is python 3.12-alpine, declared in the Dockerfile."""
     commented(checkout, "# python:3.12-alpine is the base\n", "other.yml", "on: push\n")

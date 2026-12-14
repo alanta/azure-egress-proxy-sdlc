@@ -84,7 +84,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from sdlc import check, sandbox
-from sdlc.apply import APPLY_FAILED, Stopped
+from sdlc.apply import APPLY_FAILED, VERSION, Stopped
 from sdlc.branch import BranchError, commit_step
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
@@ -548,19 +548,25 @@ def target_lines(
         old, new = target.get("current"), target.get("version")
         if not isinstance(file, str) or not file.startswith(prefix):
             continue
-        if not isinstance(line, int) or isinstance(line, bool) or not old or not new:
+        if not isinstance(line, int) or isinstance(line, bool) or not (_plain(old) and _plain(new)):
             continue
         found.setdefault(file, {}).setdefault(line, []).append((old, new))
     return found
 
 
 def versions(targets: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
-    """Each target's current version and its version, as a comment may replace them."""
+    """Each target's current version and its version, as a comment may replace them. Both are
+    upstream's: a pair either of which isn't a plain version, as the applier takes one, such as
+    one holding `${{`, a quote or a space, allows nothing."""
     return [
         (t["current"], t["version"])
         for t in targets
-        if isinstance(t.get("current"), str) and isinstance(t.get("version"), str)
+        if _plain(t.get("current")) and _plain(t.get("version"))
     ]
+
+
+def _plain(version: Any) -> bool:
+    return isinstance(version, str) and VERSION.fullmatch(version) is not None
 
 
 def _listed(refused: list[str] | None) -> list[str] | None:
@@ -722,7 +728,13 @@ def _workflow_beyond(
     diff = _git_out(
         checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
     )
-    return check.beyond_targets(diff, allowed, comments)
+    blocks = None  # without the base's text, no line counts as a comment
+    if comments:
+        try:
+            blocks = check.block_lines(_git_out(checkout, "cat-file", "blob", f"HEAD:{path}"))
+        except SubjectError:
+            pass  # a workflow the base hasn't: its diff shows it added, beyond in any case
+    return check.beyond_targets(diff, allowed, comments, blocks)
 
 
 def _utf8(name: str) -> bool:

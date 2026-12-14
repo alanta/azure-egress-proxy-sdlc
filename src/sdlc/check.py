@@ -461,15 +461,19 @@ NOT_A_LINE_CHANGE = (
 
 
 def beyond_targets(
-    diff: str, allowed: Replacements | None, comments: Iterable[tuple[str, str]] = ()
+    diff: str,
+    allowed: Replacements | None,
+    comments: Iterable[tuple[str, str]] = (),
+    blocks: set[int] | None = None,
 ) -> bool:
     """Whether a `git diff` of one file (with DIFF_OPTIONS) changes it in any way but the
     targets' versions replaced on `allowed` lines (base line numbers). Every changed line
     must equal its base line with, for each target on that line, its old version, found
     exactly once, replaced by the new; or, given `comments` (old and new versions), be a
-    comment line before and after that `comment_replaced` allows. Lines are never added or
-    removed. A change of mode, an added or removed file, a binary change, or anything else git
-    shows no hunk for counts as beyond."""
+    comment line before and after that `comment_replaced` allows, outside the `blocks` lines
+    (base line numbers, `block_lines`). Lines are never added or removed. A change of mode, an
+    added or removed file, a binary change, or anything else git shows no hunk for counts as
+    beyond."""
     comments = list(comments)
     allowed = allowed or {}
     if not allowed and not comments:
@@ -498,8 +502,9 @@ def beyond_targets(
         if old_count == 0 or old_count != new_count or len(removed) != len(added):
             return True
         for offset, (was, now) in enumerate(zip(removed, added, strict=True)):
-            if _replaced(was, allowed.get(start + offset)) != now and not comment_replaced(
-                was, now, comments
+            line = start + offset
+            if _replaced(was, allowed.get(line)) != now and not comment_replaced(
+                was, now, comments, blocks is None or line in blocks
             ):
                 return True
     return not seen
@@ -508,21 +513,28 @@ def beyond_targets(
 DIGITS = "0123456789"
 
 
-def comment_replaced(was: str, now: str, versions: Iterable[tuple[str, str]]) -> bool:
-    """Whether a comment line (its first non-blank character `#`, before and after) changed
-    only by versions replaced: `now` is `was` with any of the whole occurrences of an old
-    version replaced by its new one (decision 12). A whole occurrence isn't preceded or
-    followed by a digit, or by a `.` and a digit, so `1.25` isn't in `11.25` or `1.250`. At
-    each place the longest old version that occurs whole counts. An old version given with two
-    different new ones, occurring in the line, allows nothing."""
-    if not (was.lstrip().startswith("#") and now.lstrip().startswith("#")):
+def comment_replaced(
+    was: str, now: str, versions: Iterable[tuple[str, str]], block: bool = False
+) -> bool:
+    """Whether a comment line (its first character after spaces and tabs `#`, before and
+    after) changed only by versions replaced: `now` differs from `was` and is `was` with any of
+    the whole occurrences of an old version replaced by its new one (decision 12). A whole
+    occurrence isn't preceded or followed by a digit, or by a `.` and a digit, so `1.25` isn't
+    in `11.25` or `1.250`. At each place the longest old version that occurs whole counts. An
+    old version given with two different new ones, occurring in the line, allows nothing. A
+    line `block` says is inside a multi-line scalar is content, not a comment: never."""
+    if block or was == now:
+        return False
+    if not (was.lstrip(" \t").startswith("#") and now.lstrip(" \t").startswith("#")):
         return False
     news: dict[str, set[str]] = {}
     for old, new in versions:
         if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
             news.setdefault(old, set()).add(new)
     olds = sorted(news, key=lambda old: (-len(old), old))
-    pattern: list[str] = []
+    # The line as literal pieces with a choice of old or new between each two.
+    pieces: list[str] = []
+    choices: list[tuple[str, str]] = []
     at = i = 0
     while i < len(was):
         old = next((o for o in olds if was.startswith(o, i) and _whole(was, i, len(o))), None)
@@ -532,10 +544,83 @@ def comment_replaced(was: str, now: str, versions: Iterable[tuple[str, str]]) ->
         if len(news[old]) > 1:
             return False
         [new] = news[old]
-        pattern += [re.escape(was[at:i]), f"(?:{re.escape(old)}|{re.escape(new)})"]
+        pieces.append(was[at:i])
+        choices.append((old, new))
         i = at = i + len(old)
-    pattern.append(re.escape(was[at:]))
-    return re.fullmatch("".join(pattern), now) is not None
+    pieces.append(was[at:])
+    # Every place in `now` the walk can have reached: at most one per character, so the walk
+    # takes time in proportion to the line's length and its versions, never more.
+    reached = {0}
+    for piece, choice in zip(pieces, [*choices, None], strict=True):
+        reached = {p + len(piece) for p in reached if now.startswith(piece, p)}
+        if choice is not None:
+            reached = {p + len(c) for p in reached for c in choice if now.startswith(c, p)}
+    return len(now) in reached
+
+
+def block_lines(text: str) -> set[int]:
+    """The line numbers (from 1) of a YAML file's lines that may be inside a multi-line
+    scalar: a block scalar's (`|` or `>`), or a quoted scalar's that runs on past its line.
+    A `#` there is content, such as a shell's or a script's, not a YAML comment. Worked out
+    from the text alone, failing closed: when in doubt, a line counts as inside."""
+    inside: set[int] = set()
+    lines = text.split("\n")
+    block: int | None = None  # the indentation a block scalar's lines are deeper than
+    quote: str | None = None  # the quote of a scalar still open
+    for number, line in enumerate(lines, start=1):
+        indent = len(line) - len(line.lstrip(" "))
+        if quote is not None:
+            inside.add(number)
+            if _closes(line, quote):
+                quote = None
+            continue
+        if block is not None:
+            # A tab before its text is no indentation YAML knows: taken as inside.
+            if not line.strip() or indent > block or line[indent : indent + 1] == "\t":
+                inside.add(number)
+                continue
+            block = None
+        content = line.strip()
+        if content.startswith("#"):
+            continue
+        value = _value(content)
+        if value is None:
+            continue
+        if BLOCK_INDICATOR.fullmatch(value):
+            block = indent
+        elif value[:1] in ("'", '"') and not _closes(value[1:], value[0]):
+            quote = value[0]
+    return inside
+
+
+# A block scalar's header, with its indicators and an optional comment.
+BLOCK_INDICATOR = re.compile(r"[|>][0-9+-]{0,2}(?:\s+#.*)?")
+
+
+def _value(content: str) -> str | None:
+    """The value a line gives, after `- ` items and a `key:`, or None when there is none."""
+    while content.startswith("- ") or content == "-":
+        content = content[2:].lstrip(" ")
+    key = re.match(r"""(?:"[^"]*"|'[^']*'|[^\s'"#][^:#]*?)\s*:(?:\s+|$)""", content)
+    value = content[key.end() :] if key else content
+    return value or None
+
+
+def _closes(text: str, quote: str) -> bool:
+    """Whether a quoted scalar opened before `text` closes in it, judged as YAML quotes: `''`
+    inside single quotes, a backslash before anything inside double quotes."""
+    i = 0
+    while i < len(text):
+        if quote == '"' and text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            if quote == "'" and text[i + 1 : i + 2] == "'":
+                i += 2
+                continue
+            return True
+        i += 1
+    return False
 
 
 def _whole(line: str, start: int, length: int) -> bool:
