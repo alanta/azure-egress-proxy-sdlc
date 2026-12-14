@@ -8,6 +8,11 @@ commit. For each selected unit, in the selection's order:
   (`closed.respected`);
 - a unit whose marker on `sdlc/<unit>` is for the same scanned commit, targets and reasons
   isn't attempted: it is already attempted, or held (`marker`);
+- a unit whose group is at the bottom of the branch the run found on the fork, for the same
+  scanned commit, targets and reasons, keeps it without checking or verifying it again; on a
+  branch found for an earlier scanned commit, its group is carried: picked onto the state so
+  far, then checked and verified as a new change, and built from scratch when it can't be
+  (decision 7). A branch that can't be read keeps nothing;
 - a breaking unit the run can't give the agent is deferred, without a marker: beyond
   `--max-agent-units`, not among the units the run names, or with less of the run's agent cap
   left than a step needs (decision 11);
@@ -27,10 +32,11 @@ commit. For each selected unit, in the selection's order:
   host the sandbox's proxy refused during the unit's agent steps or verification holds the
   unit for the maintainer, with a marker (decision 11).
 
-The branch is then pushed to the fork when it differs from the fork's. Nothing is pushed until
-the fork's guard is met (`Run.guard`). Every unit ends with an outcome, and an error nothing here
-expected is recorded for its unit, by its type only, and the run goes on with the next unit, on
-the state without it.
+The branch is then pushed to the fork when it differs from the fork's. An integration repair
+found on the fork isn't kept or carried yet (task 6.7): the branch is rebuilt without it.
+Nothing is pushed until the fork's guard is met (`Run.guard`). Every unit ends with an outcome,
+and an error nothing here expected is recorded for its unit, by its type only, and the run goes
+on with the next unit, on the state without it.
 """
 
 import re
@@ -41,6 +47,7 @@ from typing import Any
 
 from sdlc import (
     agent,
+    branch,
     check,
     closed,
     deliver,
@@ -53,8 +60,9 @@ from sdlc import (
 )
 from sdlc import repair as repairing
 from sdlc.apply import Stopped, apply_unit
+from sdlc.branch import _changed, _message, _ok, canonical_reasons
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS
+from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS, canonical_targets
 from sdlc.subject import SubjectError, _git, github_url
 
 INTEGRATED = "integrated"
@@ -287,10 +295,43 @@ class Run:
 
 @dataclass
 class _State:
-    """The integration as the run builds it: the commit the next unit is built on."""
+    """The integration as the run builds it: the commit the next unit is built on, and the
+    branch the run found on the fork, whose groups it may keep or carry (decision 7)."""
 
     scanned: str
     built_on: str
+    found: integration_branch.Integration | None = None
+    # How many of the found branch's groups, from the bottom, this run kept.
+    kept: int = 0
+
+    def keepable(self, name: str, targets: list[dict], reasons: list[str]):
+        """The found group the unit keeps: the next one from the bottom, found for the same
+        scanned commit, when it is the unit's with the same targets and reasons and sits on
+        the state so far. None when there is none."""
+        found = self.found
+        if found is None or found.base != self.scanned or self.kept >= len(found.groups):
+            return None
+        group = found.groups[self.kept]
+        below = found.groups[self.kept - 1].top if self.kept else found.base
+        if below != self.built_on or not _same(group, name, targets, reasons):
+            return None
+        return group
+
+    def carriable(self, name: str, targets: list[dict], reasons: list[str]):
+        """The found group the unit carries onto the new scanned commit: the unit's, with the
+        same targets and reasons, on a branch found for an earlier scanned commit."""
+        found = self.found
+        if found is None or found.base == self.scanned:
+            return None
+        return next((g for g in found.groups if _same(g, name, targets, reasons)), None)
+
+
+def _same(group: integration_branch.Group, name: str, targets: list[dict], reasons: list[str]):
+    return (
+        group.unit == name
+        and canonical_targets(group.targets) == canonical_targets(targets)
+        and group.reasons == canonical_reasons(reasons)
+    )
 
 
 def prepare_units(
@@ -305,7 +346,7 @@ def prepare_units(
     entries = [] if entries is None else entries
     scanned = run.scan["subject"]["commit"]
     found = _found(checkout, run)
-    state = _State(scanned, scanned)
+    state = _State(scanned, scanned, found[2])
     for unit in run.scan["selection"]["units"]:
         try:
             # Each unit that makes a change starts from the state so far (`_start`).
@@ -329,7 +370,7 @@ def prepare_units(
         "tip": tip,
         "groups": groups,
         "guard": run.guard(),
-        "push": _push(checkout, run, tip, found),
+        "push": _push(checkout, run, tip, found[:2]),
         "dry_run": {
             "state": "not_started",
             "dispatched": False,
@@ -346,22 +387,25 @@ def _waits_for(groups: list[dict[str, Any]]) -> list[str]:
     return ["The subject's CI and the release dry run on the integration's tip on the fork."]
 
 
-def _found(checkout: Path, run: Run) -> tuple[dict[str, Any], str | None]:
-    """How the run found `sdlc/integration` on the fork, for the record, and the tip the push
-    may replace."""
+def _found(
+    checkout: Path, run: Run
+) -> tuple[dict[str, Any], str | None, integration_branch.Integration | None]:
+    """How the run found `sdlc/integration` on the fork, for the record, the tip the push may
+    replace, and the branch when it could be read, whose groups the run may keep or carry. A
+    branch that can't be read is rebuilt from the scanned commit: nothing of it is kept."""
     scanned = run.scan["subject"]["commit"]
     try:
         found = integration_branch.read(checkout, run.fork.url)
     except integration_branch.IntegrationError as error:
         reason = deliver.redact(str(error), *run.tokens())[:DETAIL_LENGTH]
-        return {"state": "unknown", "reason": reason or "unknown"}, None
+        return {"state": "unknown", "reason": reason or "unknown"}, None, None
     if found is None:
-        return {"state": "absent"}, None
+        return {"state": "absent"}, None, None
     if isinstance(found, integration_branch.Unreadable):
         reason = found.why[:DETAIL_LENGTH] or "unknown"
-        return {"state": "unreadable", "tip": found.tip, "reason": reason}, found.tip
+        return {"state": "unreadable", "tip": found.tip, "reason": reason}, found.tip, None
     state = "same_scan" if found.base == scanned else "moved"
-    return {"state": state, "tip": found.tip}, found.tip
+    return {"state": state, "tip": found.tip}, found.tip, found
 
 
 def _push(
@@ -469,6 +513,16 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
             "marker": earlier.record(),
         }
 
+    group = state.keepable(name, targets, unit["reasons"])
+    if group is not None:
+        return _keep(entry, group, state)
+    group = state.carriable(name, targets, unit["reasons"])
+    if group is not None:
+        carried = _carry(checkout, run, entry, unit, group, lease, state)
+        if carried is not None:
+            return carried
+        entry = _entry(unit)  # it can't be carried: it is built from scratch
+
     if unit["breaking"]:
         deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
         if deferred is not None:
@@ -539,6 +593,116 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     verified = _verify(checkout, run, built_on, checked, unit, inventory)
     entry["verification"] = verified
     return _verified(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+
+
+def _keep(entry: dict[str, Any], group: integration_branch.Group, state: _State) -> dict[str, Any]:
+    """The unit keeps its group from the branch found for the same scanned commit, without
+    checking or verifying it again: its steps, derived targets and review reasons are those
+    its trailers hold, which the host wrote from its own check (decision 7)."""
+    state.kept += 1
+    kept = entry | {
+        "outcome": INTEGRATED,
+        "joined": "kept",
+        "built_on": state.built_on,
+        "steps": group.steps,
+        "review": group.review,
+    }
+    if group.derived:
+        kept["derived_targets"] = group.derived
+    state.built_on = group.top
+    return kept
+
+
+def _carry(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    group: integration_branch.Group,
+    lease: str | None,
+    state: _State,
+) -> dict[str, Any] | None:
+    """Carry the unit's group from a branch found for an earlier scanned commit onto the state
+    so far: its commits picked in order, each stamped for the new scanned commit, then the
+    change checked and verified as a new one, keeping its repair and getting no other
+    (decision 7). Every commit but the top keeps the derived targets and review reasons its
+    trailers held; the top's come from this run's check. None when it can't be carried: a
+    commit doesn't apply cleanly or comes out empty, or the change fails its check or
+    verification; the unit is then built from scratch. An unknown verification leaves the
+    unit out, and a host the proxy refused holds it, as for a change built this run."""
+    built_on = state.built_on
+    targets = _targets(unit)
+    _start(checkout, built_on)
+    olds = [integration_branch.parse(_message(checkout, c)) for c in group.commits]
+    steps: list[dict[str, Any]] = []
+    below = built_on
+    for i, (commit, old) in enumerate(zip(group.commits, olds, strict=True)):
+        if i:
+            below = _git("rev-parse", "HEAD", cwd=checkout).strip()
+        if not _picked(checkout, commit):
+            _start(checkout, built_on)
+            return None
+        head = _git("rev-parse", "HEAD", cwd=checkout).strip()
+        steps.append(old["step"] | {"this_run": False, "changed_files": _changed(checkout, head)})
+        if i < len(olds) - 1:
+            integration_branch.stamp(
+                checkout,
+                entry["name"],
+                old["step"],
+                below,
+                state.scanned,
+                targets,
+                unit["reasons"],
+                old["derived"],
+                old["review"],
+            )
+    entry = entry | {"built_on": built_on, "steps": steps}
+    checked = _check(checkout, run, built_on, targets)
+    if checked["result"] != check.PASSED:
+        _start(checkout, built_on)
+        return None
+    entry["check"] = checked
+    _stamp(checkout, entry, steps[-1], below, checked, state.scanned)
+    inventory, _ = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
+    entry["verification"] = _verify(checkout, run, built_on, checked, unit, inventory)
+    verified = entry["verification"]
+    if verified["refused_hosts"]:
+        return _hold(checkout, run, entry, unit, lease, "verification")
+    if verified["result"] == "unknown":
+        return entry | {"outcome": VERIFY_UNKNOWN, "stopped": {"detail": VERIFY_UNKNOWN_DETAIL}}
+    if verified["result"] != "passed":
+        _start(checkout, built_on)
+        return None
+    carried = entry | {"outcome": INTEGRATED, "joined": "carried", "review": review(entry)}
+    state.built_on = _git("rev-parse", "HEAD", cwd=checkout).strip()
+    return carried
+
+
+def _picked(checkout: Path, commit: str) -> bool:
+    """Pick a commit onto the checkout's HEAD, as the system; False when it doesn't apply
+    cleanly or comes out empty, with the pick abandoned."""
+    name, email = branch.IDENTITY
+    try:
+        _git(
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "cherry-pick",
+            "--no-rerere-autoupdate",
+            commit,
+            cwd=checkout,
+            env={
+                "GIT_AUTHOR_NAME": name,
+                "GIT_AUTHOR_EMAIL": email,
+                "GIT_COMMITTER_NAME": name,
+                "GIT_COMMITTER_EMAIL": email,
+            },
+        )
+    except SubjectError:
+        _ok(checkout, "cherry-pick", "--abort")
+        return False
+    return True
 
 
 def _verified(

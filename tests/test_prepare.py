@@ -625,15 +625,233 @@ def test_subprocess_is_the_one_the_subject_module_runs():
     assert subject.subprocess is subprocess
 
 
-def test_an_integration_the_fork_has_is_replaced_only_where_it_was_read(repos, checked, verifier):
+def moved(repo, path="README", content="moved\n"):
+    """The subject's main moves on."""
+    (repo / path).write_text(content)
+    git(repo, "add", path)
+    git(repo, "commit", "--quiet", "-m", "moved")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_an_unchanged_run_keeps_everything_and_pushes_nothing(repos, checked, verifier, calls):
+    repo, fork_path = repos
+    scan = scan_of(repo, nginx=True)
+    first = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    tip = on_fork(fork_path, "sdlc/integration")
+    checks, verifications = len(checked["heads"]), len(verifier.calls)
+    pushes = len([args for args, _ in calls if "push" in args])
+    again = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    assert [u["joined"] for u in again["units"]] == ["kept", "kept"]
+    assert [u["steps"] for u in again["units"]] == [
+        [s | {"this_run": False} for s in u["steps"]] for u in first["units"]
+    ]
+    assert [u["review"] for u in again["units"]] == [u["review"] for u in first["units"]]
+    assert all("check" not in u and "verification" not in u for u in again["units"])
+    assert again["integration"]["found"] == {"state": "same_scan", "tip": tip}
+    assert (
+        again["integration"]["tip"] == tip
+        and again["integration"]["groups"] == (first["integration"]["groups"])
+    )
+    assert again["integration"]["push"] == {"state": "not_needed"}
+    assert (len(checked["heads"]), len(verifier.calls)) == (checks, verifications)
+    assert len([args for args, _ in calls if "push" in args]) == pushes
+    assert on_fork(fork_path, "sdlc/integration") == tip
+
+
+@pytest.mark.usefixtures("raising")
+def test_a_kept_unit_takes_its_derived_targets_and_review_from_its_trailers(
+    repos, checked, verifier
+):
+    from sdlc.prepare_report import render
+
     repo, fork_path = repos
     run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
-    first = on_fork(fork_path, "sdlc/integration")
-    again = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
-    # This run builds it again (keeping it is 6.3), and replaces what it read.
-    assert again["integration"]["found"] == {"state": "same_scan", "tip": first}
-    assert again["integration"]["push"]["state"] in ("pushed", "not_needed")
-    assert on_fork(fork_path, "sdlc/integration") == again["integration"]["tip"]
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    [unit] = record["units"]
+    assert unit["joined"] == "kept" and unit["derived_targets"] == [DERIVED]
+    assert unit["review"] == [{"kind": "directive_raise"}]
+    assert [e["category"] for e in record["escalations"]] == ["review"]
+    assert "derived target: github-actions:.github/workflows/ci.yml:actions/setup-go" in (
+        render(record)
+    )
+
+
+def test_a_new_unit_builds_on_the_kept_ones(repos, checked, verifier):
+    repo, fork_path = repos
+    first = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    [top] = [g["top"] for g in first["integration"]["groups"]]
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo, nginx=True), verifier=verifier)
+    kept, built = record["units"]
+    assert (kept["joined"], built["joined"]) == ("kept", "built")
+    assert kept["built_on"] == first["integration"]["scanned"] and built["built_on"] == top
+    assert record["integration"]["groups"][0]["top"] == top
+    assert record["integration"]["push"] == {"state": "pushed"}
+    assert on_fork(fork_path, "sdlc/integration") == record["integration"]["tip"]
+
+
+def test_a_unit_left_out_doesnt_stop_the_ones_above_it_being_kept(repos, checked, verifier):
+    repo, fork_path = repos
+    scan = scan_of(repo, nginx=True)
+    # The python unit's verification is unknown the first time, then passes.
+    verifier.judge = lambda path: "unknown" if python_fails(path) == "failed" else "passed"
+    first = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    assert [u["outcome"] for u in first["units"]] == ["verify_unknown", "integrated"]
+    again = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    # Still unknown: the nginx unit, built on the scanned commit, is kept.
+    assert [u.get("joined") for u in again["units"]] == [None, "kept"]
+
+
+def test_a_changed_unit_rebuilds_everything_above_it(repos, checked, verifier):
+    repo, fork_path = repos
+    run_whole(repo, fork_path, FakeGitHub(), scan_of(repo, nginx=True), verifier=verifier)
+    newer = scan_of(repo, nginx=True, version="3.16-alpine")
+    record = run_whole(repo, fork_path, FakeGitHub(), newer, verifier=verifier)
+    assert [u["joined"] for u in record["units"]] == ["built", "built"]
+    tip = record["integration"]["tip"]
+    assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.16-alpine")
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_moved_main_carries_a_repaired_unit_without_starting_the_agent(
+    repos, checked, verifier, tmp_path
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = fixed
+    fake = Fake(repair_fix)
+    first = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, runner=fake)
+    [built] = first["units"]
+    scanned = moved(repo)
+    verifications = len(verifier.calls)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo), verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and unit["joined"] == "carried"
+    assert len(fake.calls) == 1 and "repair" not in unit
+    assert [(s["kind"], s.get("role"), s["this_run"]) for s in unit["steps"]] == [
+        ("applier", None, False),
+        ("agent", "repair", False),
+    ]
+    assert [s["changed_files"] for s in unit["steps"]] == [
+        s["changed_files"] for s in built["steps"]
+    ]
+    # Checked and verified again, as a new change on the new scanned commit.
+    assert unit["check"]["result"] == "passed" and unit["verification"]["result"] == "passed"
+    assert len(verifier.calls) == verifications + 1
+    assert verifier.calls[-1]["built_on"] == scanned == unit["built_on"]
+    assert record["integration"]["found"]["state"] == "moved"
+    found = groups_on_fork(fork_path, tmp_path)
+    assert found.base == scanned
+    [group] = found.groups
+    assert group.unit == UNIT and group.repair and len(group.commits) == 2
+    tip = record["integration"]["tip"]
+    assert git(fork_path, "show", f"{tip}:README") == "moved"
+    assert git(fork_path, "show", f"{tip}:fix.txt") == "fixed"
+
+
+def test_a_moved_main_carries_a_breaking_unit_without_starting_the_agent(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    fake = Fake(agent_bump)
+    scan = scan_of(repo, breaking=True)
+    run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    moved(repo)
+    record = run_whole(
+        repo, fork_path, FakeGitHub(), scan_of(repo, breaking=True), verifier=verifier, runner=fake
+    )
+    [unit] = record["units"]
+    assert unit["joined"] == "carried" and len(fake.calls) == 1
+    assert unit["review"] == [{"kind": "breaking"}, {"kind": "agent"}]
+    assert record["spending"]["spent_usd"] == 0 and record["tools"] == sorted(
+        VERIFICATION_TOOLS, key=lambda t: t["name"]
+    )
+
+
+def test_a_carried_unit_that_conflicts_is_built_from_scratch(repos, checked, verifier):
+    repo, fork_path = repos
+    run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    # main changes the line next to the one the unit changes.
+    moved(repo, "Dockerfile", "FROM python:3.12-alpine\nRUN false\n")
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo), verifier=verifier)
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and unit["joined"] == "built"
+    tip = record["integration"]["tip"]
+    assert git(fork_path, "show", f"{tip}:Dockerfile") == "FROM python:3.15-alpine\nRUN false"
+
+
+def test_a_carried_unit_that_fails_its_verification_is_built_from_scratch(repos, checked, verifier):
+    repo, fork_path = repos
+    run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    moved(repo)
+    results = iter(["failed", "passed"])
+    verifier.judge = lambda path: next(results)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo), verifier=verifier)
+    [unit] = record["units"]
+    assert unit["joined"] == "built" and [s["this_run"] for s in unit["steps"]] == [True]
+
+
+def test_a_changed_unit_list_drops_the_integration_repair(repos, checked, verifier, tmp_path):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    first = run_whole(
+        repo,
+        fork_path,
+        FakeGitHub(),
+        scan_of(repo, breaking=True),
+        verifier=verifier,
+        runner=Fake(agent_bump),
+    )
+    [top] = [g["top"] for g in first["integration"]["groups"]]
+    step = first["units"][0]["steps"][0]
+    repair = {k: v for k, v in step.items() if k not in ("this_run", "changed_files")}
+    repair["role"] = "repair"
+    # The integration's repair on top of the unit, as an earlier run left it.
+    clone = tmp_path / "integration"
+    git(tmp_path, "clone", "--quiet", "--branch", "sdlc/integration", str(fork_path), str(clone))
+    (clone / "ci-fix.txt").write_text("fixed\n")
+    git(clone, "add", "ci-fix.txt")
+    git(clone, "commit", "--quiet", "-m", "Repair the integration")
+    integration_branch.stamp(
+        clone,
+        "integration",
+        repair,
+        top,
+        first["integration"]["scanned"],
+        [],
+        [],
+        [],
+        [{"kind": "agent"}],
+    )
+    git(clone, "push", "--quiet", "origin", "HEAD:sdlc/integration")
+    assert [g.unit for g in groups_on_fork(fork_path, tmp_path).groups] == [UNIT, "integration"]
+
+    record = run_whole(
+        repo,
+        fork_path,
+        FakeGitHub(),
+        scan_of(repo, breaking=True, nginx=True),
+        verifier=verifier,
+        runner=Fake(agent_bump),
+    )
+    assert [u["joined"] for u in record["units"]] == ["kept", "built"]
+    assert [g["unit"] for g in record["integration"]["groups"]] == [UNIT, NGINX]
+    tip = record["integration"]["tip"]
+    assert on_fork(fork_path, "sdlc/integration") == tip
+    assert "ci-fix.txt" not in git(fork_path, "ls-tree", "--name-only", tip)
+
+
+def test_an_unreadable_integration_is_rebuilt_from_the_scanned_commit(repos, checked, verifier):
+    repo, fork_path = repos
+    git(repo, "push", "--quiet", str(fork_path), "main:refs/heads/sdlc/integration")
+    moved_tip = moved(repo, "notes", "x\n")
+    git(repo, "push", "--quiet", "--force", str(fork_path), "main:refs/heads/sdlc/integration")
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo), verifier=verifier)
+    assert record["integration"]["found"]["state"] == "unreadable"
+    [unit] = record["units"]
+    assert unit["joined"] == "built" and unit["built_on"] == moved_tip
+    assert record["integration"]["push"] == {"state": "pushed"}
 
 
 @pytest.mark.parametrize(
@@ -703,19 +921,38 @@ def test_the_applier_gets_the_toolchain_of_the_commit_it_builds_on(
     assert given == [(scanned, ["the scan's"]), (top, [f"declarations in inventory of {top}"])]
 
 
-@pytest.mark.usefixtures("wide_footprint")
+DERIVED = {
+    "dependency": "github-actions:.github/workflows/ci.yml:actions/setup-go",
+    "current": "1.25",
+    "version": "1.26",
+    "raise": {"file": "go.mod", "from": "1.25", "to": "1.26"},
+}
+
+
+@pytest.fixture
+def raising(checked, monkeypatch):
+    """An applier whose change raises the go directive, as a tidy would, and a check that
+    finds the raise and the derived target it moves."""
+    checked["derived"] = [DERIVED]
+    checked["raises"] = [{"file": "go.mod", "directive": "go", "from": "1.25", "to": "1.26"}]
+    applier = prepare.apply_unit
+
+    def raised(checkout_path, *args, **kwargs):
+        applied = applier(checkout_path, *args, **kwargs)
+        (checkout_path / "go.mod").write_text("module example.com/x\n\ngo 1.26\n")
+        git(checkout_path, "add", "go.mod")
+        git(checkout_path, "commit", "--quiet", "--amend", "--no-edit")
+        applied.step["changed_files"] = ["Dockerfile", "go.mod"]
+        return applied
+
+    monkeypatch.setattr(prepare, "apply_unit", raised)
+
+
+@pytest.mark.usefixtures("wide_footprint", "raising")
 def test_a_repair_gets_the_changes_derived_targets(repos, checked, verifier, monkeypatch):
     from test_agent import Fake
 
     repo, fork_path = repos
-    derived = {
-        "dependency": "github-actions:.github/workflows/ci.yml:actions/setup-go",
-        "current": "1.25",
-        "version": "1.26",
-        "raise": {"file": "go.mod", "from": "1.25", "to": "1.26"},
-    }
-    checked["derived"] = [derived]
-    checked["raises"] = [{"file": "go.mod", "directive": "go", "from": "1.25", "to": "1.26"}]
     verifier.judge = fixed
     given = []
     real = prepare.agent.repair_unit
@@ -725,22 +962,10 @@ def test_a_repair_gets_the_changes_derived_targets(repos, checked, verifier, mon
         return real(*args, **kwargs)
 
     monkeypatch.setattr(prepare.agent, "repair_unit", recording)
-    applier = prepare.apply_unit
-
-    def raising(checkout_path, *args, **kwargs):
-        # The applier's change raises the go directive, as a tidy would.
-        applied = applier(checkout_path, *args, **kwargs)
-        (checkout_path / "go.mod").write_text("module example.com/x\n\ngo 1.26\n")
-        git(checkout_path, "add", "go.mod")
-        git(checkout_path, "commit", "--quiet", "--amend", "--no-edit")
-        applied.step["changed_files"] = ["Dockerfile", "go.mod"]
-        return applied
-
-    monkeypatch.setattr(prepare, "apply_unit", raising)
     [unit] = run_once(repo, fork_path, FakeGitHub(), verifier=verifier, runner=Fake(repair_fix))
     assert unit["outcome"] == "integrated"
     [kwargs] = given
-    assert kwargs["derived"] == [derived] and kwargs["budget_usd"] == 1.5
+    assert kwargs["derived"] == [DERIVED] and kwargs["budget_usd"] == 1.5
     assert kwargs["raises"] == checked["raises"]
     assert {"kind": "directive_raise"} in unit["review"]
 

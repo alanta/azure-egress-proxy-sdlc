@@ -552,15 +552,22 @@ def _unit_v2(unit: dict[str, Any]) -> list[str]:
             lines.append(f"    - budget ${step['budget_usd']:.2f}")
     if "check" in unit:
         lines += _check(unit["check"])
-        for d in unit["check"]["derived_targets"]:
-            lines.append(
-                f"  - derived target: {text(d['dependency'])} {text(d['current'])} to "
-                f"{text(d['version'])}, after go in {text(d['raise']['file'])} went to "
-                f"{text(d['raise']['to'])}"
-            )
+        lines += _derived(unit["check"]["derived_targets"])
+    if "derived_targets" in unit:
+        lines.append("- Kept: not checked again; from its trailers:")
+        lines += _derived(unit["derived_targets"])
     if "verification" in unit:
         lines += verification(unit["verification"])
     return [*lines, ""]
+
+
+def _derived(targets: list[dict[str, Any]]) -> list[str]:
+    return [
+        f"  - derived target: {text(d['dependency'])} {text(d['current'])} to "
+        f"{text(d['version'])}, after go in {text(d['raise']['file'])} went to "
+        f"{text(d['raise']['to'])}"
+        for d in targets
+    ]
 
 
 def _evidence(reason: dict[str, Any]) -> str:

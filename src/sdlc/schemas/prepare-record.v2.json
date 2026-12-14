@@ -1785,11 +1785,36 @@
             "$ref": "#/$defs/review_reason"
           }
         },
+        "derived_targets": {
+          "$ref": "#/$defs/derived_targets",
+          "description": "For a kept unit, which isn't checked again: the derived targets its trailers hold, from the check of the run that built it. Absent when there are none."
+        },
         "closed_pr": {
           "$ref": "#/$defs/closed_pr"
         }
       },
       "allOf": [
+        {
+          "description": "Only a kept unit takes its derived targets from its trailers; any other unit's are its check's.",
+          "if": {
+            "required": [
+              "derived_targets"
+            ]
+          },
+          "then": {
+            "required": [
+              "joined"
+            ],
+            "properties": {
+              "joined": {
+                "const": "kept"
+              },
+              "derived_targets": {
+                "minItems": 1
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
