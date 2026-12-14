@@ -2192,17 +2192,44 @@
             "not_needed",
             "failed",
             "refused",
-            "not_attempted"
+            "not_attempted",
+            "left"
           ],
-          "description": "pushed: the branch on the fork was replaced. not_needed: the fork already had it. failed: the push failed (the error says why). refused: the fork's branch moved after this run read it. not_attempted: nothing may be pushed this run, such as when the fork's guard isn't met."
+          "description": "pushed: the branch on the fork was replaced. not_needed: the fork already had it. failed: the push failed (the error says why). refused: the fork's branch moved after this run read it. not_attempted: nothing may be pushed this run, such as when the fork's guard isn't met. left: the fork's branch is left as it is although this run's differs, and the reason says why: nothing joined the integration, or the fork's branch holds the group of a unit this run left out for a reason that may pass, which the next run keeps or carries."
         },
         "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "reason": {
           "type": "string",
           "minLength": 1,
           "maxLength": 1000
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "left"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
         {
           "if": {
             "properties": {

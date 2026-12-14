@@ -1191,6 +1191,23 @@ def test_a_go_raise_by_the_applier_passes_and_needs_review(go_repo):
     assert check(path, base, A_TARGET, None)["result"] == "passed"
 
 
+def test_a_go_raise_by_a_stamped_applier_step_passes(go_repo):
+    from sdlc import integration_branch
+
+    path, base = go_repo
+    step_commit(path, base, APPLIER, **RAISED_A, **{"go.mod": RAISED_GO_MOD})
+    raised = [{"file": "go.mod", "directive": "go", "from": "1.25.0", "to": "1.26.0"}]
+    # The host stamps the step with the integration branch's trailers right after its check;
+    # a repair's check, or a carry's, then reads the stamped commit.
+    integration_branch.stamp(
+        path, "nuget-a", APPLIER, base, base, A_TARGET, ["batch"], [], [{"kind": "directive_raise"}]
+    )
+    assert check(path, base, A_TARGET, None)["result"] == "passed"
+    step_commit(path, base, AGENT | {"role": "repair"}, **{"notes.txt": "a repair\n"})
+    assert check(path, base, A_TARGET, None)["result"] == "passed"
+    assert raised == check(path, base, A_TARGET, None)["directive_raises"]
+
+
 def test_a_go_raise_by_the_agent_fails(go_repo):
     path, base = go_repo
     step_commit(path, base, APPLIER, **RAISED_A)

@@ -240,6 +240,13 @@ def run_whole(
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
+    sandboxed = []  # a test that gives no runner never reaches the real sandbox
+    if runner is None:
+
+        def runner(*args, **kwargs):
+            sandboxed.append(args)
+            raise AssertionError("the agent ran without a fake runner")
+
     run = prepare.Run(
         scan=scan,
         policy=None,
@@ -253,7 +260,7 @@ def run_whole(
         subject_url=str(repo),
         agent_units=agents,
         verifier=verifier or Verifier(),
-        **({"agent_runner": runner} if runner is not None else {}),
+        agent_runner=runner,
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
     )
     if runs is not None:
@@ -263,6 +270,7 @@ def run_whole(
     with checkout(revision, url=str(repo), history=True) as path:
         integration = prepare.prepare_units(path, run, report=lambda line: None, entries=units)
     record = prepare.record(run, units, integration, scan_path="record.json", prepared_at=AT)
+    assert sandboxed == []
     assert validate_prepare_record(record, prepare.RECORD_VERSION) == []
     return record
 
@@ -1148,3 +1156,125 @@ def test_an_unexpected_error_after_a_unit_committed_leaves_it_off_the_branch(
     assert joined["built_on"] == record["integration"]["scanned"]
     tip = record["integration"]["tip"]
     assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.12-alpine")
+
+
+def carried_breaking(repo, fork_path, verifier):
+    """A breaking unit integrated by the agent, then main moved: the scan of the new commit,
+    and the fake agent, which has run once."""
+    from test_agent import Fake
+
+    fake = Fake(agent_bump)
+    scan = scan_of(repo, breaking=True)
+    run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    moved(repo)
+    return scan_of(repo, breaking=True), fake
+
+
+def test_a_carried_change_whose_check_is_unknown_is_left_out_and_left_on_the_fork(
+    repos, checked, verifier
+):
+    repo, fork_path = repos
+    scan, fake = carried_breaking(repo, fork_path, verifier)
+    tip = on_fork(fork_path, "sdlc/integration")
+    checked["passes"] = False
+    checked["failure"] = {"kind": check.UNKNOWN, "detail": "no inventory"}
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "check_failed" and "marker" not in unit
+    assert "isn't remembered" in unit["stopped"]["detail"]
+    assert [s["this_run"] for s in unit["steps"]] == [False] and len(fake.calls) == 1
+    push = record["integration"]["push"]
+    assert push["state"] == "left" and UNIT in push["reason"]
+    assert on_fork(fork_path, "sdlc/integration") == tip
+    # The next run carries it again, still without the agent.
+    checked["passes"] = True
+    [again] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert again["joined"] == "carried" and len(fake.calls) == 1
+
+
+def test_a_carried_change_whose_verification_is_unknown_is_left_on_the_fork(
+    repos, checked, verifier
+):
+    repo, fork_path = repos
+    scan, fake = carried_breaking(repo, fork_path, verifier)
+    tip = on_fork(fork_path, "sdlc/integration")
+    verifier.judge = lambda path: "unknown"
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "verify_unknown" and "marker" not in unit
+    assert record["integration"]["push"]["state"] == "left"
+    assert on_fork(fork_path, "sdlc/integration") == tip and len(fake.calls) == 1
+
+
+def test_a_carried_change_that_definitely_fails_its_check_is_built_from_scratch(
+    repos, checked, verifier
+):
+    repo, fork_path = repos
+    scan, fake = carried_breaking(repo, fork_path, verifier)
+    results = iter([False, True])
+    checked["passes"] = lambda targets: next(results)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert unit["joined"] == "built" and len(fake.calls) == 2
+
+
+def test_a_carried_change_the_proxy_refused_a_host_for_is_held(repos, checked, verifier):
+    repo, fork_path = repos
+    scan, fake = carried_breaking(repo, fork_path, verifier)
+    verifier.refused = ["evil.example:443"]
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "held" and unit["marker"]["state"] == "pushed"
+    assert [e["category"] for e in record["escalations"]] == ["supply_chain"]
+
+
+def test_a_carried_agent_change_outside_the_footprint_is_built_from_scratch(
+    repos, checked, verifier, monkeypatch
+):
+    from test_agent import WIDE, Fake
+
+    repo, fork_path = repos
+    wide = {"on": True}
+    real = prepare.footprint.of_units
+    monkeypatch.setattr(
+        prepare.footprint,
+        "of_units",
+        lambda *args, **kwargs: WIDE if wide["on"] else real(*args, **kwargs),
+    )
+
+    def stray(workspace):
+        agent_bump(workspace)
+        (workspace / "notes").write_text("a note\n")
+
+    fake = Fake(stray)
+    scan = scan_of(repo, breaking=True)
+    run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    moved(repo)
+    wide["on"] = False  # the unit's own footprint, which doesn't hold notes
+    fake.edit = agent_bump
+    [unit] = run_once(
+        repo, fork_path, FakeGitHub(), scan_of(repo, breaking=True), verifier=verifier, runner=fake
+    )
+    assert unit["joined"] == "built" and len(fake.calls) == 2
+
+
+def test_a_kept_breaking_unit_needs_no_agent(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=Fake(agent_bump))
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, max_agents=0)
+    assert unit["joined"] == "kept" and unit["review"] == [{"kind": "breaking"}, {"kind": "agent"}]
+
+
+def test_nothing_joined_leaves_the_forks_branch(repos, checked, verifier):
+    repo, fork_path = repos
+    run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    tip = on_fork(fork_path, "sdlc/integration")
+    moved(repo, "Dockerfile", "FROM python:3.12-alpine\nRUN false\n")  # it can't be carried
+    checked["passes"] = False
+    checked["failure"] = OTHER_CHANGED
+    record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo), verifier=verifier)
+    assert record["units"][0]["marker"]["state"] == "pushed"
+    assert record["integration"]["push"] == {"state": "left", "reason": prepare.NOTHING_JOINED}
+    assert on_fork(fork_path, "sdlc/integration") == tip

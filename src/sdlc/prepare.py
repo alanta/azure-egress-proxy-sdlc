@@ -144,6 +144,11 @@ REFUSALS_UNKNOWN_DETAIL = (
 )
 REFUSED_HOSTS = "the sandbox's proxy refused {hosts} during the unit's {where}"
 MARKER_NOT_PUSHED = "the fork's guard isn't met, so nothing is pushed this run"
+NOTHING_JOINED = "no unit joined the integration this run, so there is nothing to replace it with"
+HELD_BACK = (
+    "the fork's branch holds the change of {units}, which this run left out for a reason that "
+    "may pass; it is left for the next run to keep or carry"
+)
 
 UNIT_KEYS = ("name", "position", "reasons", "breaking", "targets", "scopes")
 
@@ -370,7 +375,7 @@ def prepare_units(
         "tip": tip,
         "groups": groups,
         "guard": run.guard(),
-        "push": _push(checkout, run, tip, found[:2]),
+        "push": _push(checkout, run, tip, found[:2], _held_back(entries, state)),
         "dry_run": {
             "state": "not_started",
             "dispatched": False,
@@ -409,10 +414,17 @@ def _found(
 
 
 def _push(
-    checkout: Path, run: Run, tip: str, found: tuple[dict[str, Any], str | None]
+    checkout: Path,
+    run: Run,
+    tip: str,
+    found: tuple[dict[str, Any], str | None],
+    held_back: list[str],
 ) -> dict[str, Any]:
     """Push the integration's tip to the fork in place of what the run found there, unless
-    the fork has it already or the guard isn't met."""
+    the fork has it already or the guard isn't met. The fork's branch is left as it is when
+    nothing joined, and when it holds the group of a unit this run left out for a reason that
+    may pass, so that the next run keeps or carries that group rather than building it again
+    (`_held_back`)."""
     if not run.may_push():
         return {"state": "not_attempted"}
     state, fork_tip = found[0]["state"], found[1]
@@ -422,6 +434,10 @@ def _push(
     if state == "unknown" and nothing:
         # What the fork has isn't known, and there is nothing of this run's to push.
         return {"state": "not_attempted"}
+    if held_back:
+        return {"state": "left", "reason": HELD_BACK.format(units=", ".join(held_back))}
+    if nothing:
+        return {"state": "left", "reason": NOTHING_JOINED}
     try:
         fork = run.verified_fork()
         deliver.push_branch(
@@ -437,12 +453,35 @@ def _push(
     return {"state": "pushed"}
 
 
+def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:
+    """The units this run left out for a reason that may pass (deferred, unknown, an error, or
+    a marker that wasn't pushed) whose group, for the same targets and reasons, the branch
+    found on the fork holds."""
+    if state.found is None:
+        return []
+    held = []
+    for entry in entries:
+        outcome = entry["outcome"]
+        passing = outcome in (DEFERRED, VERIFY_UNKNOWN, REFUSALS_UNKNOWN) or (
+            outcome in (APPLY_FAILED, CHECK_FAILED, VERIFY_FAILED, HELD)
+            and (entry.get("marker") or {}).get("state") != "pushed"
+        )
+        targets = _targets(entry)
+        if passing and any(
+            _same(g, entry["name"], targets, entry["reasons"]) for g in state.found.groups
+        ):
+            held.append(entry["name"])
+    return held
+
+
 def _detail(text: str, run: Run) -> str:
     return (deliver.redact(text, *run.tokens()) or "unknown error")[:DETAIL_LENGTH]
 
 
 def _start(checkout: Path, at: str) -> None:
-    """Put the checkout's `sdlc/integration` at a commit, with a clean tree."""
+    """Put the checkout's `sdlc/integration` at a commit, with a clean tree and no pick left
+    half done."""
+    _ok(checkout, "cherry-pick", "--quit")
     _git("checkout", "--quiet", "--force", "-B", integration_branch.BRANCH, at, cwd=checkout)
     _git("clean", "--quiet", "-ffdx", cwd=checkout)
 
@@ -605,8 +644,10 @@ def _keep(entry: dict[str, Any], group: integration_branch.Group, state: _State)
         "joined": "kept",
         "built_on": state.built_on,
         "steps": group.steps,
-        "review": group.review,
     }
+    # The reasons this run knows of itself (breaking, the agent's steps, pseudo-versions) are
+    # always given, whatever the trailers say; the check's come from the trailers.
+    kept["review"] = integration_branch.canonical_review([*group.review, *review(kept)])
     if group.derived:
         kept["derived_targets"] = group.derived
     state.built_on = group.top
@@ -659,6 +700,18 @@ def _carry(
     entry = entry | {"built_on": built_on, "steps": steps}
     checked = _check(checkout, run, built_on, targets)
     if checked["result"] != check.PASSED:
+        if not any(f["kind"] != check.UNKNOWN for f in checked["failures"]):
+            # Unknown isn't a failure: the unit is left out of this run, and nothing of the
+            # group is built again.
+            detail = CHECK_UNKNOWN.format(failures=len(checked["failures"]))
+            return entry | {
+                "outcome": CHECK_FAILED,
+                "check": checked,
+                "stopped": {"detail": detail},
+            }
+        _start(checkout, built_on)
+        return None
+    if _outside(run, unit, checked, steps, run.scan["inventory"]):
         _start(checkout, built_on)
         return None
     entry["check"] = checked
@@ -676,6 +729,33 @@ def _carry(
     carried = entry | {"outcome": INTEGRATED, "joined": "carried", "review": review(entry)}
     state.built_on = _git("rev-parse", "HEAD", cwd=checkout).strip()
     return carried
+
+
+def _outside(
+    run: Run,
+    unit: dict[str, Any],
+    checked: dict[str, Any],
+    steps: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+) -> bool:
+    """Whether a carried agent step changed a path the agent may not: a protected one, or one
+    outside the unit's footprint with its derived targets' files, as the agent's own gate
+    judges what it leaves (decision 15). The applier's steps are held by the check."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    derived = [
+        file
+        for d in checked["derived_targets"]
+        if isinstance(
+            file := (by_id.get(d["dependency"]) or {}).get("location", {}).get("file"), str
+        )
+    ]
+    allowed = footprint.of_units([unit], run.scan, run.verification_policy).widened(derived)
+    changed = {f for s in steps if s["kind"] == "agent" for f in s["changed_files"]}
+    return bool(allowed.refused(sorted(changed)))
+
+
+def _file_of(by_id: dict[str, dict[str, Any]], dependency: str) -> str | None:
+    return (by_id.get(dependency) or {}).get("location", {}).get("file")
 
 
 def _picked(checkout: Path, commit: str) -> bool:

@@ -85,7 +85,7 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import branch, consistency, derive, gover, renovate
+from sdlc import branch, consistency, derive, gover, integration_branch, renovate
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -1202,11 +1202,7 @@ def raised_by_tooling(
             if now == before:
                 continue
             before = now
-            try:
-                message = _git("log", "-1", "--format=%B", commit, cwd=checkout)
-                kind = branch.parse(message)["step"].get("kind")
-            except ValueError:
-                kind = None
+            kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
             where = f"the {name} directive in {file}"
             if kind == "applier" and commit == commits[0]:
                 continue
@@ -1453,3 +1449,14 @@ def _snapshot(checkout: Path, commit: str) -> Iterator[Path]:
         except SubjectError as error:
             raise Unavailable(f"can't take a snapshot of {commit}: {error}") from error
         yield path
+
+
+def _step_kind(message: str) -> str | None:
+    """Who made a commit's step, as its trailers say: the integration branch's, or a unit
+    branch's before the host stamps it. None when the commit isn't a step."""
+    for parse in (integration_branch.parse, branch.parse):
+        try:
+            return parse(message)["step"].get("kind")
+        except ValueError:
+            continue
+    return None

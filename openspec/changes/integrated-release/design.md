@@ -92,7 +92,7 @@ That reason applies only to a security target, where selection looked for a tag 
 **Candidates.** A run's candidates are the selected units in order, minus:
 - units declined by the maintainer (decision 10);
 - units with a marker for the same scanned commit, targets and reasons: already attempted, left out or held (decisions 4 and 11);
-- units the run can't give the agent: deferred by `--max-agent-units`, as today, or held once the run's spending cap is reached (decision 11);
+- units the run can't give the agent: deferred by `--max-agent-units`, as today, or held once the run's spending cap is reached (decision 11). A unit whose group is kept or carried (decision 7) needs no agent, so it stays a candidate;
 - units without an applier (`no_applier_yet`).
 
 **The branch.** `sdlc/integration` on the fork is the scanned commit with each candidate's change on top, in order. Each candidate's change is made on the integration's state so far, the *commit it was built on*:
@@ -195,12 +195,14 @@ A changed file that should run a command but belongs to no module or solution le
 ### 7. When `main` moves, the branch keeps what holds and carries the rest
 
 Each run compares the integration branch it finds with this run's candidates:
-- **Same scanned commit:** the longest run of groups from the bottom whose units, targets and reasons equal the candidates in order is kept as it is, without checking or verifying again. From the first difference on, the remaining candidates are built (decision 3).
-- **`main` moved:** the branch is rebuilt on the new scanned commit. For each candidate in order, a group with the same unit, targets and reasons on the old branch is *carried*: its commits are cherry-picked onto the state so far, then checked and verified as a new change. A candidate that can't be carried (no such group, a conflict, or a failed check or verification) is built from scratch, with the applier or the agent.
+- **Same scanned commit:** going up from the bottom, a candidate keeps the next group as it is, without checking or verifying it again, when the group is the candidate's, with the same targets and reasons, and sits on the state so far. A candidate left out this run doesn't stop the groups above it being kept, since they never held it. Once a candidate is built, nothing above it is kept (decision 3). A kept group's derived targets and review reasons come from its trailers, with the reasons the run knows itself (breaking, the agent's steps, pseudo-versions) added.
+- **`main` moved:** the branch is rebuilt on the new scanned commit. For each candidate in order, a group with the same unit, targets and reasons on the old branch is *carried*: its commits are cherry-picked onto the state so far, then checked and verified as a new change, and its agent steps held to the agent's footprint. A candidate that can't be carried (no such group, a conflict, a definitely failed check or verification, or an agent step outside its footprint) is built from scratch, with the applier or the agent. An unknown check or verification leaves it out of this run, as for a change built this run.
 
 A carried unit keeps its repair and doesn't get another. A unit built from scratch on a new scanned commit gets a fresh repair, as any rebuild does. The integration repair (decision 9) is carried, last, only when every unit below it was carried or kept.
 
-The branch is force-pushed only when its tree or commits differ from the fork's. A push that doesn't change the tip starts nothing.
+The branch is force-pushed only when its tree or commits differ from the fork's. A push that doesn't change the tip starts nothing. The fork's branch is left as it is when no unit joined, and when it holds the group of a unit this run left out for a reason that may pass (deferred, unknown, an error, a marker that wasn't pushed), so that the next run keeps or carries that group instead of building it again.
+
+A kept or carried group is trusted on its trailers for who made each step, as the branch reader already trusts it: the fork is the machine account's, and only the system pushes to it.
 
 **Why carry.** Rebuilding a breaking unit means another agent run. Cherry-picking costs nothing, and the check and verification judge the result as they would a new change. Routine units could simply be re-applied, but one rule for every unit is simpler.
 
