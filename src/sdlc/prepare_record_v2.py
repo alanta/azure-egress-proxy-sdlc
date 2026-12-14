@@ -142,6 +142,14 @@ def _unit_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) -> l
         if None in lists:
             problems.append(f"{path}: integrated, yet what the sandbox's proxy refused is unknown")
 
+    if outcome == "refusals_unknown" and not any(
+        s["kind"] == "agent" and s.get("refused_hosts", []) is None for s in this_run
+    ):
+        problems.append(
+            f"{path}: what the sandbox's proxy refused is unknown, yet no agent step of this run "
+            "says so"
+        )
+
     if "check" in unit:
         problems += check_problems(unit, unit["check"], f"{path}.check")
     if "verification" in unit:
@@ -259,7 +267,13 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
     expected = {
         "passed": ("integrated",),
         "failed": ("apply_failed", "check_failed", "verify_failed"),
-        "not_remembered": ("apply_failed", "check_failed", "verify_failed", "verify_unknown"),
+        "not_remembered": (
+            "apply_failed",
+            "check_failed",
+            "verify_failed",
+            "verify_unknown",
+            "refusals_unknown",
+        ),
         "deferred": ("deferred",),
         "held": ("held",),
         "not_run": ("apply_failed", "check_failed", "verify_failed"),

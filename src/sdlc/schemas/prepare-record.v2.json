@@ -1435,7 +1435,7 @@
             "held",
             "not_run"
           ],
-          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient, or the repaired change's verification is unknown. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
+          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
         },
         "trigger": {
           "enum": [
@@ -1633,6 +1633,7 @@
             "check_failed",
             "verify_failed",
             "verify_unknown",
+            "refusals_unknown",
             "ci_failed",
             "no_applier_yet",
             "already_attempted",
@@ -1640,7 +1641,7 @@
             "held",
             "closed_by_maintainer"
           ],
-          "description": "integrated: its change is on the integration branch. apply_failed, check_failed, verify_failed: left out after its one repair, or a failure no repair may address. verify_unknown: its change passed its check, but its verification couldn't establish a result; left out of this run without a marker, so a later run tries again. ci_failed: the search found it breaks CI. no_applier_yet, already_attempted (an earlier marker for the same scanned commit, targets and reasons), deferred (not given to the agent this run), held (an escalation holds it) and closed_by_maintainer (its targets were declined) are left out without an attempt this run."
+          "description": "integrated: its change is on the integration branch. apply_failed, check_failed, verify_failed: left out after its one repair, or a failure no repair may address. verify_unknown: its change passed its check, but its verification couldn't establish a result; left out of this run without a marker, so a later run tries again. refusals_unknown: the sandbox proxy's log couldn't be read after an agent step of this run, so whether the agent stayed within the allowlist is unknown; left out of this run without a marker or an escalation, so a later run tries again. ci_failed: the search found it breaks CI. no_applier_yet, already_attempted (an earlier marker for the same scanned commit, targets and reasons), deferred (not given to the agent this run), held (an escalation holds it) and closed_by_maintainer (its targets were declined) are left out without an attempt this run."
         },
         "joined": {
           "enum": [
@@ -1864,6 +1865,26 @@
                 }
               }
             },
+            "not": {
+              "required": [
+                "marker"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Unknown is reported as unknown: what the sandbox's proxy refused the agent couldn't be read, so the unit is left out of this run, without a marker, and says why. The record checks name the agent step.",
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "refusals_unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stopped"
+            ],
             "not": {
               "required": [
                 "marker"

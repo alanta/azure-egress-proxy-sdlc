@@ -16,6 +16,7 @@ OUTCOMES = [
     "check_failed",
     "verify_failed",
     "verify_unknown",
+    "refusals_unknown",
     "ci_failed",
     "no_applier_yet",
     "already_attempted",
@@ -394,7 +395,7 @@ def a_permissions_escalation(r):
         (
             "positions out of order",
             lambda r: r["units"].reverse(),
-            "$.units[0].position: 12, but it is unit 1 in order",
+            "$.units[0].position: 13, but it is unit 1 in order",
         ),
         (
             "groups that aren't the integrated units",
@@ -453,6 +454,23 @@ def a_permissions_escalation(r):
                 verification=unit(r, "gomod-minor-patch")["verification"]
             ),
             "'unknown' was expected",
+        ),
+        (
+            "a refusals_unknown unit with a marker",
+            lambda r: unit(r, "lifecycle-golang-1.24").update(
+                marker={"state": "pushed", "outcome": "apply_failed", "repair": False}
+            ),
+            "should not be valid",
+        ),
+        (
+            "a refusals_unknown unit that doesn't say why",
+            lambda r: unit(r, "lifecycle-golang-1.24").pop("stopped"),
+            "'stopped' is a required property",
+        ),
+        (
+            "a refusals_unknown unit whose agent step's proxy log was read",
+            lambda r: unit(r, "lifecycle-golang-1.24")["steps"][0].update(refused_hosts=[]),
+            "what the sandbox's proxy refused is unknown, yet no agent step of this run says so",
         ),
         (
             "a verification passed though the proxy's log couldn't be read",
@@ -695,13 +713,15 @@ def test_the_integration_repair_held_for_spending_passes(record):
         "failed_checks": ["Build and test .NET solution"],
         "detail": "Too little was left of the spending cap.",
     }
-    record["spending"].update(cap_usd=2.5)
+    record["spending"].update(cap_usd=3.4)
+    # The last agent step of the run started with $1.10 left of the lower cap.
+    unit(record, "lifecycle-golang-1.24")["steps"][0]["budget_usd"] = 1.1
     record["escalations"].append(
         {
             "category": "spending",
             "concerns": {"unit": "integration"},
-            "reason": "$0.20 was left of the $2.50 cap, under the $0.50 a step needs.",
-            "evidence": ["spent: 2.30"],
+            "reason": "$0.20 was left of the $3.40 cap, under the $0.50 a step needs.",
+            "evidence": ["spent: 3.20"],
             "holds": "unit",
         }
     )

@@ -45,7 +45,7 @@ Every task that changes logic gets a read-only review round after its implementa
   - a `1.24` declaration is left alone;
   - a digest-pinned image stops the unit;
   - two different raises stop it too.
-- [ ] 4.2 Have the check compare with the commit the change was built on, work out the derived targets itself and require each at its derived version, treat derived lines as target lines in the content-exact rule, and name an added declaration as added. Check the integration repair for no changed dependency. Verify with tests:
+- [x] 4.2 Have the check compare with the commit the change was built on, work out the derived targets itself and require each at its derived version, treat derived lines as target lines in the content-exact rule, and name an added declaration as added. Check the integration repair for no changed dependency. Verify with tests:
   - the case in 4.1 passes, and lists the image as derived;
   - a derived declaration at another version fails, naming it; one left behind fails too;
   - a unit built on another unit's change isn't charged with that unit's targets or raises;
@@ -53,7 +53,7 @@ Every task that changes logic gets a read-only review round after its implementa
   - an agent's directive raise still fails;
   - an integration repair that moves a dependency fails.
 
-  Then run a prepare on the scratch repository: the routine `x/net` unit's change moves the Dockerfile and workflows with the raise, and passes `check-go-toolchain.py`.
+  Then, on the scratch repository, the routine `x/net` unit's change moves the Dockerfile and workflows with the raise, and passes `check-go-toolchain.py`. A prepare on the scratch repository selects no routine `x/net` unit (`x/net` is in the breaking `go-proxy`, and the batch window was closed), and the v1 delivery path is being replaced, so this was verified with the real `apply_unit` and the real check on a fresh clone of the scratch repository, with a routine unit of the `x/net` target alone; the real end-to-end run comes in 10.1 and 10.2. On scratch commit `5b53cc3`, `x/net` v0.58.0 to v0.64.0: tidy raised `proxy/go.mod` from `go 1.25.14` to `go 1.26.0`; the applier moved `golang:1.25-alpine` in `proxy/Dockerfile` to `1.26-alpine` and `go-version: '1.25'` in `ci.yml` and `release.yml` to `'1.26'`, and nothing else; the check passed and listed those three as derived targets of that raise; the subject's `scripts/ci/check-go-toolchain.py` printed "All 4 declarations are on Go 1.26."
 
 ## 5. Verification
 
@@ -111,7 +111,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 7. Escalation
 
-- [ ] 7.1 Derive the escalations from the record (decision 11, `update-escalation`): supply chain from added declarations, refused hosts and refused toolchains; permissions from the guard and token scopes; review from each "needs review" reason, where "no tagged release reaches the fix" is the reason only for a security target's pseudo-version, and any other pseudo-version target's reason says it pins a commit (decision 2); spending from the cap. Hold supply chain units with a `held` marker, and render "Needs the maintainer" in the report. Verify with tests: each detector on a fixture record; a held unit doesn't join and is listed again on the next run without being attempted; the same record gives the same list; agent text raises nothing.
+- [ ] 7.1 Derive the escalations from the record (decision 11, `update-escalation`): supply chain from added declarations, refused hosts and refused toolchains; permissions from the guard and token scopes; review from each "needs review" reason, where "no tagged release reaches the fix" is the reason only for a security target's pseudo-version, and any other pseudo-version target's reason says it pins a commit (decision 2); spending from the cap. Hold supply chain units with a `held` marker, and render "Needs the maintainer" in the report. A unit whose agent step left the sandbox proxy's log unreadable is left out as `refusals_unknown`, with the reason, without a marker or an escalation, so the next run tries it again. Verify with tests: each detector on a fixture record; an unreadable proxy log after an agent step gives `refusals_unknown`, no marker and no escalation; a held unit doesn't join and is listed again on the next run without being attempted; the same record gives the same list; agent text raises nothing.
 - [ ] 7.2 Enforce the spending limits (decision 11; the maintainer's decision 4): $5 per run and $1.50 per step. Start an agent step only when at least $0.50 is left, with a budget of the smaller of $1.50 and what is left; hold the units that still need the agent for this run without a marker; stop agent work when a cost can't be read; add `--agent-cap-usd` (default 5) and `--agent-step-usd` (default 1.50), replacing the fixed $5 step budget. Verify with tests on a fake agent:
   - the first step's budget is $1.50;
   - after steps of $1.50, $1.50 and $1.40, a repair gets $0.60;

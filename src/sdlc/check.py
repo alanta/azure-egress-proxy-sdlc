@@ -44,13 +44,14 @@ another dependency changed.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
 change: packages a lock file resolves as Transitive or CentralTransitive, go.sum's modules, and
-the requirements go.mod marks `// indirect`, and so may such an entry the change adds or drops.
-The check lists each one it accepts. An entry is only transitive when it is transitive on each
+the requirements go.mod marks `// indirect`, and so may such an entry the change adds or drops
+(whether a new one should count as added is an open question in the design). The check lists
+each one it accepts. An entry is only transitive when it is transitive on each
 side of the change it is on, and a go.mod requirement only when the file doesn't also require
 the module directly, so a direct dependency can't pass as one. Even a transitive entry may only
 move up, and at a version it already had, its hashes and the rest of what the lock file records
-must stay as they were. Whether a module go.sum gains is one the
-build needs would take the go command; the check doesn't ask it.
+must stay as they were. Whether a module go.sum gains is one the build needs would take the go
+command; the check doesn't ask it.
 
 Declarations are identified by the ids the scan gives them (`manager:file:name`, with `#n` for
 the n-th of the same name in a file), so a target's id names the same declaration in both

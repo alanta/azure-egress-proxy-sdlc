@@ -291,7 +291,7 @@ The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` n
 | `review` | a unit or change with a "needs review" reason (decision 10) | nothing: listed on the release PR |
 | `spending` | this run's agent spending has reached the cap, or can't be worked out | the unit that needs the agent, for this run |
 
-A refused host is known only when the proxy's log was read: a log that couldn't be read leaves the refused hosts unknown (decision 6), and the unit doesn't join in this run, without a marker or an escalation. A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
+A refused host is known only when the proxy's log was read: a log that couldn't be read leaves the refused hosts unknown (decision 6), and the unit doesn't join in this run, without a marker or an escalation. After an agent step, that can't show the agent stayed within the allowlist: the unit is recorded as `refusals_unknown`, with the reason, and the next run tries it again; after verification, verification is unknown (decision 4). A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
 
 **Where the list goes.** The prepare record and its report carry it, in a "Needs the maintainer" section, and the release PR's body names the held units. The status issue that `factory-visibility` designs is the channel to the maintainer: its "What needs you" list reads this one. This change designs no notification.
 
@@ -316,13 +316,13 @@ The five NuGet security fixes on the subject, Aspire.\*, MessagePack and Microso
 **`scan-record.v4`** adds each unit's scopes, `pseudo_version` on targets, and the order.
 
 **The next prepare record version** (`prepare-record.v2`, or `v3` when `factory-visibility`'s v2 lands first) has:
-- per unit: its position, its outcome (`integrated`, `apply_failed`, `check_failed`, `verify_failed`, `verify_unknown`, `ci_failed`, `no_applier_yet`, `already_attempted`, `deferred`, `held` or `closed_by_maintainer`), how it joined (`kept`, `carried` or `built`), the commit it was built on, its check with derived targets, its verification, its repair, and its marker;
+- per unit: its position, its outcome (`integrated`, `apply_failed`, `check_failed`, `verify_failed`, `verify_unknown`, `refusals_unknown`, `ci_failed`, `no_applier_yet`, `already_attempted`, `deferred`, `held` or `closed_by_maintainer`), how it joined (`kept`, `carried` or `built`), the commit it was built on, its check with derived targets, its verification, its repair, and its marker;
 - the integration: scanned commit, tip, groups, its CI with each failed check's class and readability, the integration repair, the search (each tested prefix and its result, the culprit), the dry run and the outputs it built, and whether it is releasable with the reasons when it isn't;
 - the release PR: its number and what the run did (opened, updated, kept, closed, or none, with the reason);
 - the escalations;
 - the run's agent spending, the cap, the step budget and the minimum.
 
-The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a failed verification, a `verify_unknown` unit with a marker, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
+The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a failed verification, a `verify_unknown` or `refusals_unknown` unit with a marker, a `refusals_unknown` unit without an agent step of this run whose refused hosts are unknown, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
 
 **Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used.
 
@@ -380,6 +380,10 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 5. **The subject declares its checks in its own file,** `.github/update-verify.json5`, with a trial copy here. Renovate rejects keys it doesn't know, and running every `scripts/ci/*` would guess what is cheap and safe. Adopting the file in the subject is a PR the maintainer reviews. (Decision 6.)
 6. **How fine a footprint is** no longer applies: units don't stack, they land one by one on the integration branch.
 7. **A planned lower without a change** no longer applies. Its successor here: a unit left out makes the next one build on the state without it. (Decision 4.)
+
+## Open Questions
+
+- **Is a new transitive module an added declaration?** A unit's change may add a module that `go mod tidy` or NuGet's restore pulls in: a new `// indirect` requirement, a go.sum module, a transitive lock-file package. The check accepts it as a transitive change, so decision 11's supply chain hold never sees it. Holding it would hold most updates that bring a new dependency along. This is the maintainer's call (supply chain); until then the behaviour stays, and the check's docstring says so. The integration's repair follows the same rule: its go.sum and transitive lock-file entries may move, as mechanical consequences, and a new module among them is treated as this question decides.
 
 ## Risks / Trade-offs
 

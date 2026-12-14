@@ -160,18 +160,22 @@ def record_declarations(scan: dict[str, Any]) -> list[Declaration] | None:
     None when that can't be read: the record has no "Go toolchain" alias, an id it compared
     isn't a declaration of its inventory with a file and a value, or the scan skipped a
     declaration of the alias whose value it couldn't read, which might be on the old line (one
-    that floats to the newest release needn't move). Nothing is then known about the
-    toolchain, never that it has no declarations."""
+    that floats to the newest release, or a go.mod's own, needn't move). Nothing is then known
+    about the toolchain, never that it has no declarations."""
     aliases = [a for a in scan.get("consistency") or [] if a.get("dependency") == ALIAS]
     if len(aliases) != 1 or not isinstance(aliases[0].get("compared"), list):
         return None
     for gap in scan.get("gaps") or []:
-        reason = gap.get("reason") if isinstance(gap, dict) else None
+        if not isinstance(gap, dict):
+            return None
+        reason, subject = gap.get("reason"), gap.get("subject")
         if (
             gap.get("kind") == "unparseable_source"
             and isinstance(reason, str)
             and reason.startswith(f"{ALIAS}: ")
             and FLOATS not in reason
+            # A go.mod's own declaration never follows a raise.
+            and not (isinstance(subject, str) and PurePosixPath(subject).name == GO_MOD)
         ):
             return None
     by_id = {entry.get("id"): entry for entry in scan.get("inventory") or []}
