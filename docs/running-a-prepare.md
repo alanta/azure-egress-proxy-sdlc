@@ -89,7 +89,7 @@ scripts/with-github-token.py --with machine bash -c '
 
 On exit it switches the default branch back to `main` and deletes the branch. Registering makes every workflow active, so do the third step straight after.
 
-A workflow that reaches the fork's `main` later, such as when the maintainer syncs it, registers as active too, and a `push` trigger it has runs on that same push, before the third step can disable it. So check what a sync brings in before it, and run the third step and the read-back straight after.
+A workflow that reaches the fork's `main` later, such as when the maintainer syncs it, registers as active too, and a `push` trigger it has can run on that same push, in the seconds before the third step can disable it. So check what a sync brings in before it, and run the third step and the read-back straight after.
 
 To tell whether an active workflow such as `ci.yml` is registered, dispatch it on a ref that doesn't exist. GitHub answers 404 `Not Found` when the workflow isn't registered, and 422 `No ref found for: ...` when it is. The ref must not exist: on a ref that does, a dispatch of `release.yml` would start a run.
 
@@ -100,13 +100,22 @@ scripts/with-github-token.py --with machine bash -c '
   gh api -X POST "repos/$fork/actions/workflows/ci.yml/dispatches" -f ref=no-such-ref'
 ```
 
-Third, disable every workflow but `ci.yml` and `release.yml`:
+Third, disable every workflow but `ci.yml` and `release.yml`. GitHub registers a workflow some seconds after it reaches the fork's `main`, so a disable straight after a sync can miss one that isn't listed yet. This was seen on the scratch fork: right after a sync, the step disabled nothing and `images.yml` was listed as active; run again a minute later, it disabled it. So the step first waits until every workflow file on the fork's `main` is listed, and fails if one isn't within two and a half minutes:
 
 ```bash
 scripts/with-github-token.py --with machine bash -c '
   export GH_TOKEN="$SDLC_MACHINE_TOKEN"
   fork=alanta-factory/azure-egress-proxy
   set -euo pipefail
+  files=$(gh api "repos/$fork/contents/.github/workflows?ref=main" \
+    --jq ".[] | select(.type == \"file\") | .path | select(test(\"\\\\.ya?ml$\"))")
+  for i in $(seq 1 30); do
+    listed=$(gh api "repos/$fork/actions/workflows" --paginate --jq ".workflows[].path")
+    missing=$(comm -23 <(sort <<<"$files") <(sort <<<"$listed"))
+    [ -z "$missing" ] && break
+    sleep 5
+  done
+  [ -z "$missing" ] || { echo "not registered yet: $missing; run this step again" >&2; exit 1; }
   paths=$(gh api "repos/$fork/actions/workflows" --paginate \
     --jq ".workflows[] | select(.state == \"active\") | .path")
   for path in $paths; do
@@ -142,7 +151,7 @@ scripts/with-github-token.py --with machine bash -c '
   gh run list -R "$fork" -L 5'
 ```
 
-The guard holds when the default branch is `main`; the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml` and `release.yml` (where the fork's `main` has it) as `active`, and every other workflow, `images.yml` included, as not active (`disabled_manually` after the third step); and each count is 0. An empty list means the workflows aren't registered yet (the second step). The third answer, `"approval_policy":"first_time_contributors"`, is GitHub's default for PRs from other forks; it is read back to see that it is unchanged, and a run doesn't check it. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
+The guard holds when the default branch is `main`; the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml` and `release.yml` (where the fork's `main` has it) as `active`, and every other workflow, `images.yml` included, as not active (`disabled_manually` after the third step). Any other workflow still `active` means the guard doesn't hold: run the third step again, and check the run list for a run of it; and each count is 0. An empty list means the workflows aren't registered yet (the second step). The third answer, `"approval_policy":"first_time_contributors"`, is GitHub's default for PRs from other forks; it is read back to see that it is unchanged, and a run doesn't check it. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
 
 ## Running it
 
