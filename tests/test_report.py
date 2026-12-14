@@ -654,6 +654,10 @@ def test_a_pseudo_version_target_says_it_is_one(record):
 
 def test_the_selection_says_what_it_could_not_prepare(full):
     section = would_prepare(render(full))
+    assert (
+        "#### Name reserved for the integration\n\n- **Polly 8.6.0 (Directory.Packages.props):** "
+        "The policy's group integration would be a unit named integration" in section
+    )
     for title in report.NOT_PREPARED.values():
         assert f"#### {title}\n" in section
     assert "- **Microsoft.OpenApi 2.12.2 (Directory.Packages.props):" not in section  # no unit

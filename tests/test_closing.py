@@ -291,6 +291,21 @@ def test_a_batch_pr_inside_the_window_whose_update_waits_is_closed(repos, checke
     )
 
 
+def test_a_batch_pr_whose_group_takes_the_reserved_name_is_closed_saying_so(repos, checked):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    delivered(repo, fork_path, github)
+    scan = gone_scan(repo)
+    scan["selection"]["not_prepared"].append(
+        {"kind": "reserved_name", "reason": "batch", "dependencies": [DEP], "detail": "renamed"}
+    )
+    _, gone = run_whole(repo, fork_path, github, scan)
+    [closed] = gone["closed_prs"]
+    assert closed["reason"] == (
+        f"no longer selected: {DEP}: its policy group takes the name reserved for the integration"
+    )
+
+
 def test_a_security_pr_outside_the_window_is_closed(repos, checked):
     repo, fork_path = repos
     github = FakeGitHub()

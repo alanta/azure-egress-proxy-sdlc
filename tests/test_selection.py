@@ -1514,8 +1514,10 @@ def test_a_batch_target_that_pins_a_commit_is_marked_too():
 
 
 def every_reason():
-    """Security, lifecycle and batch units, added in no particular order."""
+    """Security, lifecycle and batch units, added in no particular order: neither in the
+    order of their names nor in that of their dependencies' ids."""
     nginx = "dockerfile:Dockerfile:docker.io/library/nginx"
+    alpine = "dockerfile:Dockerfile:docker.io/library/alpine"
     record = (
         go_line(minor="1.27.2")
         .lifecycle("go", "1.25", "end_of_life", [GO_MOD + "go"], **GO_LINES)
@@ -1525,11 +1527,14 @@ def every_reason():
         .candidate(GO_MOD + "azcore", "patch", "v1.23.3", group="gomod-minor-patch")
         .dependency(".github/workflows/ci.yml:actions/checkout", "v5", ecosystem="github-tags")
         .candidate(
-            ".github/workflows/ci.yml:actions/checkout", "major", "v6", group="actions-major"
+            ".github/workflows/ci.yml:actions/checkout", "major", "v6", group="zz-actions-major"
         )
         .dependency(nginx, "1.29.0", ecosystem="docker")
         .candidate(nginx, "patch", "1.29.1")
         .vulnerability(nginx, "CVE-2", "1.29.1")
+        .dependency(alpine, "3.22.1", ecosystem="docker")
+        .candidate(alpine, "patch", "3.22.2")
+        .vulnerability(alpine, "CVE-1", "3.22.2")
     )
     return record
 
@@ -1537,11 +1542,12 @@ def every_reason():
 def test_units_are_ordered_by_their_most_urgent_reason_then_by_name():
     units = every_reason().select(THIRD)["units"]
     assert [(u["position"], u["name"], u["reasons"]) for u in units] == [
-        (1, "security-docker-docker.io-library-nginx", ["security"]),
-        (2, "go-proxy", ["lifecycle"]),
-        (3, "actions-major", ["batch"]),
+        (1, "security-docker-docker.io-library-alpine", ["security"]),
+        (2, "security-docker-docker.io-library-nginx", ["security"]),
+        (3, "go-proxy", ["lifecycle"]),
         (4, "gomod-minor-patch", ["batch"]),
         (5, "nuget-minor-patch", ["batch"]),
+        (6, "zz-actions-major", ["batch"]),
     ]
 
 

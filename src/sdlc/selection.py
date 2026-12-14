@@ -636,15 +636,16 @@ def _reserved(
             kept.append(unit)
             continue
         group = unit["subject"].get("group")
-        what = f"The policy's group {group}" if group is not None else "Its unit"
-        fix = " Rename the group in the policy." if group is not None else ""
+        if group is None:
+            raise AssertionError(f"a unit that isn't a policy group named {RESERVED}: {unit}")
         not_prepared.append(
             {
                 "kind": RESERVED_NAME,
                 "reason": min(unit["reasons"], key=REASONS.index),
                 "dependencies": [t["dependency"] for t in unit["targets"]],
-                "detail": f"{what} would be a unit named {RESERVED}, a name reserved for the "
-                f"integration's repair, so it can't be prepared.{fix}",
+                "detail": f"The policy's group {group} would be a unit named {RESERVED}, a name "
+                "reserved for the integration's repair, so it can't be prepared. Rename the "
+                "group in the policy.",
             }
         )
     return kept

@@ -2138,6 +2138,11 @@
             }
           },
           "then": {
+            "properties": {
+              "reason": {
+                "const": "batch"
+              }
+            },
             "required": [
               "dependencies"
             ]

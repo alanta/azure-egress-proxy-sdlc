@@ -35,7 +35,7 @@ Every task that changes logic gets a read-only review round after its implementa
   - `x/crypto` with a pseudo-version and a tagged fix gets the tagged one;
   - only a pseudo-version gives a flagged target;
   - a NuGet or Docker version is never taken for a pseudo-version.
-- [ ] 3.3 Order the units (decision 3), reserve the name `integration`, record the order and render each unit's position in "Would prepare". Verify with tests: security before lifecycle before batch, then by name; the same selection gives the same order; a policy group named `integration` is reported as unpreparable; the report shows the positions.
+- [x] 3.3 Order the units (decision 3), reserve the name `integration`, record the order and render each unit's position in "Would prepare". Verify with tests: security before lifecycle before batch, then by name; the same selection gives the same order; a policy group named `integration` is reported as unpreparable; the report shows the positions.
 - [ ] 3.4 Describe scopes, merged units, pseudo-version targets and the order in `docs/running-a-scan.md`, where it explains "Would prepare". Verify that each new field of the section is explained, with the `e93d706` example.
 
 ## 4. Derived toolchain targets and the check
