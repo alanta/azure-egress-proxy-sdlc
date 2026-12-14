@@ -124,7 +124,9 @@ def entry_at(checkout: Path, commit: str, path: str) -> tuple[bytes, bool] | str
     SubjectError when git can't say."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) or not _relative(path):
         raise SubjectError(f"can't look up {path[:80]!r} at {commit[:80]!r}")
-    listed = _git("ls-tree", "-z", commit, "--", path, cwd=checkout)
+    # Literally: an argument such as `:(glob)*` names a path, never pathspec magic.
+    literal = {"GIT_LITERAL_PATHSPECS": "1"}
+    listed = _git("ls-tree", "-z", commit, "--", path, cwd=checkout, env=literal)
     if not listed:
         return None
     mode, kind, rest = listed.split(" ", 2)
@@ -202,6 +204,13 @@ def _check(check: Any, where: str) -> Check:
         # Verification puts the scanned commit's file at each path an argument names; one
         # that leaves its directory is refused rather than resolved.
         raise VerifyPolicyError(f"{where}: run has an argument with a `..` component")
+    if any(
+        value == "/work" or value.startswith("/work/")
+        for argument in run
+        for value in (argument, *argument.split("=", 1)[1:])
+    ):
+        # The tree's path in the container: a script named so would be the change's copy.
+        raise VerifyPolicyError(f"{where}: run names a path in /work; name it relative instead")
     paths = _strings(check["paths"], f"{where}: paths", MAX_ARGUMENTS)
     for pattern in paths:
         if not _valid_glob(pattern):

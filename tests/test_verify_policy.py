@@ -78,6 +78,8 @@ def test_no_checks_is_a_policy_without_checks():
         ('{checks: [{name: "x", run: ["python3", "../s.py"], paths: ["b"]}]}', "`..`"),
         ('{checks: [{name: "x", run: ["python3", "a/../s.py"], paths: ["b"]}]}', "`..`"),
         ('{checks: [{name: "x", run: ["python3", "--s=../s.py"], paths: ["b"]}]}', "`..`"),
+        ('{checks: [{name: "x", run: ["python3", "/work/s.py"], paths: ["b"]}]}', "/work"),
+        ('{checks: [{name: "x", run: ["python3", "--s=/work/s.py"], paths: ["b"]}]}', "/work"),
         ("[]", "isn't an object"),
         ("{checks: [", "can't be parsed"),
     ],

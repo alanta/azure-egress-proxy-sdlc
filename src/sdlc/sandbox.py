@@ -597,24 +597,33 @@ class Sandbox:
                     "couldn't be removed"
                 )
             raise SandboxError(f"the sandbox ran out of time after {timeout} seconds")
-        # Whether the command ran is the container's state, never its output, which the
-        # command writes: a build can print a runtime's error line and exit 125 too.
+        # Whether the command ran, and how it exited, is the container's state, never its
+        # output, which the command writes: a build can print a runtime's error line and exit
+        # 125 too. The error goes last: its text can hold anything.
         state = _call(
             self.runtime,
             "inspect",
             "--format",
-            "{{.State.StartedAt}}|{{.State.Error}}",
+            "{{.State.StartedAt}}|{{.State.ExitCode}}|{{.State.Error}}",
             name,
             check=False,
         )
-        started, _, error = state.stdout.strip().partition("|")
-        removed = self._remove(name)
+        started, _, rest = state.stdout.strip().partition("|")
+        exit_code, _, error = rest.partition("|")
+        # A container that couldn't be removed may still run, whatever its state said: it
+        # still has the workspace mounted.
+        if not self._remove(name):
+            raise Lingering("the agent's container couldn't be removed")
         stdout, stderr = redact(out, self._secrets), redact(err, self._secrets)
         if state.returncode != 0 or not started or started.startswith("0001-01-01") or error:
             # The runtime's error line, which only the runtime wrote: the command never ran.
             raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
-        if not removed:
-            raise Lingering("the agent's container ran, but couldn't be removed")
+        if exit_code != str(returncode):
+            # The runtime failed after the command started, such as while waiting for it.
+            raise SandboxError(
+                f"the runtime exited {returncode}, but the container's command "
+                f"{'exited ' + exit_code[:12] if exit_code else 'has no exit code'}"
+            )
         return Result(returncode, stdout, stderr)
 
     def _remove(self, name: str) -> bool:
@@ -771,10 +780,12 @@ def _bounded_run(
     kept: dict[str, bytes] = {}
 
     def drain(name: str, stream: IO[bytes]) -> None:
-        tail = b""
+        tail = bytearray()
         while chunk := stream.read(65536):
-            tail = (tail + chunk)[-OUTPUT_BYTES:]
-        kept[name] = tail
+            tail += chunk
+            if len(tail) > 2 * OUTPUT_BYTES:
+                del tail[:-OUTPUT_BYTES]
+        kept[name] = bytes(tail[-OUTPUT_BYTES:])
 
     assert process.stdout is not None and process.stderr is not None  # noqa: S101 - PIPEs
     threads = [

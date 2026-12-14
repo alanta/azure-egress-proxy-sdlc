@@ -201,13 +201,13 @@ def logs_through_run(runtime, container, limit):
     return result.returncode, result.stdout, result.stderr, True
 
 
-STARTED = "2026-12-14T10:00:00Z|"
-
-
-def started(monkeypatch, calls, stdout="out", stderr="", state=STARTED, returncode=0):
+def started(monkeypatch, calls, stdout="out", stderr="", state=None, returncode=0):
     """A Sandbox that believes it is started, with the runtime's commands recorded: a run's,
     and every other but the inspection and removal of a run's container."""
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
+
+    if state is None:
+        state = f"2026-12-14T10:00:00Z|{returncode}|"
 
     def fake_run(argv, **kwargs):
         if argv[1] == "inspect":
@@ -335,16 +335,35 @@ def test_a_container_that_never_started_couldnt_run(monkeypatch, tmp_path):
         [],
         stderr="Error: no such image",
         returncode=125,
-        state="0001-01-01T00:00:00Z|",
+        state="0001-01-01T00:00:00Z|0|",
     )
     with pytest.raises(SandboxError, match="couldn't run: Error: no such image"):
         box.run(tmp_path, ["true"], token=None)
 
 
 def test_a_runtime_error_state_couldnt_run(monkeypatch, tmp_path):
-    box = started(monkeypatch, [], state="2026-12-14T10:00:00Z|OCI runtime error")
+    box = started(monkeypatch, [], state="2026-12-14T10:00:00Z|0|OCI runtime error")
     with pytest.raises(SandboxError, match="couldn't run"):
         box.run(tmp_path, ["true"], token=None)
+
+
+def test_a_runtime_that_failed_after_the_start_is_no_result(monkeypatch, tmp_path):
+    """Docker exits 125 when waiting for a container that started fails: not the command's."""
+    box = started(monkeypatch, [], returncode=125, state="2026-12-14T10:00:00Z|0|")
+    with pytest.raises(SandboxError, match="the runtime exited 125, but the container's command"):
+        box.run(tmp_path, ["make"], token=None)
+
+
+def test_a_container_that_cant_be_inspected_or_removed_is_lingering(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+
+    def failing(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "Error: the client crashed")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", failing)
+    with pytest.raises(sandbox.Lingering):
+        box.run(tmp_path, ["make"], token=None)
+    assert [c for c in box._created if c[0] == "container"]
 
 
 def test_a_command_that_prints_a_runtime_error_still_ran(monkeypatch, tmp_path):
@@ -555,7 +574,8 @@ def test_output_that_isnt_utf8_is_decoded_not_fatal(monkeypatch, tmp_path):
     monkeypatch.undo()  # the real subprocess.run, on a runtime that writes stray bytes
     box.runtime = fake_runtime(
         tmp_path,
-        r"""printf 'a\377b\n'; printf 'c\376\n' >&2
+        r"""[ "$1" = inspect ] && { echo '2026-12-14T10:00:00Z|0|'; exit 0; }
+printf 'a\377b\n'; printf 'c\376\n' >&2
 printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "x\377.example:443"\n'
 printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "ok.example:443"\n'""",
     )

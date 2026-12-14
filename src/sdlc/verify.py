@@ -11,7 +11,8 @@ What runs, for the paths changed since the commit the change was built on:
   `go build ./...` and `go vet ./...`, with `GOTOOLCHAIN` as `gotoolchain` sets it. A module
   asking for a release the check didn't accept runs nothing: its commands are unknown, and the
   record names why. A file's module is the nearest `go.mod` at or above it, else every module
-  below its directory, as for a `go.work`.
+  below its directory. A `go.work` or `go.work.sum` belongs to every module at or below its
+  directory, and a vendored file counts only inside a module.
 - **.NET:** for each solution that holds a changed MSBuild input (a project, `.props`,
   `.targets`, `.rsp`, a solution), lock file, `nuget.config`, `global.json` or source file
   (`.cs`, `.fs`, `.vb`), found as the applier finds it, the nearest directory at or above the
@@ -24,13 +25,16 @@ verification unknown: nothing is taken as checked that wasn't.
 
 Each command runs as an argument list, never through a shell, in a container of its own, with
 a time limit of 10 minutes, and 30 for the whole verification. The Go and .NET commands share
-the tree and one home volume, so each module's downloads are made once. Each declared check
+the tree and one home volume, so each module's downloads are made once. Every Go command runs
+before any .NET command: a Go command runs none of the change's code, while an MSBuild target
+can write into the home, such as a `go` binary on the image's PATH. Each declared check
 runs on a fresh copy of the tree with a fresh home volume, so nothing an earlier command ran,
 such as an MSBuild target of the change or a package, can change what the check runs. Before it
 runs, each of its arguments, or the value after an argument's `=`, that names a path is made
 what the scanned commit has there: a regular file is written from the scanned commit, and a
-file the scanned commit doesn't have is removed. A directory is left as the change has it, and
-a link or a submodule there leaves the check unknown. So a check runs the maintainer's script,
+file or directory the scanned commit doesn't have is removed. A directory of the scanned
+commit is left as the change has it, if the change has a directory there, and a link or a
+submodule at the scanned commit leaves the check unknown. So a check runs the maintainer's script,
 whatever the change did to it. What the script itself reads, such as a module it imports, is the
 change's: the agent's footprint keeps the agent away from it (decision 15).
 
@@ -135,14 +139,26 @@ def changed_paths(checkout: Path, built_on: str) -> list[str]:
 def plan(
     changed: Iterable[str], tree: Path, policy: VerifyPolicy
 ) -> tuple[list[Planned], list[str]]:
-    """The commands for the changed paths, and the problems that leave verification unknown."""
+    """The commands for the changed paths, and the problems that leave verification unknown.
+    Every Go command comes before any .NET command and any declared check (see above)."""
     planned: list[Planned] = []
     problems: list[str] = []
     changed = sorted(set(changed))
     modules: set[str] = set()
     solutions: set[str] = set()
     for path in changed:
-        if _go_file(path):
+        name = PurePosixPath(path).name
+        if name in ("go.work", "go.work.sum"):
+            # A workspace changes the build of each module it uses: every one below it.
+            found = _here_and_below(tree, PurePosixPath(path).parent, ("go.mod",))
+            if found:
+                modules.update(str(PurePosixPath(f).parent) for f in found)
+            elif _still_there(tree, path):
+                problems.append(f"no Go module at or below {path} to verify it with")
+        elif _vendored(path):
+            # A vendored file only counts inside a module: elsewhere it isn't Go's.
+            modules.update(str(PurePosixPath(f).parent) for f in _above(tree, path, ("go.mod",)))
+        elif _go_file(path):
             found = _owners(tree, path, ("go.mod",))
             if found:
                 modules.update(str(PurePosixPath(f).parent) for f in found)
@@ -181,7 +197,11 @@ def plan(
 
 def _go_file(path: str) -> bool:
     pure = PurePosixPath(path)
-    return pure.name in GO_NAMES or pure.suffix == ".go" or "vendor" in pure.parts[:-1]
+    return pure.name in GO_NAMES or pure.suffix == ".go"
+
+
+def _vendored(path: str) -> bool:
+    return "vendor" in PurePosixPath(path).parts[:-1]
 
 
 def _dotnet_file(path: str) -> bool:
@@ -204,17 +224,29 @@ def _still_there(tree: Path, path: str) -> bool:
 def _owners(tree: Path, path: str, patterns: tuple[str, ...]) -> list[str]:
     """The files matching the patterns in the nearest directory at or above the path that has
     any, else every one below the path's directory; relative to the tree, sorted."""
+    return _above(tree, path, patterns) or _here_and_below(
+        tree, PurePosixPath(path).parent, patterns
+    )
+
+
+def _above(tree: Path, path: str, patterns: tuple[str, ...]) -> list[str]:
+    """The files matching the patterns in the nearest directory at or above the path that has
+    any."""
     directory = PurePosixPath(path).parent
-    start = directory
     while True:
         found = _matching(tree, directory, patterns)
         if found:
             return found
         if directory == PurePosixPath("."):
-            break
+            return []
         directory = directory.parent
+
+
+def _here_and_below(tree: Path, start: PurePosixPath, patterns: tuple[str, ...]) -> list[str]:
+    """Every file matching the patterns in the directory or below it, but in a directory the
+    go command leaves out, or past a link."""
     below: list[str] = []
-    if _linked(tree, start.as_posix()):
+    if _linked(tree, start.as_posix()) or not (tree / start).is_dir():
         return below
     for root, directories, names in os.walk(tree / start):
         here = PurePosixPath(Path(root).relative_to(tree).as_posix())
@@ -232,10 +264,11 @@ def _matching(
         if _linked(tree, directory.as_posix()) or not (tree / directory).is_dir():
             return []
         names = os.listdir(tree / directory)
+    # Case aside, as `_dotnet_file` takes a solution's name.
     return sorted(
         (directory / name).as_posix()
         for name in names
-        if any(PurePosixPath(name).match(p) for p in patterns)
+        if any(PurePosixPath(name.lower()).match(p) for p in patterns)
         and _is_regular(tree, (directory / name).as_posix())
     )
 
@@ -299,15 +332,20 @@ def _take_from_scanned(checkout: Path, scanned: str, tree: Path, check: Check) -
                 found = entry_at(checkout, scanned, path)
             except SubjectError as error:
                 raise SandboxError(f"can't read {path} at the scanned commit: {error}") from error
-            if found == "tree":
-                continue  # a directory: the change's, as the check is meant to judge it
             parent = PurePosixPath(path).parent.as_posix()
             if parent != "." and _linked(tree, parent):
                 raise SandboxError(f"{parent} is a link in the change's tree")
             status = _lstat(tree, path)
-            if found is None:
-                # The scanned commit has no such file: neither does the tree the check runs on.
+            if found == "tree":
+                # A directory: the change's, as the check is meant to judge it, if it is one.
                 if status is not None and not stat.S_ISDIR(status.st_mode):
+                    raise SandboxError(f"{path} is a directory at the scanned commit, not here")
+                continue
+            if found is None:
+                # The scanned commit has nothing there: neither has the tree the check runs on.
+                if status is not None and stat.S_ISDIR(status.st_mode):
+                    shutil.rmtree(tree / path)
+                elif status is not None:
                     (tree / path).unlink()
                 continue
             if found == "other":
@@ -506,7 +544,7 @@ def verify(
             except SandboxError as error:
                 problems.append(f"what the proxy refused is unknown: {error}")
             tools = list(runner.tools())
-    except (SandboxError, OSError, SubjectError) as error:
+    except (SandboxError, OSError, SubjectError, ValueError) as error:
         problems.append(f"verification couldn't run: {error}")
     for module, toolchain in sorted(chosen.items()):
         if toolchain.setting is None:
@@ -553,12 +591,23 @@ def _declared(run: _Run, runner: Box, step: Planned) -> None:
     its arguments name, and a fresh home: nothing an earlier command ran reaches it."""
     if step.check is None:
         return
+    if run.stopped is not None:
+        run.not_run(step, run.stopped)
+        return
+    if TOTAL_SECONDS - (run.clock() - run.started) <= 0:
+        run.not_run(step, "the verification's time ran out")
+        return
+    try:
+        home = runner.fresh()
+    except SandboxError as error:
+        run.not_run(step, f"a fresh home couldn't be made: {error}")
+        return
     recorded = len(run.commands)
     try:
         with disposable_tree(run.checkout) as fresh:
             _take_from_scanned(run.checkout, run.scanned, fresh, step.check)
-            run.run(runner.fresh(), fresh, step, {})
-    except (SandboxError, OSError, SubjectError) as error:
+            run.run(home, fresh, step, {})
+    except (SandboxError, OSError, SubjectError, ValueError) as error:
         why = f"the scanned commit's files couldn't be put in place: {error}"
         if len(run.commands) == recorded:
             run.not_run(step, why)

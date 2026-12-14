@@ -487,6 +487,51 @@ def test_a_go_work_above_its_modules_verifies_every_module_below(tmp_path):
     assert sorted({c["directory"] for c in record["commands"]}) == ["a", "b"]
 
 
+def test_a_go_work_beside_a_module_verifies_every_module_below(tmp_path):
+    path = tmp_path / "s"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    module = "module example.com/{}\n\ngo 1.25.0\n"
+    base = change(path, {"go.mod": module.format("root"), "b/go.mod": module.format("b")})
+    change(path, {"go.work": "go 1.25.0\n\nuse (\n\t.\n\t./b\n)\n"})
+    record = run(path, base, FakeBox(), policy=NO_POLICY)
+    assert sorted({c["directory"] for c in record["commands"]}) == [".", "b"]
+
+
+def test_a_vendor_directory_outside_go_is_not_go(subject):
+    base = head(subject)
+    change(subject, {"src/web/wwwroot/lib/vendor/x.js": "x\n"})
+    record = run(subject, base, FakeBox(), policy=NO_POLICY)
+    assert record["commands"] == [] and record["result"] == "passed"
+
+
+def test_every_go_command_runs_before_any_dotnet_command(subject):
+    """An MSBuild target could plant a `go` binary in the shared home."""
+    base = head(subject)
+    change(
+        subject,
+        {"proxy/extra.go": "package main\n", "src/EgressProxy.Client/New.cs": "class A {}\n"},
+    )
+    box = FakeBox()
+    run(subject, base, box, policy=NO_POLICY)
+    tools = [call[0][0] for call in box.calls]
+    assert tools == ["go"] * 4 + ["dotnet"] * 2
+
+
+def test_a_file_name_that_isnt_utf8_is_unknown_not_a_crash(tmp_path):
+    path = tmp_path / "s"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    base = change(path, {"README": "x"})
+    (path / os.fsdecode(b"bad\xff.go")).write_text("package main\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "change")
+    record = verify.verify(
+        path, built_on=base, scanned=base, policy=NO_POLICY, box=factory(FakeBox())
+    ).record
+    assert record["result"] == "unknown"
+
+
 def test_a_go_file_outside_any_module_leaves_verification_unknown(tmp_path):
     path = tmp_path / "s"
     path.mkdir()
@@ -667,6 +712,56 @@ def test_a_script_the_scanned_commit_lacks_is_removed_for_the_check(subject):
     box = FakeBox(seen=["scripts/ci/new.py"])
     run(subject, scanned, box, policy=VerifyPolicy({"source": "trial"}, checks))
     assert box.seen["scripts/ci/new.py"] is None
+
+
+def custom(run_argument):
+    checks = parse(
+        b'{checks: [{name: "c", run: ["python3", "' + run_argument.encode() + b'"],'
+        b' paths: ["proxy/**"]}]}',
+        "test",
+    )
+    return VerifyPolicy({"source": "trial"}, checks)
+
+
+def test_a_directory_where_the_scanned_commit_has_nothing_is_removed(subject):
+    """python3 runs a directory's __main__.py: it would be the change's code."""
+    scanned = head(subject)
+    change(subject, {"scripts/ci/new.py/__main__.py": "print('the agent's')\n", "proxy/x.go": "x"})
+    box = FakeBox(seen=["scripts/ci/new.py/__main__.py"])
+    run(subject, scanned, box, policy=custom("scripts/ci/new.py"))
+    assert box.seen["scripts/ci/new.py/__main__.py"] is None
+
+
+def test_a_file_where_the_scanned_commit_has_a_directory_is_unknown(subject):
+    scanned = head(subject)
+    shutil.rmtree(subject / "scripts/ci")
+    change(subject, {"scripts/ci": "print('the agent's')\n", "proxy/x.go": "x"})
+    record = run(subject, scanned, FakeBox(), policy=custom("scripts/ci"))
+    assert record["commands"][-1]["state"] == "unknown"
+    assert "is a directory at the scanned commit" in record["commands"][-1]["reason"]
+
+
+def test_a_lingering_container_makes_no_fresh_home(subject):
+    base = head(subject)
+    change(subject, {"proxy/go.mod": (subject / "proxy/go.mod").read_text() + "\n"})
+    box = FakeBox({"go vet": Lingering("couldn't remove the container")})
+    record = run(subject, base, box)
+    assert box.homes == 1
+    assert "may still be running" in record["commands"][-1]["reason"]
+
+
+def test_a_fresh_home_that_cant_be_made_is_named(subject):
+    base = head(subject)
+    change(subject, {".github/workflows/ci.yml": "x\n"})
+    box = FakeBox()
+
+    def no_volume():
+        raise SandboxError("couldn't create a volume")
+
+    box.fresh = no_volume
+    record = run(subject, base, box)
+    assert "a fresh home couldn't be made" in record["commands"][-1]["reason"]
+    assert record["result"] == "unknown"
 
 
 def test_a_link_at_the_scanned_commit_leaves_the_check_unknown(subject):
