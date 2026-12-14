@@ -32,6 +32,9 @@ CENTS = 0.005
 # The outcomes a marker pushed this run remembers, and the outcome the unit then has.
 MARKED = ("apply_failed", "check_failed", "verify_failed", "ci_failed", "held")
 # Outcomes of a unit that took no step this run.
+# What the tools name for an image this run used.
+AGENT_TOOLS = ("claude-code",)
+VERIFICATION_TOOLS = ("go", "python3", "python3.12")
 NO_STEP = ("no_applier_yet", "already_attempted", "closed_by_maintainer")
 INTEGRATION = "integration"
 
@@ -76,24 +79,30 @@ def consistency_problems(record: dict[str, Any]) -> list[str]:
 
 
 def _tools_problems(record: dict[str, Any]) -> list[str]:
-    """Each image this run's agent steps and verifications used is named in the tools, with the
-    Go and the python3 package it holds."""
-    used = {s["image"] for s in agent_steps(record)}
+    """Each tool is named once per image, and each image this run used is named with what it
+    holds: Claude Code for an agent step; Go, python3 and its interpreter for a verification.
+    A kept change was verified by an earlier run, so its verification doesn't count."""
+    problems = []
+    named: set[tuple[str, str]] = set()
+    for i, tool in enumerate(record["tools"]):
+        if (tool["name"], tool["image"]) in named:
+            problems.append(f"$.tools[{i}]: {tool['name']} is named twice for its image")
+        named.add((tool["name"], tool["image"]))
+    needs = {(name, s["image"]) for s in agent_steps(record) for name in AGENT_TOOLS}
     repair = record["integration"].get("repair", {})
-    for holder in [*record["units"], repair, *(u.get("repair", {}) for u in record["units"])]:
-        for verification in (
-            holder.get("verification"),
-            holder.get("before", {}).get("verification"),
-        ):
+    for holder in [*record["units"], repair]:
+        if holder.get("joined") == "kept":
+            continue
+        verifications = [holder.get("verification"), holder.get("before", {}).get("verification")]
+        verifications.append(holder.get("repair", {}).get("before", {}).get("verification"))
+        for verification in verifications:
             if verification is not None:
-                used.add(verification["image"])
-    named = {(t["name"], t["image"]) for t in record["tools"]}
-    return [
-        f"$.tools: no {tool} named for the image {image}"
-        for image in sorted(used)
-        for tool in ("go", "python3")
-        if (tool, image) not in named
+                needs.update((name, verification["image"]) for name in VERIFICATION_TOOLS)
+    problems += [
+        f"$.tools: no {name} named for the image {image}"
+        for name, image in sorted(needs - named, key=lambda need: (need[1], need[0]))
     ]
+    return problems
 
 
 def _pr_problems(record: dict[str, Any]) -> list[str]:

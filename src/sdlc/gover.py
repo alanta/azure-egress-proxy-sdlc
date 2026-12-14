@@ -15,11 +15,10 @@ raise here.
 import re
 
 # ASCII digits only, matched whole: `\d` takes other scripts' digits, and `$` a trailing newline.
-GO_VERSION = re.compile(
-    r"(0|[1-9][0-9]*)"
-    r"(?:\.(0|[1-9][0-9]*)"
-    r"(?:\.(0|[1-9][0-9]*)|(alpha|beta|rc)(0|[1-9][0-9]*))?)?"
-)
+# Each number has at most nine digits, so a version an agent or upstream wrote can't be too long
+# for Python to read as a number.
+NUMBER = r"(0|[1-9][0-9]{0,8})"
+GO_VERSION = re.compile(rf"{NUMBER}(?:\.{NUMBER}(?:\.{NUMBER}|(alpha|beta|rc){NUMBER})?)?")
 # A pre-release comes after the version without a patch and before its first patch release.
 KINDS = {"": 0, "alpha": 1, "beta": 2, "rc": 3}
 

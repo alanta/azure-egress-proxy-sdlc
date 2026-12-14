@@ -107,6 +107,15 @@ def test_a_carried_unit_passes(record):
     assert validate(carried(record)) == []
 
 
+def test_a_kept_units_verification_needs_no_tools_of_this_run(record):
+    """A kept change was verified by an earlier run, in an image this run may not have."""
+    kept = unit(record, "go-proxy")
+    kept["verification"] = unit(record, "actions-minor-patch")["verification"] | {
+        "image": "localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
+    }
+    assert not [p for p in validate(record) if p.startswith("$.tools")]
+
+
 def test_a_carried_unit_is_checked_and_verified_again(record):
     del unit(carried(record), "go-proxy")["verification"]
     assert any("'verification' is a required property" in p for p in validate(record))
@@ -473,6 +482,21 @@ def a_permissions_escalation(r):
                 image="localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
             ),
             "$.tools: no python3 named for the image localhost/sdlc-agent:0123456789abcdef",
+        ),
+        (
+            "a tool named twice for its image",
+            lambda r: r["tools"].append(r["tools"][1] | {"version": "1.27.5"}),
+            "$.tools[6]: go is named twice for its image",
+        ),
+        (
+            "an agent step in an image whose Claude Code isn't named",
+            lambda r: r["tools"].pop(0),
+            "$.tools: no claude-code named for the image ghcr.io/alanta/sdlc-agent@sha256:",
+        ),
+        (
+            "tools without the interpreter's package",
+            lambda r: r["tools"].pop(4),
+            "$.tools: no python3.12 named for the image ghcr.io/alanta/sdlc-agent@sha256:",
         ),
         (
             "tools without python3",

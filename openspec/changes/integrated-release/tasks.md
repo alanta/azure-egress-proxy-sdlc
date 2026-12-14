@@ -57,13 +57,14 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 5. Verification
 
-- [ ] 5.1 Add `python3` to the agent image, pinned to its exact package version, and set the Go toolchain per module from the code (decision 6; the maintainer's decisions 2 and 3). Verify against the built image:
+- [x] 5.1 Add `python3` to the agent image, pinned to its exact package version, and set the Go toolchain per module from the code (decision 6; the maintainer's decisions 2 and 3). Verify against the built image:
   - in a container without any token, `go build ./...` of a module with `go 1.27.5` that the check accepted runs with go1.27.5, fetched through the proxy;
   - a module asking for a version the code didn't accept doesn't fetch it, and the result names the version;
   - `python3 --version` runs; `curl https://example.com` still fails;
   - the record names the image digest and the `python3` package version.
 
   Note on #54 what the verification container holds.
+  - Evidence: `tests/test_gotoolchain.py`'s container tests against the built image, under podman. With credentials in the host's environment and none in the container, `go build ./...` of a `go 1.27.5` module ran with go1.27.5, fetched through the sandbox's proxy, which refused nothing. A `go 1.27.9` module that the check didn't accept gets no setting, and the go command fetches nothing and names 1.27.9. `python3 --version` gives Python 3.12; `curl https://example.com` fails, refused as `example.com:443`. The image's packages beyond the .NET SDK base are exactly the pinned ones. `sandbox.tools()` names the image by digest with `python3` and `python3.12`, and the prepare record's `tools` holds them. The note on #54 is [this comment](https://github.com/alanta/azure-egress-proxy-sdlc/issues/54#issuecomment-7692197100).
 - [ ] 5.2 Load the verification policy (decision 6): from `.github/update-verify.json5` at the scanned commit, or from `--trial-verify <file>`, strictly, failing the run before anything is applied on an unknown key or a wrong type. Add the trial `policies/azure-egress-proxy.verify.json5` with `check-go-toolchain.py`. Verify with tests: the trial file loads; an unknown key fails before any apply; a policy changed on the branch is ignored.
 - [ ] 5.3 Implement verification: the Go and .NET commands for the paths changed since the commit the change was built on, and the declared checks whose globs match. Run each as an argument list in the sandbox image without a credential, on a disposable copy of the whole tree, with the time limits. Copy each file a declared check's command names from the scanned commit into the disposable tree before the check runs (decision 15). Run verification in its own container after the copy-back, whatever the agent ran. Record each command's state, its excerpt (cleaned, redacted and bounded), the Go version and the hosts the proxy refused, and render them in the report. Verify with tests on a fake runner:
   - passed, failed, timeout and a container that didn't start;

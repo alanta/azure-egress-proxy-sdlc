@@ -5,8 +5,16 @@ import subprocess
 
 import pytest
 
+from sdlc import native
 from sdlc.gotoolchain import LOCAL, Toolchain, toolchain
-from sdlc.sandbox import GO_VERSION, PYTHON3_VERSION, TOKEN_ENV, Sandbox, workspace
+from sdlc.sandbox import (
+    GO_VERSION,
+    PYTHON3_PACKAGES,
+    PYTHON3_VERSION,
+    TOKEN_ENV,
+    Sandbox,
+    workspace,
+)
 
 IMAGE = "1.27.4"
 
@@ -46,6 +54,13 @@ def test_a_pre_release_asks_for_itself():
 def test_the_toolchain_directive_wins_when_it_is_higher():
     accepted = {("go", "1.27.0"), ("toolchain", "go1.27.6")}
     assert toolchain("1.27.0", "go1.27.6", accepted, local=IMAGE) == Toolchain("go1.27.6")
+
+
+def test_a_tie_takes_either_accepted_directive():
+    accepted = {("toolchain", "go1.27.5")}
+    assert toolchain("1.27.5", "go1.27.5", accepted, local=IMAGE) == Toolchain("go1.27.5")
+    accepted = {("go", "1.27.5")}
+    assert toolchain("1.27.5", "go1.27.5", accepted, local=IMAGE) == Toolchain("go1.27.5")
 
 
 def test_the_go_directive_wins_when_it_is_higher():
@@ -97,9 +112,21 @@ def test_the_image_go_is_the_default():
     assert toolchain(GO_VERSION, None, ()) == Toolchain(LOCAL)
 
 
-def test_a_refusal_bounds_the_changes_text():
-    result = toolchain("9" * 500, None, ())
+@pytest.mark.parametrize(
+    "go", ["9" * 500, "1." + "9" * 5000, "1.27." + "9" * 300, "1." + "9" * 10 + ".0"]
+)
+def test_a_long_version_is_refused_in_bounded_text(go):
+    result = toolchain(go, None, {("go", go)})
+    assert result.setting is None
     assert len(result.refused) < 120
+
+
+def test_the_longest_release_set_stays_bounded():
+    go = "999999999.999999999.999999999"
+    result = toolchain(go, None, {("go", go)})
+    assert result == Toolchain(f"go{go}")
+    refused = toolchain(go, None, ())
+    assert len(refused.refused) < 120
 
 
 # In the built image, with no credential
@@ -136,7 +163,11 @@ def verify(box, path, script, settings=None):
 
 
 @containers
-def test_an_accepted_release_is_fetched_through_the_proxy(tmp_path):
+def test_an_accepted_release_is_fetched_through_the_proxy(tmp_path, monkeypatch):
+    # Credentials in the host's environment, which must reach no verification container.
+    monkeypatch.setenv(TOKEN_ENV, "sk-ant-oat01-" + "x" * 40)
+    monkeypatch.setenv("SDLC_GITHUB_TOKEN", "github_pat_" + "y" * 40)
+    monkeypatch.setenv("GH_TOKEN", "ghp_" + "z" * 36)
     path = module(tmp_path, "1.27.5")
     chosen = toolchain("1.27.5", None, {("go", "1.27.5")})
     assert chosen == Toolchain("go1.27.5")
@@ -176,6 +207,7 @@ def test_a_release_the_check_didnt_accept_isnt_fetched(tmp_path):
     assert "1.27.9" in result.stderr
     assert "GOTOOLCHAIN=local" in result.stderr
     assert "golang.org" not in log
+    assert "Established connection" not in log
 
 
 @containers
@@ -191,6 +223,7 @@ def test_python3_runs_and_nothing_else_is_reachable(tmp_path):
         )
         refused = box.refused()
         tools = box.tools()
+        delta = installed_beyond_the_base(box)
     codes = dict(re.findall(r"^(\w+)=(\d+)$", result.stdout, re.MULTILINE))
     assert codes["python"] == "0"
     assert re.search(r"^Python 3\.12\.\d+$", result.stdout, re.MULTILINE)
@@ -198,6 +231,26 @@ def test_python3_runs_and_nothing_else_is_reachable(tmp_path):
     assert PYTHON3_VERSION in result.stdout.split()
     assert codes["curl"] != "0"
     assert "example.com:443" in refused
+    # The apt layer added or upgraded exactly the packages it pins, at their versions.
+    assert delta == PYTHON3_PACKAGES
     [python] = [t for t in tools if t["name"] == "python3"]
     assert python["version"] == PYTHON3_VERSION
     assert re.search(r"@sha256:[0-9a-f]{64}$", python["image"])
+
+
+def installed_beyond_the_base(box):
+    """The packages of the agent image that its .NET SDK base doesn't have at that version."""
+    query = ["dpkg-query", "--show", "--showformat=${Package}=${Version}\\n"]
+
+    def packages(image):
+        listed = subprocess.run(
+            [box.runtime, "run", "--rm", "--network", "none", image, *query],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=300,
+        )
+        return dict(line.split("=", 1) for line in listed.stdout.split())
+
+    base, agent = packages(native.DOTNET_IMAGE), packages(box.agent.id)
+    return {name: version for name, version in agent.items() if base.get(name) != version}

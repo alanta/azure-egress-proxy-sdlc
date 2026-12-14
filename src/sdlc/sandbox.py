@@ -61,8 +61,26 @@ from sdlc.subject import SubjectError, _git, child_env
 CLAUDE_CODE_VERSION = "2.1.336"
 GO_VERSION = "1.27.4"
 DOTNET_SDK_VERSION = "10.0.404"
-# The Ubuntu package of python3 that the agent image pins, with the interpreter's own packages.
-PYTHON3_VERSION = "3.12.3-0ubuntu2.1"
+# What the agent image's apt layer adds or upgrades, each at the exact version its Dockerfile
+# pins from the Ubuntu snapshot. The record names python3 and the interpreter's package, which
+# security updates move while python3 stays.
+PYTHON3_PACKAGES = {
+    "python3": "3.12.3-0ubuntu2.1",
+    "python3-minimal": "3.12.3-0ubuntu2.1",
+    "libpython3-stdlib": "3.12.3-0ubuntu2.1",
+    "python3.12": "3.12.3-1ubuntu0.18",
+    "python3.12-minimal": "3.12.3-1ubuntu0.18",
+    "libpython3.12-minimal": "3.12.3-1ubuntu0.18",
+    "libpython3.12-stdlib": "3.12.3-1ubuntu0.18",
+    "libexpat1": "2.6.1-2ubuntu0.9",
+    "libreadline8t64": "8.2-4build1",
+    "libsqlite3-0": "3.45.1-1ubuntu2.12",
+    "media-types": "10.1.0",
+    "netbase": "6.4",
+    "readline-common": "8.2-4build1",
+}
+PYTHON3_VERSION = PYTHON3_PACKAGES["python3"]
+PYTHON3_INTERPRETER = "python3.12"
 TINYPROXY_VERSION = "1.11.3"
 
 AGENT = "agent"
@@ -107,10 +125,12 @@ UNKNOWN_HOST = "[unknown host]"
 # Files that steer the host's git when copied into a checkout: never copied back.
 GIT_STEERING = frozenset({".gitattributes", ".gitmodules", ".lfsconfig"})
 HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
-# A setting the code passes to a container by value: never a credential, never a variable the
-# sandbox sets itself, and a value of plain characters only.
-SETTING_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-SETTING_VALUE = re.compile(r"[A-Za-z0-9._+-]{1,100}")
+# The settings the code may pass to a container by value, each with the values it may take:
+# nothing else, so never a credential or a variable the sandbox or the image sets. GOTOOLCHAIN
+# is `local` or one exact release, never `auto`, `path` or a `+` form that switches further.
+SETTINGS = {
+    "GOTOOLCHAIN": re.compile(r"local|go1\.[0-9]{1,4}(?:\.[0-9]{1,4}|(?:alpha|beta|rc)[0-9]{1,4})"),
+}
 # A host name or IPv4 address, optionally with a port: what `refused` may report.
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
@@ -295,11 +315,11 @@ def runtime_env(environ: dict[str, str], token: str | None) -> dict[str, str]:
 
 
 def check_settings(settings: dict[str, str]) -> None:
-    """Refuse a setting that isn't a plain name and value, or that the sandbox sets itself."""
-    own = {TOKEN_ENV, "NO_PROXY", "no_proxy", *PROXY_VARIABLES}
+    """Refuse a setting that isn't one the sandbox passes on, with a value it may take."""
     for name, value in settings.items():
-        if not SETTING_NAME.fullmatch(name) or name in own or not SETTING_VALUE.fullmatch(value):
-            raise SandboxError(f"not a setting the sandbox passes on: {name[:64]!r}")
+        allowed = SETTINGS.get(name)
+        if allowed is None or not isinstance(value, str) or not allowed.fullmatch(value):
+            raise SandboxError(f"not a setting the sandbox passes on: {str(name)[:64]!r}")
 
 
 def run_args(
@@ -561,6 +581,11 @@ class Sandbox:
             raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
         return Result(result.returncode, stdout, stderr)
 
+    def withhold(self, values: Iterable[str]) -> None:
+        """Redact these values too from everything the sandbox returns, without giving them to
+        any container: the tokens of an agent step whose tree a verification builds."""
+        self._secrets.update(v for value in values for v in (value, value.strip()) if v.strip())
+
     def proxy_log(self) -> str:
         """The proxy's log, redacted, up to PROXY_LOG_BYTES of each stream. The requests in it
         are the agent's: untrusted text."""
@@ -603,6 +628,11 @@ class Sandbox:
             {"name": "go", "version": GO_VERSION, "image": self.agent.pinned},
             {"name": "dotnet-sdk", "version": DOTNET_SDK_VERSION, "image": self.agent.pinned},
             {"name": "python3", "version": PYTHON3_VERSION, "image": self.agent.pinned},
+            {
+                "name": PYTHON3_INTERPRETER,
+                "version": PYTHON3_PACKAGES[PYTHON3_INTERPRETER],
+                "image": self.agent.pinned,
+            },
             {"name": "tinyproxy", "version": TINYPROXY_VERSION, "image": self.proxy.pinned},
         ]
 

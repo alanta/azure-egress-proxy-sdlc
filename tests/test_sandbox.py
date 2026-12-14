@@ -105,6 +105,15 @@ def test_a_verification_gets_no_credential_and_the_settings_by_value(podman):
         {"HTTPS_PROXY": "http://elsewhere"},
         {"NO_PROXY": "*"},
         {"GOTOOLCHAIN": "go1.27.5 --privileged"},
+        {"GOTOOLCHAIN": "auto"},
+        {"GOTOOLCHAIN": "path"},
+        {"GOTOOLCHAIN": "go1.27.5+auto"},
+        {"GOTOOLCHAIN": "local+path"},
+        {"GOTOOLCHAIN": "go1.27.5-custom"},
+        {"GITHUB_TOKEN": "ghp_abc"},
+        {"GOPROXY": "direct"},
+        {"GOFLAGS": "-insecure"},
+        {"PATH": "x"},
         {"GOTOOLCHAIN": "$(id)"},
         {"GOTOOLCHAIN": ""},
         {"gotoolchain": "local"},
@@ -235,6 +244,22 @@ def test_the_tools_name_python3_in_the_agent_image(monkeypatch):
         "image": f"localhost/sdlc-agent:abc@sha256:{'1' * 64}",
     }
     assert tools["go"]["image"] == tools["python3"]["image"]
+
+
+@pytest.mark.parametrize("value", ["local", "go1.27.5", "go1.28rc1", "go1.28.0"])
+def test_gotoolchain_takes_local_or_one_release(value):
+    assert f"GOTOOLCHAIN={value}" in options(args(settings={"GOTOOLCHAIN": value}), "--env")
+
+
+def test_withheld_values_are_redacted_without_reaching_a_container(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls, stdout=f"build: {TOKEN}", stderr=TOKEN)
+    box.withhold([TOKEN, " "])
+    result = box.run(tmp_path, ["go", "build"], token=None)
+    assert result == Result(0, "build: [redacted]", "[redacted]")
+    [(argv, kwargs)] = calls
+    assert TOKEN not in " ".join(argv)
+    assert TOKEN not in kwargs["env"].values()
 
 
 def test_a_verification_run_holds_no_token(monkeypatch, tmp_path):
@@ -619,18 +644,12 @@ def test_the_agent_image_uses_the_pinned_versions():
     assert f"claude-code-linux-x64-{sandbox.CLAUDE_CODE_VERSION}.tgz" in dockerfile
     assert re.search(r"[0-9a-f]{128}  /tmp/claude-code\.tgz", dockerfile)
     # python3 and the interpreter's own packages, each at an exact version.
-    packages = dict(re.findall(r"^ +((?:lib)?python3[\w.-]*)=(\S+) \\$", dockerfile, re.M))
+    # Every package the apt layer adds, each at an exact version, from a fixed snapshot.
+    packages = dict(re.findall(r"^ +([a-z0-9][\w.+-]*)=(\S+) \\$", dockerfile, re.M))
+    assert packages == sandbox.PYTHON3_PACKAGES
     assert packages["python3"] == sandbox.PYTHON3_VERSION
-    assert set(packages) == {
-        "python3",
-        "python3-minimal",
-        "libpython3-stdlib",
-        "python3.12",
-        "python3.12-minimal",
-        "libpython3.12-minimal",
-        "libpython3.12-stdlib",
-    }
-    assert "install --yes --no-install-recommends" in dockerfile
+    assert re.search(r"^ARG UBUNTU_SNAPSHOT=[0-9]{8}T[0-9]{6}Z$", dockerfile, re.M)
+    assert dockerfile.count('--snapshot "$UBUNTU_SNAPSHOT"') == 2
     for variable in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"):
         assert f"{variable}=1" in dockerfile
     assert "ANTHROPIC" not in dockerfile

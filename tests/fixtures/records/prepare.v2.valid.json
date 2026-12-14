@@ -38,6 +38,11 @@
       "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
     },
     {
+      "name": "python3.12",
+      "version": "3.12.3-1ubuntu0.18",
+      "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
       "name": "tinyproxy",
       "version": "1.11.3",
       "image": "localhost/sdlc-proxy:0123456789abcdef@sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"

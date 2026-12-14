@@ -50,6 +50,7 @@ def toolchain(
         if value is None or (directive == "toolchain" and value == DEFAULT):
             continue
         version = value if directive == "go" else value.removeprefix("go")
+        # gover reads at most nine digits a number, so a release here is at most ~40 characters.
         found = gover.directive_key(directive, value)
         if found is None or found[1] < 0:
             return Toolchain(None, f"the {directive} directive {_shown(value)} isn't a Go version")
@@ -58,12 +59,16 @@ def toolchain(
         asks.append((release, directive, value))
     if not asks:
         return Toolchain(LOCAL)
-    release, directive, value = max(asks, key=lambda ask: gover.key(ask[0]) or ())
-    if (gover.key(release) or ()) <= (gover.key(local) or ()):
+    highest = max(gover.key(release) or () for release, _, _ in asks)
+    release = next(release for release, _, _ in asks if gover.key(release) == highest)
+    if highest <= (gover.key(local) or ()):
         return Toolchain(LOCAL)
-    if not any((directive, value) == (d, v) for d, v in accepted):
+    # Any directive that asks for the release may be the accepted one.
+    accepted = set(accepted)
+    if not any((d, v) in accepted for r, d, v in asks if gover.key(r) == highest):
         return Toolchain(
-            None, f"go{release} isn't a release the check accepted for this change or its base"
+            None,
+            f"go{release} isn't a release the check accepted for this change or its base",
         )
     return Toolchain(f"go{release}")
 
