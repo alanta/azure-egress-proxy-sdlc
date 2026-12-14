@@ -1,0 +1,15 @@
+// Trial verification policy for alanta/azure-egress-proxy. It stands in for the subject's
+// .github/update-verify.json5 (`sdlc prepare --trial-verify`) until the maintainer adopts one.
+// Each check runs in the sandbox, without a credential, when a changed path matches its globs,
+// with every file its command names taken from the scanned commit.
+{
+  checks: [
+    {
+      // The subject's CI job "Check Go toolchain consistency": go.mod, the golang images and
+      // the setup-go steps must be on one Go line.
+      name: "Go toolchain consistency",
+      run: ["python3", "scripts/ci/check-go-toolchain.py"],
+      paths: ["proxy/go.mod", "**/Dockerfile*", ".github/workflows/**"],
+    },
+  ],
+}

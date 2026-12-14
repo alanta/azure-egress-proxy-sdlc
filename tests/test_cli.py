@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from sdlc import verify_policy
 from sdlc.cli import main
 from sdlc.coverage import gaps as coverage_gaps
 from sdlc.record import validate_record
@@ -865,8 +866,56 @@ def prepare_tokens(offline_scan, monkeypatch):
     # No PR of a unit was closed: GitHub isn't reached in these tests, and a listing that
     # fails would leave every unit alone (tests/test_closed.py).
     monkeypatch.setattr(closed, "respected", lambda *args: None)
+    # The fake checkout isn't a git repository: the subject declares no verification checks.
+    monkeypatch.setattr(verify_policy, "load_at", lambda *args: verify_policy.NO_POLICY)
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
+
+
+def test_prepare_with_a_trial_verification_policy_gives_it_to_the_run(
+    prepare_tokens, monkeypatch, tmp_path
+):
+    from sdlc import cli
+
+    seen = []
+    monkeypatch.setattr(cli.preparing, "prepare_units", lambda path, run, entries: seen.append(run))
+    trial = Path(__file__).parents[1] / "policies" / "azure-egress-proxy.verify.json5"
+    assert main(["prepare", "--repo", "alanta/demo", "--trial-verify", str(trial)]) == 0
+    [run] = seen
+    assert run.verification_policy.source == {"source": "trial", "path": str(trial)}
+    assert [c.name for c in run.verification_policy.checks] == ["Go toolchain consistency"]
+
+
+def test_prepare_with_a_bad_trial_verification_policy_scans_nothing(
+    prepare_tokens, tmp_path, capsys
+):
+    trial = tmp_path / "verify.json5"
+    trial.write_text('{checks: [], schedule: "daily"}')
+    assert main(["prepare", "--repo", "alanta/demo", "--trial-verify", str(trial)]) == 1
+    err = capsys.readouterr().err
+    assert "unknown keys: ['schedule']" in err
+    assert "nothing was scanned or written" in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_prepare_with_a_bad_subject_verification_policy_applies_nothing(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc import cli
+
+    def bad(checkout, commit):
+        raise verify_policy.VerifyPolicyError(
+            f"verification policy {verify_policy.POLICY_PATH} at {commit}, check 1 has "
+            "unknown keys: ['shell']"
+        )
+
+    applied = []
+    monkeypatch.setattr(verify_policy, "load_at", bad)
+    monkeypatch.setattr(cli.preparing, "prepare_units", lambda *args, **kw: applied.append(1))
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert applied == []
+    assert "unknown keys: ['shell']" in capsys.readouterr().err
+    assert not list(tmp_path.rglob("prepare.json"))
 
 
 def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch, tmp_path):

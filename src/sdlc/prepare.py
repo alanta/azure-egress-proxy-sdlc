@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, closed, deliver, derive, repair
+from sdlc import agent, branch, check, ci, closed, deliver, derive, repair, verify_policy
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import (
@@ -144,6 +144,8 @@ class Run:
     agent_runner: agent.Runner = agent.run_in_sandbox
     agent_units: frozenset[str] | None = None
     max_agent_units: int = MAX_AGENT_UNITS
+    # The checks the subject declares for verification, read before anything is applied.
+    verification_policy: verify_policy.VerifyPolicy = verify_policy.NO_POLICY
     # How a repair downloads a failed job's log from the signed URL GitHub redirects to.
     download: repair.Download = repair.download
     # Where git fetches the subject from, for the head of a PR the maintainer closed.

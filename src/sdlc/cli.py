@@ -26,6 +26,7 @@ from sdlc import (
     policy,
     renovate,
     selection,
+    verify_policy,
 )
 from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
@@ -90,6 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
         prepare.add_argument(name, **option, help=scan_help[name])
     prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    prepare.add_argument(
+        "--trial-verify",
+        type=Path,
+        help="Verification policy to use instead of the subject's "
+        f"{verify_policy.POLICY_PATH} at the scanned commit (JSON5).",
+    )
     prepare.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
     prepare.add_argument(
         "--fork-account",
@@ -137,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             args.fork_account,
             agent_units,
             args.max_agent_units,
+            args.trial_verify,
         )
     return 2
 
@@ -155,6 +163,7 @@ def prepare(
     fork_account: str,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
+    trial_verify: Path | None = None,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -175,6 +184,13 @@ def prepare(
             file=sys.stderr,
         )
         return 1
+    if trial_verify is not None:
+        # A trial policy that can't be read fails the run before anything is scanned.
+        try:
+            verify_policy.load_trial(trial_verify)
+        except verify_policy.VerifyPolicyError as error:
+            print(f"error: {error}; nothing was scanned or written.", file=sys.stderr)
+            return 1
     scanned = run_scan(repository, ref, trial_policy, out)
     record_path, record = scanned.record_path, scanned.record
     if scanned.code or record_path is None or record is None:
@@ -201,6 +217,7 @@ def prepare(
             gone,
             agent_units,
             max_agent_units,
+            trial_verify,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
@@ -276,6 +293,7 @@ def prepare_units(
     gone: dict,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
+    trial_verify: Path | None = None,
 ) -> list[str]:
     """Take each unit the scan selected through apply, check and delivery, adding its entry
     to `entries`, then close the PRs of units that are gone, updating `gone`; return the
@@ -293,6 +311,8 @@ def prepare_units(
     )
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
+        # Strictly, from the scanned commit or the trial file, before anything is applied.
+        run.verification_policy = verify_policy.load(path, revision.commit, trial_verify)
         preparing.prepare_units(path, run, entries=entries)
         gone.update(closing.close_gone(path, run))
     for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):

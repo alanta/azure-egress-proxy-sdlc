@@ -1,0 +1,210 @@
+"""The subject's verification policy: the checks it declares for verification (design decision 6).
+
+The policy is a JSON5 file with one key, `checks`: a list of checks, each with
+- `name`: what the record and the report call it;
+- `run`: the command as an argument list, which runs without a shell;
+- `paths`: globs, relative to the checkout's root, of the paths whose change runs the check;
+- `directory` (optional): where it runs, relative to the checkout's root.
+
+It is read from the subject at the scanned commit, as `.github/update-verify.json5`, never from a
+branch, so a change can't rewrite the checks that judge it; or from a trial file
+(`--trial-verify`), as `--trial-policy` stands in for the update policy. It is read strictly:
+an unknown key, a wrong type or a glob this module can't match fails the run before anything is
+applied, instead of a check being skipped by guesswork.
+
+Globs match a whole path, `/`-separated: `*` and `?` match within one path segment, and a `**`
+segment matches any number of segments, none included: `**/Dockerfile*` matches `Dockerfile`
+and `proxy/Dockerfile.dev`, and `.github/workflows/**` everything under that directory.
+"""
+
+import re
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import json5
+
+from sdlc.subject import SubjectError, _git
+
+POLICY_PATH = ".github/update-verify.json5"
+KEYS = {"checks"}
+CHECK_KEYS = {"name", "run", "paths", "directory"}
+REQUIRED = ("name", "run", "paths")
+# Bounds on what a policy may hold, which the record and the report repeat.
+MAX_CHECKS = 50
+MAX_ARGUMENTS = 50
+MAX_TEXT = 500
+MAX_NAME = 100
+MAX_BYTES = 64 * 1024
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()/:+-]*")
+# What a glob segment may hold: no character classes, braces or negation, which would need a
+# matcher of their own.
+SEGMENT = re.compile(r"[A-Za-z0-9._*?+-]+")
+
+
+class VerifyPolicyError(Exception):
+    """The verification policy can't be read, or holds something the system doesn't follow."""
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    run: tuple[str, ...]
+    paths: tuple[str, ...]
+    directory: str | None = None
+
+    def matches(self, path: str) -> bool:
+        """Whether a changed path, relative to the checkout's root, runs this check."""
+        return any(glob_matches(pattern, path) for pattern in self.paths)
+
+
+@dataclass(frozen=True)
+class VerifyPolicy:
+    source: dict[str, str]  # {"source": "subject" | "trial" | "none", "path": ...}
+    checks: tuple[Check, ...] = ()
+
+
+NO_POLICY = VerifyPolicy({"source": "none"})
+
+
+def load_trial(path: Path) -> VerifyPolicy:
+    """The policy in a trial file."""
+    where = str(path)
+    if not path.is_file():
+        raise VerifyPolicyError(f"trial verification policy {where} doesn't exist")
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise VerifyPolicyError(
+            f"trial verification policy {where} can't be read: {error}"
+        ) from error
+    return VerifyPolicy({"source": "trial", "path": where}, parse(data, where))
+
+
+def load_at(checkout: Path, commit: str) -> VerifyPolicy:
+    """The policy at a commit of the checkout, as git holds it: whatever the working tree or a
+    branch says. No policy file is no declared checks."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise VerifyPolicyError(f"{commit[:60]!r} isn't a full commit hash")
+    try:
+        listed = _git("ls-tree", "-z", commit, "--", POLICY_PATH, cwd=checkout)
+    except SubjectError as error:
+        raise VerifyPolicyError(f"can't read {POLICY_PATH} at {commit}: {error}") from error
+    if not listed:
+        return NO_POLICY
+    mode, kind, _ = listed.split(" ", 2)
+    if kind != "blob" or mode not in ("100644", "100755"):
+        raise VerifyPolicyError(f"{POLICY_PATH} at {commit} isn't a regular file")
+    try:
+        text = _git("show", f"{commit}:{POLICY_PATH}", cwd=checkout)
+    except (SubjectError, ValueError) as error:
+        raise VerifyPolicyError(f"can't read {POLICY_PATH} at {commit}: {error}") from error
+    source = {"source": "subject", "path": POLICY_PATH}
+    return VerifyPolicy(source, parse(text.encode(), f"{POLICY_PATH} at {commit}"))
+
+
+def load(checkout: Path, commit: str, trial: Path | None) -> VerifyPolicy:
+    """The trial policy when there is one, else the subject's at the scanned commit."""
+    return load_trial(trial) if trial is not None else load_at(checkout, commit)
+
+
+def parse(data: bytes, where: str) -> tuple[Check, ...]:
+    """The checks of a policy file's content, read strictly."""
+    if len(data) > MAX_BYTES:
+        raise VerifyPolicyError(f"verification policy {where} is over {MAX_BYTES} bytes")
+    try:
+        config = json5.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise VerifyPolicyError(f"verification policy {where} can't be parsed: {error}") from error
+    if not isinstance(config, dict):
+        raise VerifyPolicyError(f"verification policy {where} isn't an object")
+    unknown = sorted(str(key)[:40] for key in config if key not in KEYS)
+    if unknown:
+        raise VerifyPolicyError(f"verification policy {where} has unknown keys: {unknown}")
+    checks = config.get("checks", [])
+    if not isinstance(checks, list) or len(checks) > MAX_CHECKS:
+        raise VerifyPolicyError(
+            f"verification policy {where}: checks isn't a list of at most {MAX_CHECKS}"
+        )
+    parsed = tuple(_check(check, f"{where}, check {i + 1}") for i, check in enumerate(checks))
+    names = [check.name for check in parsed]
+    if len(set(names)) != len(names):
+        raise VerifyPolicyError(f"verification policy {where} names a check twice")
+    return parsed
+
+
+def _check(check: Any, where: str) -> Check:
+    if not isinstance(check, dict):
+        raise VerifyPolicyError(f"{where} isn't an object")
+    unknown = sorted(str(key)[:40] for key in check if key not in CHECK_KEYS)
+    if unknown:
+        raise VerifyPolicyError(f"{where} has unknown keys: {unknown}")
+    missing = [key for key in REQUIRED if key not in check]
+    if missing:
+        raise VerifyPolicyError(f"{where} has no {', '.join(missing)}")
+    name = check["name"]
+    if not isinstance(name, str) or len(name) > MAX_NAME or not NAME.fullmatch(name):
+        raise VerifyPolicyError(f"{where}: name isn't a plain name of at most {MAX_NAME}")
+    run = _strings(check["run"], f"{where}: run", MAX_ARGUMENTS)
+    paths = _strings(check["paths"], f"{where}: paths", MAX_ARGUMENTS)
+    for pattern in paths:
+        if not _valid_glob(pattern):
+            raise VerifyPolicyError(f"{where}: {pattern[:80]!r} isn't a glob the system matches")
+    directory = check.get("directory")
+    if directory is not None and not (
+        isinstance(directory, str) and len(directory) <= MAX_TEXT and _relative(directory)
+    ):
+        raise VerifyPolicyError(f"{where}: directory isn't a path inside the checkout")
+    return Check(name, run, paths, directory)
+
+
+def _strings(value: Any, where: str, most: int) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not 0 < len(value) <= most
+        or not all(isinstance(v, str) and 0 < len(v) <= MAX_TEXT and "\0" not in v for v in value)
+    ):
+        raise VerifyPolicyError(f"{where} isn't a list of 1 to {most} non-empty strings")
+    return tuple(value)
+
+
+def _relative(path: str) -> bool:
+    """Whether a path is relative, `/`-separated and stays inside the checkout."""
+    parts = path.split("/")
+    return (
+        bool(path)
+        and "\\" not in path
+        and "\0" not in path
+        and not path.startswith("/")
+        and all(part not in ("", ".", "..") for part in parts)
+    )
+
+
+def _valid_glob(pattern: str) -> bool:
+    return _relative(pattern) and all(
+        part == "**" or ("**" not in part and SEGMENT.fullmatch(part))
+        for part in pattern.split("/")
+    )
+
+
+@cache
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    regex = ""
+    parts = pattern.split("/")
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        if part == "**":
+            regex += ".*" if last else "(?:[^/]+/)*"
+            continue
+        regex += "".join(
+            "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part
+        )
+        if not last:
+            regex += "/"
+    return re.compile(regex)
+
+
+def glob_matches(pattern: str, path: str) -> bool:
+    """Whether a `/`-separated path relative to the checkout's root matches a policy glob."""
+    return bool(_glob_regex(pattern).fullmatch(PurePosixPath(path).as_posix()))
