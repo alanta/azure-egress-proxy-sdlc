@@ -16,6 +16,33 @@
     "value": "2026-12-03",
     "source": "option"
   },
+  "tools": [
+    {
+      "name": "claude-code",
+      "version": "2.1.336",
+      "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "name": "go",
+      "version": "1.27.4",
+      "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "name": "dotnet-sdk",
+      "version": "10.0.404",
+      "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "name": "python3",
+      "version": "3.12.3-0ubuntu2.1",
+      "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "name": "tinyproxy",
+      "version": "1.11.3",
+      "image": "localhost/sdlc-proxy:0123456789abcdef@sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+    }
+  ],
   "units": [
     {
       "name": "go-proxy",

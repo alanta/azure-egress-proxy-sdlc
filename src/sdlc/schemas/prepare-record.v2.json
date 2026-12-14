@@ -12,6 +12,7 @@
     "fork",
     "prepared_at",
     "date",
+    "tools",
     "units",
     "integration",
     "release_pr",
@@ -97,6 +98,34 @@
             "option"
           ],
           "description": "The scan's date, or --date."
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "description": "The sandbox's tools this run used, for its agent steps and verifications, each with the image that holds it, pinned by digest: Claude Code, Go, the .NET SDK and the python3 package in the agent image, and tinyproxy in the proxy image. Empty when the run started no sandbox.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version",
+          "image"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "@sha256:[0-9a-f]{64}$"
+          }
         }
       }
     },

@@ -88,6 +88,42 @@ def test_the_token_goes_by_name_only(podman):
 
 
 @pytest.mark.parametrize("podman", [True, False])
+def test_a_verification_gets_no_credential_and_the_settings_by_value(podman):
+    argv = args(podman, token=False, settings={"GOTOOLCHAIN": "go1.27.5"})
+    envs = options(argv, "--env")
+    assert TOKEN_ENV not in envs
+    assert not [e for e in envs if e.startswith(TOKEN_ENV)]
+    assert "GOTOOLCHAIN=go1.27.5" in envs
+    # The settings come before the image and the command.
+    assert argv.index("GOTOOLCHAIN=go1.27.5") < argv.index("0" * 64)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {TOKEN_ENV: "x"},
+        {"HTTPS_PROXY": "http://elsewhere"},
+        {"NO_PROXY": "*"},
+        {"GOTOOLCHAIN": "go1.27.5 --privileged"},
+        {"GOTOOLCHAIN": "$(id)"},
+        {"GOTOOLCHAIN": ""},
+        {"gotoolchain": "local"},
+        {"GO TOOLCHAIN": "local"},
+    ],
+)
+def test_a_setting_that_isnt_plain_is_refused(settings):
+    with pytest.raises(SandboxError, match="not a setting"):
+        args(settings=settings)
+
+
+def test_a_runtime_without_a_token_has_none(monkeypatch):
+    monkeypatch.setenv("SDLC_GITHUB_TOKEN", "ghp_secret")
+    env = runtime_env(dict(os.environ), None)
+    assert TOKEN_ENV not in env
+    assert "SDLC_GITHUB_TOKEN" not in env
+
+
+@pytest.mark.parametrize("podman", [True, False])
 def test_the_container_is_locked_down(podman):
     argv = args(podman)
     assert options(argv, "--network") == ["sdlc-sandbox-test"]
@@ -187,6 +223,30 @@ def test_a_run_puts_the_token_in_the_environment_only(monkeypatch, tmp_path):
     assert "ANTHROPIC_API_KEY" not in kwargs["env"]
     assert argv[argv.index("--network") + 1] == box.internal
     assert "1" * 64 in argv
+
+
+def test_the_tools_name_python3_in_the_agent_image(monkeypatch):
+    box = started(monkeypatch, [])
+    box.proxy = Image("localhost/sdlc-proxy:abc", "2" * 64)
+    tools = {t["name"]: t for t in box.tools()}
+    assert tools["python3"] == {
+        "name": "python3",
+        "version": sandbox.PYTHON3_VERSION,
+        "image": f"localhost/sdlc-agent:abc@sha256:{'1' * 64}",
+    }
+    assert tools["go"]["image"] == tools["python3"]["image"]
+
+
+def test_a_verification_run_holds_no_token(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    result = box.run(tmp_path, ["go", "version"], token=None, settings={"GOTOOLCHAIN": "local"})
+    assert result == Result(0, "out", "")
+    [(argv, kwargs)] = calls
+    assert TOKEN_ENV not in kwargs["env"]
+    assert TOKEN_ENV not in argv
+    assert "GOTOOLCHAIN=local" in argv
 
 
 def test_a_run_needs_a_token_and_a_started_sandbox(monkeypatch, tmp_path):
@@ -558,6 +618,19 @@ def test_the_agent_image_uses_the_pinned_versions():
     assert native.GO_IMAGE.split(":")[1].split("-")[0] == sandbox.GO_VERSION.rsplit(".", 1)[0]
     assert f"claude-code-linux-x64-{sandbox.CLAUDE_CODE_VERSION}.tgz" in dockerfile
     assert re.search(r"[0-9a-f]{128}  /tmp/claude-code\.tgz", dockerfile)
+    # python3 and the interpreter's own packages, each at an exact version.
+    packages = dict(re.findall(r"^ +((?:lib)?python3[\w.-]*)=(\S+) \\$", dockerfile, re.M))
+    assert packages["python3"] == sandbox.PYTHON3_VERSION
+    assert set(packages) == {
+        "python3",
+        "python3-minimal",
+        "libpython3-stdlib",
+        "python3.12",
+        "python3.12-minimal",
+        "libpython3.12-minimal",
+        "libpython3.12-stdlib",
+    }
+    assert "install --yes --no-install-recommends" in dockerfile
     for variable in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"):
         assert f"{variable}=1" in dockerfile
     assert "ANTHROPIC" not in dockerfile

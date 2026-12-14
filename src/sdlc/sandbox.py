@@ -12,6 +12,8 @@ A sandbox is two networks and the proxy:
 The agent's container gets the proxy in every proxy variable, and one credential: the Claude
 token, as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name so its value is never on a command line.
 Nothing else of the host's environment, no GitHub token and no `ANTHROPIC_API_KEY` reach it.
+A verification's container (design decision 6) gets no credential at all, not even that one.
+Either may be given plain settings that the code chose, such as `GOTOOLCHAIN`, by value.
 It resolves no names: the internal network's DNS server doesn't forward, and the proxy
 resolves the allowlisted hosts. Its /etc/hosts is a fixed file that names only localhost, so
 nothing of the host's own /etc/hosts reaches it. Its only other mount is the workspace: a
@@ -59,6 +61,8 @@ from sdlc.subject import SubjectError, _git, child_env
 CLAUDE_CODE_VERSION = "2.1.336"
 GO_VERSION = "1.27.4"
 DOTNET_SDK_VERSION = "10.0.404"
+# The Ubuntu package of python3 that the agent image pins, with the interpreter's own packages.
+PYTHON3_VERSION = "3.12.3-0ubuntu2.1"
 TINYPROXY_VERSION = "1.11.3"
 
 AGENT = "agent"
@@ -103,6 +107,10 @@ UNKNOWN_HOST = "[unknown host]"
 # Files that steer the host's git when copied into a checkout: never copied back.
 GIT_STEERING = frozenset({".gitattributes", ".gitmodules", ".lfsconfig"})
 HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
+# A setting the code passes to a container by value: never a credential, never a variable the
+# sandbox sets itself, and a value of plain characters only.
+SETTING_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+SETTING_VALUE = re.compile(r"[A-Za-z0-9._+-]{1,100}")
 # A host name or IPv4 address, optionally with a port: what `refused` may report.
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
@@ -277,12 +285,21 @@ def ensure_image(runtime: str, name: str) -> Image:
     return Image(tag, image_id)
 
 
-def runtime_env(environ: dict[str, str], token: str) -> dict[str, str]:
-    """The environment of the runtime's own process: ours without credentials, plus the token
-    under the one name the container is given."""
+def runtime_env(environ: dict[str, str], token: str | None) -> dict[str, str]:
+    """The environment of the runtime's own process: ours without credentials, plus the token,
+    when there is one, under the one name the container is given."""
     env = child_env(environ)
-    env[TOKEN_ENV] = token
+    if token is not None:
+        env[TOKEN_ENV] = token
     return env
+
+
+def check_settings(settings: dict[str, str]) -> None:
+    """Refuse a setting that isn't a plain name and value, or that the sandbox sets itself."""
+    own = {TOKEN_ENV, "NO_PROXY", "no_proxy", *PROXY_VARIABLES}
+    for name, value in settings.items():
+        if not SETTING_NAME.fullmatch(name) or name in own or not SETTING_VALUE.fullmatch(value):
+            raise SandboxError(f"not a setting the sandbox passes on: {name[:64]!r}")
 
 
 def run_args(
@@ -298,12 +315,16 @@ def run_args(
     command: list[str],
     uid: int,
     gid: int,
+    token: bool = True,
+    settings: dict[str, str] | None = None,
 ) -> list[str]:
     """The command line that runs a command in the agent's container.
 
-    It holds no secret: the token goes by name, from the runtime's environment. `hosts` is
-    the file that becomes the container's /etc/hosts.
+    It holds no secret: the token goes by name, from the runtime's environment, and only when
+    `token` says so. `settings` are plain values the code chose. `hosts` is the file that
+    becomes the container's /etc/hosts.
     """
+    check_settings(settings or {})
     args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
     # The internal network's DNS server doesn't forward: podman's aardvark serves only the
     # network's container names for an `--internal` network. Under podman, resolv.conf
@@ -331,7 +352,10 @@ def run_args(
     for variable in PROXY_VARIABLES:
         args += ["--env", f"{variable}={proxy_url}"]
     args += ["--env", f"NO_PROXY={NO_PROXY}", "--env", f"no_proxy={NO_PROXY}"]
-    args += ["--env", TOKEN_ENV]
+    for name, value in sorted((settings or {}).items()):
+        args += ["--env", f"{name}={value}"]
+    if token:
+        args += ["--env", TOKEN_ENV]
     return [*args, image, *command]
 
 
@@ -470,18 +494,28 @@ class Sandbox:
         return problems
 
     def run(
-        self, workspace: Path, command: list[str], *, token: str, timeout: float | None = None
+        self,
+        workspace: Path,
+        command: list[str],
+        *,
+        token: str | None,
+        timeout: float | None = None,
+        settings: dict[str, str] | None = None,
     ) -> Result:
         """Run a command in a fresh agent container on the workspace, and return what it did.
 
-        A non-zero exit is a result, not an error; a container that couldn't run or ran out
-        of time is a SandboxError, which carries none of the container's output.
+        With `token` None, as for verification, the container gets no credential at all.
+        `settings` are plain values the code chose, such as `GOTOOLCHAIN`. A non-zero exit is
+        a result, not an error; a container that couldn't run or ran out of time is a
+        SandboxError, which carries none of the container's output.
         """
         if self.agent is None or not self.proxy_url:
             raise SandboxError("the sandbox isn't started")
-        if not token.strip():
+        if token is not None and not token.strip():
             raise SandboxError("no Claude token for the sandbox")
-        self._secrets.update({token, token.strip()})
+        check_settings(settings or {})
+        if token is not None:
+            self._secrets.update({token, token.strip()})
         self._runs += 1
         name = f"sdlc-agent-{self._suffix}-{self._runs}"
         args = run_args(
@@ -496,6 +530,8 @@ class Sandbox:
             command=command,
             uid=os.getuid(),
             gid=os.getgid(),
+            token=token is not None,
+            settings=settings,
         )
         self._created.append(("container", name))
         try:
@@ -566,6 +602,7 @@ class Sandbox:
             {"name": "claude-code", "version": CLAUDE_CODE_VERSION, "image": self.agent.pinned},
             {"name": "go", "version": GO_VERSION, "image": self.agent.pinned},
             {"name": "dotnet-sdk", "version": DOTNET_SDK_VERSION, "image": self.agent.pinned},
+            {"name": "python3", "version": PYTHON3_VERSION, "image": self.agent.pinned},
             {"name": "tinyproxy", "version": TINYPROXY_VERSION, "image": self.proxy.pinned},
         ]
 

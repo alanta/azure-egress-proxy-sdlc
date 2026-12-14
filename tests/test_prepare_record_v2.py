@@ -468,6 +468,18 @@ def a_permissions_escalation(r):
             "'stopped' is a required property",
         ),
         (
+            "a verification in an image the tools don't name",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(
+                image="localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
+            ),
+            "$.tools: no python3 named for the image localhost/sdlc-agent:0123456789abcdef",
+        ),
+        (
+            "tools without python3",
+            lambda r: r["tools"].pop(3),
+            "$.tools: no python3 named for the image ghcr.io/alanta/sdlc-agent@sha256:",
+        ),
+        (
             "a refusals_unknown unit whose agent step's proxy log was read",
             lambda r: unit(r, "lifecycle-golang-1.24")["steps"][0].update(refused_hosts=[]),
             "yet the last step of this run isn't an agent step that says so",

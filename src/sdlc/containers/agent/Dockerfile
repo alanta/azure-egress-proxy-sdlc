@@ -1,6 +1,7 @@
-# The agent's sandbox image (design decision 5): Claude Code, with the .NET SDK and the Go
-# toolchain the subject builds with. Every base is pinned by digest, and Claude Code by
-# version and the SHA-512 of its npm package, so this file names everything the image holds.
+# The agent's sandbox image (design decision 5): Claude Code, with the .NET SDK, the Go
+# toolchain the subject builds with, and python3; verification runs in it too. Every base is
+# pinned by digest, Claude Code by version and the SHA-512 of its npm package, and the Python
+# packages by exact version, so this file names everything the image adds.
 # The system tags the image with a hash of this directory (src/sdlc/sandbox.py).
 
 # The Go toolchain: the release of native.py's golang:1.27-alpine, built for glibc.
@@ -16,8 +17,23 @@ RUN curl -fsSL -o /tmp/claude-code.tgz \
     && tar -xzf /tmp/claude-code.tgz -C /tmp package/claude \
     && install -m 0755 /tmp/package/claude /usr/local/bin/claude
 
-# The .NET SDK image of native.py, which also brings git and curl.
+# The .NET SDK image of native.py, which also brings git and curl. Its base is Ubuntu 24.04.
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d
+
+# python3 for the subject's declared checks, such as scripts/ci/check-go-toolchain.py: the
+# distribution's packages, each Python one at its exact version (sandbox.PYTHON3_VERSION). When
+# the archive no longer has a version, the build fails, and the pins move by hand.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        python3=3.12.3-0ubuntu2.1 \
+        python3-minimal=3.12.3-0ubuntu2.1 \
+        libpython3-stdlib=3.12.3-0ubuntu2.1 \
+        python3.12=3.12.3-1ubuntu0.18 \
+        python3.12-minimal=3.12.3-1ubuntu0.18 \
+        libpython3.12-minimal=3.12.3-1ubuntu0.18 \
+        libpython3.12-stdlib=3.12.3-1ubuntu0.18 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=claude /usr/local/bin/claude /usr/local/bin/claude
 

@@ -57,7 +57,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 5. Verification
 
-- [ ] 5.1 Add `python3` to the agent image, pinned to its Debian package version, and set the Go toolchain per module from the code (decision 6; the maintainer's decisions 2 and 3). Verify against the built image:
+- [ ] 5.1 Add `python3` to the agent image, pinned to its exact package version, and set the Go toolchain per module from the code (decision 6; the maintainer's decisions 2 and 3). Verify against the built image:
   - in a container without any token, `go build ./...` of a module with `go 1.27.5` that the check accepted runs with go1.27.5, fetched through the proxy;
   - a module asking for a version the code didn't accept doesn't fetch it, and the result names the version;
   - `python3 --version` runs; `curl https://example.com` still fails;

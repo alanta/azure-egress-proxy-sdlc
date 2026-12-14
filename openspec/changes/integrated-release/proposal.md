@@ -61,7 +61,7 @@ It builds on `end-to-end-update`, which hasn't been archived yet.
   - the agent's prompts;
   - `scan-record.v4` and the next prepare record version.
 - **Fork settings:** Actions enabled on both forks with the guard of design decision 8, applied once and checked by every run. No new token scope: the machine account's classic token already covers pushing, PRs inside its fork and dispatching a workflow there.
-- **Sandbox image:** `python3` for the subject's scripts, pinned to its exact Debian version, and the exact Go release the check accepted for a module, set by the code and fetched through the module proxy (the maintainer's decisions in design.md). The allowlist doesn't change.
+- **Sandbox image:** `python3` for the subject's scripts, pinned to its exact package version, and the exact Go release the check accepted for a module, set by the code and fetched through the module proxy (the maintainer's decisions in design.md). The allowlist doesn't change.
 - **Policy:** a trial verification policy, `policies/azure-egress-proxy.verify.json5`, which declares `scripts/ci/check-go-toolchain.py`. It stands in for `.github/update-verify.json5` in the subject until the maintainer adopts one.
 - **Subject:**
   - one release PR from `sdlc/release` replaces the draft PRs per unit; the factory's open unit PRs are closed, naming the release PR;

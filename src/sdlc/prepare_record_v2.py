@@ -71,7 +71,29 @@ def consistency_problems(record: dict[str, Any]) -> list[str]:
     problems += _escalation_problems(record)
     problems += _release_problems(record)
     problems += _spending_problems(record)
+    problems += _tools_problems(record)
     return problems
+
+
+def _tools_problems(record: dict[str, Any]) -> list[str]:
+    """Each image this run's agent steps and verifications used is named in the tools, with the
+    Go and the python3 package it holds."""
+    used = {s["image"] for s in agent_steps(record)}
+    repair = record["integration"].get("repair", {})
+    for holder in [*record["units"], repair, *(u.get("repair", {}) for u in record["units"])]:
+        for verification in (
+            holder.get("verification"),
+            holder.get("before", {}).get("verification"),
+        ):
+            if verification is not None:
+                used.add(verification["image"])
+    named = {(t["name"], t["image"]) for t in record["tools"]}
+    return [
+        f"$.tools: no {tool} named for the image {image}"
+        for image in sorted(used)
+        for tool in ("go", "python3")
+        if (tool, image) not in named
+    ]
 
 
 def _pr_problems(record: dict[str, Any]) -> list[str]:
