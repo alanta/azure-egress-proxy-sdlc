@@ -20,7 +20,7 @@ Each run SHALL derive its escalations from the prepare record alone, each with i
 
 ### Requirement: Hold new tools and supply chain changes
 
-A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it. When the sandbox proxy's log can't be read, the hosts it refused SHALL be unknown, never taken as none: the unit SHALL NOT join the integration in this run, and SHALL get no marker, so that a later run tries again.
+A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have, a module added transitively excepted; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it. When the sandbox proxy's log can't be read, the hosts it refused SHALL be unknown, never taken as none: the unit SHALL NOT join the integration in this run, and SHALL get no marker, so that a later run tries again.
 
 #### Scenario: The agent adds a package
 
@@ -48,7 +48,14 @@ A permissions escalation SHALL be raised, and nothing SHALL be pushed to the for
 
 ### Requirement: Show breaking and functional changes for review
 
-Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, and a path the diff policy flags. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
+Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, a path the diff policy flags, and modules added transitively. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
+
+A module that a change adds transitively (a new `// indirect` requirement, a new go.sum module, a new transitive lock-file package) SHALL NOT hold the unit. Each unit, or integration repair, that adds such modules SHALL give one review item, with the count of distinct modules, a module counted once per ecosystem and name, and their names as evidence. The release PR's body SHALL list them under "Review: supply chain", one line per unit with the count and the names.
+
+#### Scenario: A module comes along transitively
+
+- **WHEN** `gomod-minor-patch`'s `go mod tidy` adds `golang.org/x/sync` as a new `// indirect` requirement and to `go.sum`
+- **THEN** the unit isn't held and joins the integration, one review item names `golang.org/x/sync` with a count of 1, and the release PR's body lists it under "Review: supply chain" on `gomod-minor-patch`'s line
 
 #### Scenario: A lifecycle move
 

@@ -21,7 +21,7 @@ The system SHALL have at most one open release PR on the subject, from `sdlc/rel
 
 ### Requirement: Title and describe the release PR from the record
 
-The release PR's title SHALL be `[needs review] ` when any change in it needs review, then `Update <package> to <version>`, naming the first package among its units' targets in order of package name, the Go directive as `Go`, with `and <n> more` counting the other distinct packages; derived targets SHALL NOT count. Names, versions and the title SHALL be bounded and limited to a safe set of characters. The body SHALL be rendered from the record: each unit with its reasons, evidence, targets and derived targets, who made the change and each "needs review" reason; the validation; the units left out with their outcomes; and the held escalations.
+The release PR's title SHALL be `[needs review] ` when any change in it needs review, then `Update <package> to <version>`, naming the first package among its units' targets in order of package name, the Go directive as `Go`, with `and <n> more` counting the other distinct packages; derived targets SHALL NOT count. Names, versions and the title SHALL be bounded and limited to a safe set of characters. The body SHALL be rendered from the record: each unit with its reasons, evidence, targets and derived targets, who made the change and each "needs review" reason; the modules added transitively, under "Review: supply chain", one line per unit with the count and the names; the validation; the units left out with their outcomes; and the held escalations.
 
 #### Scenario: The title of a release with one module unit
 

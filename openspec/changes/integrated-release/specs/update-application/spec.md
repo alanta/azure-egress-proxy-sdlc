@@ -47,7 +47,7 @@ Each run SHALL build the integration from the commit of `main` that the scan des
 
 ### Requirement: Check every change deterministically
 
-Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, every derived target is at its derived version, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one. The check SHALL work out the derived targets itself, from the Go directive raises it accepts and its own base inventory, and SHALL NOT take them from the applier's record.
+Every change, whoever made it, SHALL be scanned again before it is accepted. It SHALL pass only when every target of the unit is reached, every derived target is at its derived version, and no other declared dependency's version has changed. Transitive entries that the ecosystem's own tools change as a consequence, in lock files, `go.sum` and indirect `go.mod` requirements, MAY change, and the record SHALL list each one, an entry the base doesn't have as added. Such an added entry SHALL NOT fail the check as an added declaration; `update-escalation` lists it for review. The check SHALL work out the derived targets itself, from the Go directive raises it accepts and its own base inventory, and SHALL NOT take them from the applier's record.
 
 The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be the deterministic applier's step, whose only edits are its targets' recorded lines before `go mod tidy` runs and its derived targets' recorded lines after it, and that step SHALL be the change's first. Who made a step SHALL be read from its commit's trailers, which only the host writes: the agent's files are taken back without `.git`, and the host commits them. The `toolchain` directive MAY also be removed, as Go's tooling removes it once it is redundant: only when the same applier step raises `go` in the same file to at least the toolchain's version. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), or an order stricter than it that never takes a lowering for a raise, and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, any other removal of `toolchain`, adding a `go` directive the base didn't have, a move by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and every removal with no new version; a raise or removal SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
 
@@ -64,6 +64,11 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 - **WHEN** the re-scan shows the targets reached, and lock-file entries for transitive packages at new versions
 - **THEN** the change passes the check, and the record lists each transitive change
+
+#### Scenario: The lock refresh adds a transitive module
+
+- **WHEN** the re-scan shows the targets reached, and `go.sum` and a `// indirect` requirement name a module the base doesn't have
+- **THEN** the change passes the check, and the record lists both entries as added transitive changes
 
 #### Scenario: The update needs a newer language version
 

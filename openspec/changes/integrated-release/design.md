@@ -236,7 +236,7 @@ A run whose guard check fails, or can't read a setting, pushes nothing to the fo
 
 And as **readable** (a GitHub Actions check run, whose log can be read) or **unreadable** (any other app, such as Aikido on the subject). A base whose CI can't be read makes every check `base_unknown`. Pending or unknown CI is never acted on.
 
-**The integration repair.** When at least one failed check is readable and not `pre_existing`, and the branch carries no integration repair, the agent gets one repair of the whole integration, with those checks' output (bounded, cleaned, as data) and the others by name and group only. Its result is a group of its own, `Sdlc-Unit: integration` with `Sdlc-Repair: true`, on top of the units. It is checked against the commit below it (no dependency may change, workflows only by the rule) and verified, then pushed, and CI runs again. A repair that fails leaves nothing on the branch; the run goes on to the search.
+**The integration repair.** When at least one failed check is readable and not `pre_existing`, and the branch carries no integration repair, the agent gets one repair of the whole integration, with those checks' output (bounded, cleaned, as data) and the others by name and group only. Its result is a group of its own, `Sdlc-Unit: integration` with `Sdlc-Repair: true`, on top of the units. It is checked against the commit below it (no dependency may change, workflows only by the rule; its go.sum and transitive lock-file entries may move, as mechanical consequences, and a module it adds among them is listed for review as a unit's is, decision 11) and verified, then pushed, and CI runs again. A repair that fails leaves nothing on the branch; the run goes on to the search.
 
 **The search.** When the integration's CI still fails on checks that aren't `pre_existing` (call them the failing set), the run looks for the first prefix that fails them:
 - the scanned commit counts as passing the failing set, since none of it is `pre_existing`;
@@ -262,7 +262,7 @@ The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` n
 
 **Title.** `[needs review] ` when any unit or change in it needs review, then `Update <package> to <version>`, with `and <n> more` when it moves more packages. The package is the first package among all its units' targets in order of package name; derived targets don't count, a package's name is its scan name without the file, and the Go directive is `Go`. Names and versions are cut to 80 characters with any character outside `[A-Za-z0-9._/@:+-]` replaced by `_`, and the title to 200. For example: `[needs review] Update Go to 1.27.5 and 3 more`.
 
-**Body**, rendered from the record through the existing sanitising: each unit with its reasons, evidence, targets and derived targets, who made the change, and each "needs review" reason; the validation (each unit's local verification, the fork's CI run, the dry run and the outputs it built); what was left out, with its outcome; and what is held for the maintainer, by category, pointing to the status issue.
+**Body**, rendered from the record through the existing sanitising: each unit with its reasons, evidence, targets and derived targets, who made the change, and each "needs review" reason; the modules added transitively, under "Review: supply chain", one line per unit with the count and the names (decision 11); the validation (each unit's local verification, the fork's CI run, the dry run and the outputs it built); what was left out, with its outcome; and what is held for the maintainer, by category, pointing to the status issue.
 
 **Breaking and functional changes** stay in the release and are marked: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target and any path the diff policy flags each give a "needs review" reason, listed per unit in the body.
 
@@ -288,8 +288,10 @@ The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` n
 |---|---|---|
 | `supply_chain` | a change adds a declaration (dependency, image, action) its base doesn't have; the sandbox proxy refused a host during the unit's agent step or verification; a module asks for a Go toolchain the guard of decision 6 doesn't allow | the unit |
 | `permissions` | the fork's guard check fails or can't be read (decision 8); the machine token's scopes differ from the expected `repo, workflow` | every push this run |
-| `review` | a unit or change with a "needs review" reason (decision 10) | nothing: listed on the release PR |
+| `review` | a unit or change with a "needs review" reason (decision 10), a module added transitively among them | nothing: listed on the release PR |
 | `spending` | this run's agent spending has reached the cap, or can't be worked out | the unit that needs the agent, for this run |
+
+**Modules added transitively are for review, not held** (maintainer's decision 5 below). A change may add a module that `go mod tidy` or NuGet's restore pulls in: a new `// indirect` requirement, a new go.sum module, a new transitive lock-file package. The check accepts it as a transitive change and lists it with no `from` (decision 5). It is not an added declaration: the unit isn't held and stays in the release. Each unit or integration repair that adds such modules gets one `review` item, with the reason "adds modules transitively", the count of distinct modules (by ecosystem and name, so a module in `go.mod` and `go.sum` counts once) and their names as evidence, and the change gets that "needs review" reason. The release PR's body lists them under "Review: supply chain", one line per unit with its count and names, so a long list stays short and the dashboard can count it.
 
 A refused host is known only when the proxy's log was read: a log that couldn't be read leaves the refused hosts unknown (decision 6), and the unit doesn't join in this run, without a marker or an escalation. After an agent step, that can't show the agent stayed within the allowlist: the unit is recorded as `refusals_unknown`, with the reason, and the next run tries it again; after verification, verification is unknown (decision 4). A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
 
@@ -383,7 +385,7 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 
 ## Open Questions
 
-- **Is a new transitive module an added declaration?** A unit's change may add a module that `go mod tidy` or NuGet's restore pulls in: a new `// indirect` requirement, a go.sum module, a transitive lock-file package. The check accepts it as a transitive change, so decision 11's supply chain hold never sees it. Holding it would hold most updates that bring a new dependency along. This is the maintainer's call (supply chain); until then the behaviour stays, and the check's docstring says so. The integration's repair follows the same rule: its go.sum and transitive lock-file entries may move, as mechanical consequences, and a new module among them is treated as this question decides.
+None.
 
 ## Risks / Trade-offs
 
@@ -411,7 +413,7 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 
 ## Decisions the maintainer took
 
-These fall in ADR-0003's categories, so the maintainer decided them, on 13-Dec-2026, each as the design recommended. The options set aside are kept with the reason.
+These fall in ADR-0003's categories, so the maintainer decided them: the first four on 13-Dec-2026, each as the design recommended, and the fifth on 14-Dec-2026. The options set aside are kept with the reason.
 
 1. **Actions is re-enabled on both forks, with the guard of decision 8** (permissions, repository settings, workflow permissions). Only `ci.yml` and `release.yml` are active; the default token is read-only; Actions can't create or approve PRs; the forks hold no secrets, variables or environments; actions are SHA-pinned where GitHub offers it. Every run checks the guard before it pushes, and pushes nothing when it isn't met.
    - Set aside: keeping Actions off, so that CI first runs on the PR to `main`, which the maintainer ruled out; and the guard without `release.yml`, which leaves "releasable" resting on CI alone.
@@ -425,3 +427,6 @@ These fall in ADR-0003's categories, so the maintainer decided them, on 13-Dec-2
 4. **Agent spending: $5 per prepare run, and at most $1.50 per agent step within it** (spending). A step's budget is the smaller of $1.50 and what is left of the cap, and a step starts only when at least $0.50 is left (decision 11).
    - A step of $5 could spend the whole run's cap on one unit. $1.50 lets a run give the agent at least three full steps, such as one breaking apply, its repair and the integration repair.
    - (`update-escalation` "Hold agent work above the spending cap"; task 7.2.)
+5. **A module added transitively is listed for review, not held** (supply chain). A new `// indirect` requirement, a new go.sum module or a new transitive lock-file package counts as an addition for review: the unit stays in the release, and the release PR lists the new modules under "Review: supply chain", grouped per unit with a count, since the maintainer expects it often (decision 11).
+   - Set aside: holding the unit as an added declaration, which would hold most updates that bring a new dependency along; and accepting it silently, which leaves a new module in the release without anyone being told.
+   - (`update-escalation` "Show breaking and functional changes for review"; `update-application` "Check every change deterministically"; tasks 7.1 and 8.2.)
