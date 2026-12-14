@@ -1559,8 +1559,17 @@ def test_the_same_selection_gives_the_same_order():
     assert record.select(THIRD)["units"] == first["units"]
 
 
-@pytest.mark.parametrize("group", ["integration", "Integration"])
-def test_a_policy_group_named_integration_is_reported_not_prepared(group):
+@pytest.mark.parametrize(
+    ("group", "name", "kept_for"),
+    [
+        ("integration", "integration", "the integration branch and its repair"),
+        ("Integration", "integration", "the integration branch and its repair"),
+        ("base", "base", "the fork's copy of the scanned commit"),
+        ("trial", "trial", "the branch that tests a prefix of the integration"),
+        ("Release", "release", "the release PR's branch"),
+    ],
+)
+def test_a_policy_group_with_a_reserved_name_is_reported_not_prepared(group, name, kept_for):
     record = (
         Record()
         .dependency(PROPS + "Azure.Core", "1.62.0")
@@ -1579,7 +1588,6 @@ def test_a_policy_group_named_integration_is_reported_not_prepared(group):
         "kind": "reserved_name",
         "reason": "batch",
         "dependencies": [PROPS + "Azure.Core", PROPS + "Polly"],
-        "detail": f"The policy's group {group} would be a unit named integration, a name "
-        "reserved for the integration's repair, so it can't be prepared. Rename the group in "
-        "the policy.",
+        "detail": f"The policy's group {group} would be a unit named {name}, a name reserved "
+        f"for {kept_for}, sdlc/{name}, so it can't be prepared. Rename the group in the policy.",
     }

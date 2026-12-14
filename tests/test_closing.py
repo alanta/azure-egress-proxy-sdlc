@@ -302,7 +302,8 @@ def test_a_batch_pr_whose_group_takes_the_reserved_name_is_closed_saying_so(repo
     _, gone = run_whole(repo, fork_path, github, scan)
     [closed] = gone["closed_prs"]
     assert closed["reason"] == (
-        f"no longer selected: {DEP}: its policy group takes the name reserved for the integration"
+        f"no longer selected: {DEP}: its policy group takes a name reserved for the factory's "
+        "own branches"
     )
 
 

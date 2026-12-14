@@ -26,7 +26,7 @@ Selection SHALL give each target a scope: for a Go module, its `go.mod` director
 
 ### Requirement: Order the units
 
-Selection SHALL put its units in one order, decided only from the selection: by their most urgent reason (security, then lifecycle, then batch), then by name. The same selection SHALL always give the same order. No unit SHALL be named `integration`, which is reserved for the integration's repair.
+Selection SHALL put its units in one order, decided only from the selection: by their most urgent reason (security, then lifecycle, then batch), then by name. The same selection SHALL always give the same order. No unit SHALL be named `integration`, `base`, `trial` or `release`, which are reserved for the factory's own branches on the fork, `integration` also for the integration's repair. A policy group with such a name SHALL be reported as not prepared, saying the name is reserved, until it is renamed.
 
 #### Scenario: A security unit and a batch unit
 
@@ -37,6 +37,11 @@ Selection SHALL put its units in one order, decided only from the selection: by 
 
 - **WHEN** a selection holds the batch units `gomod-minor-patch` and `actions-minor-patch`
 - **THEN** `actions-minor-patch` comes before `gomod-minor-patch`
+
+#### Scenario: A policy group named after a factory branch
+
+- **WHEN** the policy groups batch updates as `release`
+- **THEN** no unit is named `release`, and the group's updates are reported as not prepared, saying the name is reserved
 
 ## MODIFIED Requirements
 

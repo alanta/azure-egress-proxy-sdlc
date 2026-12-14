@@ -311,7 +311,7 @@ NOT_PREPARED = {
     "early_warning": "Early warning: line ending, no candidate leaves it",
     "not_evaluated": "Not evaluated: data is missing",
     "waiting": "Too young to batch yet",
-    "reserved_name": "Name reserved for the integration",
+    "reserved_name": "Name reserved for the factory",
 }
 
 

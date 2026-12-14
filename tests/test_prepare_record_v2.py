@@ -241,6 +241,11 @@ def test_the_rules_of_decision_14(record, description, change, expected):
             "should not be valid",
         ),
         (
+            "a unit named after the release branch",
+            lambda r: unit(r, "dotnet-major").update(name="release"),
+            "should not be valid",
+        ),
+        (
             "an integrated unit without how it joined",
             lambda r: unit(r, "go-proxy").pop("joined"),
             "'joined' is a required property",

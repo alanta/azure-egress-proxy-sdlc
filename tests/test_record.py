@@ -837,7 +837,10 @@ V4_BATCH = ("selection", "units", 1)
             {"scopes": [{"ecosystem": "go", "directory": ""}]},
             "should be non-empty",
         ),
-        ("the reserved name", V4_UNIT, {"name": "integration"}, "should not be valid"),
+        ("the integration's name", V4_UNIT, {"name": "integration"}, "should not be valid"),
+        ("the base branch's name", V4_UNIT, {"name": "base"}, "should not be valid"),
+        ("the trial branch's name", V4_UNIT, {"name": "trial"}, "should not be valid"),
+        ("the release branch's name", V4_UNIT, {"name": "release"}, "should not be valid"),
         (
             "a batch unit named after a scope",
             V4_BATCH,

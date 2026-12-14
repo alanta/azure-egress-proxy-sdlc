@@ -326,11 +326,16 @@
             "pattern": "\\.\\.|\\.lock$"
           },
           {
-            "const": "integration"
+            "enum": [
+              "integration",
+              "base",
+              "trial",
+              "release"
+            ]
           }
         ]
       },
-      "description": "The selection's unit name; never `integration`, which names the integration's repair."
+      "description": "The selection's unit name; never `integration`, `base`, `trial` or `release`, the factory's own branches on the fork. `integration` also names the integration's repair."
     },
     "fork_pr": {
       "type": "object",

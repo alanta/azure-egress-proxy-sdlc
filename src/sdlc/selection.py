@@ -50,11 +50,17 @@ NO_CANDIDATE = "no_candidate"  # there is a fix, but no candidate reaches it
 EARLY_WARNING = "early_warning"  # a line is ending, but no in-scope candidate leaves it
 NOT_EVALUATED = "not_evaluated"  # data the decision needs is missing
 WAITING = "waiting"  # a batch update too young for this window
-RESERVED_NAME = "reserved_name"  # the unit would take the integration's name
+RESERVED_NAME = "reserved_name"  # the unit would take a name the factory keeps for itself
 KINDS = (FIX_HELD, NO_ROUTE, NO_CANDIDATE, EARLY_WARNING, NOT_EVALUATED, WAITING, RESERVED_NAME)
-# The name of the integration's own repair on the integration branch, which no unit may take
-# (integrated-release, design decisions 3 and 9).
-RESERVED = "integration"
+# The names the factory uses for its own branches on the fork, `sdlc/<name>`, which no unit
+# may take, since a unit's markers go to `sdlc/<unit>` (integrated-release, design decisions 3,
+# 8, 9 and 10). `integration` also names the integration's repair group on its branch.
+RESERVED = {
+    "integration": "the integration branch and its repair",
+    "base": "the fork's copy of the scanned commit",
+    "trial": "the branch that tests a prefix of the integration",
+    "release": "the release PR's branch",
+}
 
 # The fields that identify a report of something not prepared, where a unit names it.
 REPORT_REFERENCE = ("kind", "dependency", "advisory", "advisories", "alert", "held_by")
@@ -625,27 +631,29 @@ def _scopes(unit: dict[str, Any], scopes: dict[str, scope.Scope | None]) -> list
 def _reserved(
     units: list[dict[str, Any]], not_prepared: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The units, less any that would take the reserved name, each reported instead.
+    """The units, less any that would take a reserved name, each reported instead.
 
     Only a policy group can be named so: every other unit's name starts with its reason or
-    its ecosystem. Its updates stay unprepared until the group is renamed.
+    holds its ecosystem and scope joined by a dash. Its updates stay unprepared until the
+    group is renamed.
     """
     kept = []
     for unit in units:
-        if unit["name"] != RESERVED:
+        name = unit["name"]
+        if name not in RESERVED:
             kept.append(unit)
             continue
         group = unit["subject"].get("group")
         if group is None:
-            raise AssertionError(f"a unit that isn't a policy group named {RESERVED}: {unit}")
+            raise AssertionError(f"a unit that isn't a policy group named {name}: {unit}")
         not_prepared.append(
             {
                 "kind": RESERVED_NAME,
                 "reason": min(unit["reasons"], key=REASONS.index),
                 "dependencies": [t["dependency"] for t in unit["targets"]],
-                "detail": f"The policy's group {group} would be a unit named {RESERVED}, a name "
-                "reserved for the integration's repair, so it can't be prepared. Rename the "
-                "group in the policy.",
+                "detail": f"The policy's group {group} would be a unit named {name}, a name "
+                f"reserved for {RESERVED[name]}, sdlc/{name}, so it can't be prepared. Rename "
+                "the group in the policy.",
             }
         )
     return kept
