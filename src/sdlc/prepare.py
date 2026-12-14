@@ -167,11 +167,17 @@ class Run:
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
 
-    def counted_runner(self, workspace: Path, command: list[str], token: str) -> agent.Ran:
+    def counted_runner(
+        self,
+        workspace: Path,
+        command: list[str],
+        token: str,
+        settings: dict[str, str] | None = None,
+    ) -> agent.Ran:
         """The agent's runner, counting the unit as given to the agent once it is called: a
         unit refused before then, such as for its prompt or a missing token, isn't."""
         self.given += 1
-        return self.agent_runner(workspace, command, token)
+        return self.agent_runner(workspace, command, token, settings or {})
 
     def closed_reader(self) -> closed.Reader:
         return closed.Reader(
@@ -366,6 +372,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 scanned,
                 token=run.claude_token,
                 footprint=footprint.of_units([unit], run.scan, run.verification_policy),
+                policy=run.verification_policy,
                 known_tokens=run.tokens(),
                 runner=run.counted_runner,
             )
@@ -557,6 +564,7 @@ def _repair(
         {"failed_checks": checks, "output": output, "diff": diff},
         token=run.claude_token,
         footprint=footprint.of_units([unit], run.scan, run.verification_policy),
+        policy=run.verification_policy,
         known_tokens=run.tokens(),
         runner=run.counted_runner,
     )

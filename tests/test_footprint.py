@@ -3,6 +3,7 @@ copy of the subject at 064aa09."""
 
 import copy
 import json
+import re
 import shutil
 from datetime import date
 from pathlib import Path
@@ -176,7 +177,7 @@ def subject(tmp_path):
     return path
 
 
-def give(subject, edit, found=GO_FOOTPRINT):
+def give(subject, edit, found=GO_FOOTPRINT, runner=None, unit=GO_PROXY, base=None):
     """The go-proxy unit given to a fake agent that edits the workspace, in the copy of the
     subject: its workflow target on the line the fixture has it on."""
     from test_agent import TOKEN, Fake, git
@@ -185,9 +186,16 @@ def give(subject, edit, found=GO_FOOTPRINT):
     for entry in inventory:
         if entry["id"] == "github-actions:.github/workflows/ci.yml:go":
             entry["location"]["line"] = 85
-    base = git(subject, "rev-parse", "HEAD")
+    base = base or git(subject, "rev-parse", "HEAD")
     return agent.apply_unit(
-        subject, GO_PROXY, inventory, base, token=TOKEN, footprint=found, runner=Fake(edit)
+        subject,
+        unit,
+        inventory,
+        base,
+        token=TOKEN,
+        footprint=found,
+        policy=TRIAL,
+        runner=runner or Fake(edit),
     )
 
 
@@ -654,3 +662,79 @@ def test_a_repair_changing_a_held_file_beyond_its_lines_is_refused(dotnet):
     )
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert made.stopped.stopped["detail"].endswith("beyond them: Directory.Packages.props")
+
+
+# What the prompt tells the agent (task 5.4)
+
+# The templates' hashes before the prompts listed the verification commands, the footprint and
+# the protected paths.
+EARLIER_TEMPLATES = {
+    "apply": "e0d386db49fdd187ba13ad62e819390d2a60d9746937f5459458a65f4f2e033a",
+    "repair": "efef3da74f93ab63afbfcc553bc717619b847031a18304b5302a8f5877bf0cfa",
+}
+
+
+def given(fake):
+    """The unit's data in the prompt the fake agent got, and the prompt."""
+    command = fake.calls[-1][1]
+    text = command[command.index("-p") + 1]
+    found = re.search(r"\n<unit>\n(.*)\n</unit>\n", text, re.DOTALL)
+    return json.loads(found.group(1)), text
+
+
+def test_a_go_units_prompt_lists_its_commands_footprint_and_protected_paths(subject):
+    from test_agent import Fake
+
+    fake = Fake(lambda work: replace(work / "proxy/go.mod", "go 1.25.14", "go 1.27.5"))
+    give(subject, None, runner=fake)
+    data, text = given(fake)
+    assert data["verification_commands"] == [
+        {"command": ["go", "version"], "directory": "proxy"},
+        {"command": ["go", "mod", "tidy", "-diff"], "directory": "proxy"},
+        {"command": ["go", "build", "./..."], "directory": "proxy"},
+        {"command": ["go", "vet", "./..."], "directory": "proxy"},
+        {"command": ["python3", "scripts/ci/check-go-toolchain.py"], "directory": "."},
+    ]
+    may = data["may_change"]
+    assert {"proxy/go.mod", "proxy/go.sum", "proxy/Dockerfile", ".github/workflows/ci.yml"} <= set(
+        may["files"]
+    )
+    assert may["below"] == [
+        {"directory": "proxy", "name_ends_with": ".go", "except_below": ["proxy/vendor"]}
+    ]
+    # Every argument of a check that can name a path is protected, `python3` too.
+    assert data["protected"] == {
+        "files": [".github/update-verify.json5", "python3", "scripts/ci/check-go-toolchain.py"],
+        "and_everything_below": ["python3", "scripts/ci/check-go-toolchain.py"],
+    }
+    assert "Where a comment next to\n   a version you change names the old version" in text
+    assert "`verification_commands`" in text and "`may_change`" in text
+    # go-proxy moves go to 1.27.5, above the image's Go: its sandbox gets that release.
+    assert data["go_toolchain"] == "go1.27.5"
+    assert fake.settings == {"GOTOOLCHAIN": "go1.27.5"}
+
+
+def test_a_release_no_target_or_base_holds_isnt_set_for_the_agent(subject):
+    from test_agent import Fake
+
+    unit = {
+        **GO_PROXY,
+        "targets": [t for t in GO_PROXY["targets"] if not t["dependency"].endswith(":go")],
+    }
+    from test_agent import git
+
+    # The delivered branch asks for a go the scanned commit and the targets don't.
+    scanned = git(subject, "rev-parse", "HEAD")
+    replace(subject / "proxy/go.mod", "go 1.25.14", "go 1.29.0")
+    git(subject, "commit", "--quiet", "-am", "a go.mod asking for more than anything accepted")
+    fake = Fake(lambda work: (work / "proxy/server.go").write_text("package main\n// x\n"))
+    give(subject, None, runner=fake, unit=unit, base=scanned)
+    assert fake.settings == {"GOTOOLCHAIN": "local"}
+
+
+@pytest.mark.parametrize("name", ["apply", "repair"])
+def test_the_prompts_hash_changed_with_its_template(name):
+    assert agent.template_sha256(name) != EARLIER_TEMPLATES[name]
+    text = agent.template(name)
+    for words in ("verification_commands", "may_change", "protected", "go_toolchain", "comment"):
+        assert words in text

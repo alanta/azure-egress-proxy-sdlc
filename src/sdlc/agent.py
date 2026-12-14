@@ -90,7 +90,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc import check, sandbox
+from sdlc import check, gotoolchain, gover, sandbox, verify
 from sdlc import footprint as footprints
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped
 from sdlc.branch import BranchError, commit_step
@@ -98,6 +98,7 @@ from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
 from sdlc.subject import SAFE, SubjectError, _git, git_env
+from sdlc.verify_policy import NO_POLICY, VerifyPolicy
 
 MODEL = "claude-sonnet-5-5"
 APPLY = "apply"
@@ -176,14 +177,18 @@ class Ran:
     timed_out: bool = False
 
 
-# Runs a command in the agent's sandbox on a workspace, with the Claude token.
-Runner = Callable[[Path, list[str], str], Ran]
+# Runs a command in the agent's sandbox on a workspace, with the Claude token and the settings
+# the code chose, such as GOTOOLCHAIN.
+Runner = Callable[[Path, list[str], str, dict[str, str]], Ran]
 
 
-def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
+def run_in_sandbox(
+    workspace: Path, command: list[str], token: str, settings: dict[str, str] | None = None
+) -> Ran:
     """Run the command in a sandbox of its own, so the proxy's log is this run's alone, and
-    read the refusals once the proxy has stopped. Raises SandboxError when the sandbox can't
-    be started or taken down."""
+    read the refusals once the proxy has stopped. `settings` are plain values the code chose
+    (`sandbox.SETTINGS`). Raises SandboxError when the sandbox can't be started or taken
+    down."""
     with sandbox.Sandbox() as box:
         if box.agent is None:
             raise SandboxError("the sandbox has no agent image")
@@ -191,7 +196,9 @@ def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
         error: str | None = None
         timed_out = False
         try:
-            result = box.run(workspace, command, token=token, timeout=TIMEOUT)
+            result = box.run(
+                workspace, command, token=token, timeout=TIMEOUT, settings=settings or {}
+            )
         except SandboxError as failure:
             # Its text may quote the container's output: it isn't recorded.
             timed_out = "ran out of time" in str(failure)
@@ -225,12 +232,15 @@ def prompt(
     unit: dict[str, Any],
     inventory: list[dict[str, Any]],
     failure: dict[str, Any] | None = None,
+    guidance: dict[str, Any] | None = None,
 ) -> str:
     """The prompt for a unit: the template, with the unit as JSON data between its markers,
     and for a repair the failure (`failure`: the diff and the failed checks' output, bounded
     by `sdlc.repair`) between its own. The data is the unit's name, reasons, targets with the
     declarations the scan recorded for them, and evidence; never upstream text such as release
-    notes. `<`, `>` and `&` are escaped in the JSON, so no value can close the markers, and
+    notes. `guidance`, which the code works out (`_guidance`), joins it: the verification
+    commands, where the agent may write, the protected paths and the Go toolchain set for it.
+    `<`, `>` and `&` are escaped in the JSON, so no value can close the markers, and
     the placeholders are filled in one pass, so no value can fill another.
 
     Strings from upstream are bounded: a target's dependency or version longer than
@@ -261,6 +271,8 @@ def prompt(
         "targets": targets,
         "evidence": _bounded(unit.get("evidence", {})),
     }
+    if guidance is not None:
+        data |= _bounded(guidance)
     values = {"unit": _data(data)}
     if failure is not None:
         values["failure"] = _data(failure)
@@ -390,6 +402,7 @@ def apply_unit(
     footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
+    policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
     """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
@@ -411,6 +424,7 @@ def apply_unit(
         runner,
         footprint,
         tuple(derived),
+        policy,
     )
 
 
@@ -425,6 +439,7 @@ def repair_unit(
     footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
+    policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
     """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
@@ -445,6 +460,7 @@ def repair_unit(
         runner,
         footprint,
         tuple(derived),
+        policy,
     )
 
 
@@ -460,6 +476,7 @@ def _attempt(
     runner: Runner,
     footprint: Footprint,
     derived: tuple[dict[str, Any], ...] = (),
+    policy: VerifyPolicy = NO_POLICY,
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
@@ -467,16 +484,6 @@ def _attempt(
     first = unit["targets"][0]["dependency"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
-    try:
-        text = prompt(role, unit, inventory, failure)
-    except PromptError as error:
-        return Refused(_stopped(f"the unit can't be given to the agent: {error}", first), None)
-    session = str(uuid.uuid4())
-    tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
-    workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
-    # Every target's and derived target's line, for the files held to them (`footprint.held`).
-    held_lines = target_lines([*unit["targets"], *derived], inventory, "")
-    comments = versions([*unit["targets"], *derived])
     # A derived target's declaration is the unit's to change too, even in a test directory.
     by_id = {entry["id"]: entry for entry in inventory}
     footprint = footprint.widened(
@@ -486,9 +493,20 @@ def _attempt(
             file := (by_id.get(d.get("dependency")) or {}).get("location", {}).get("file"), str
         )
     )
+    guidance, settings = _guidance(checkout, base, unit, footprint, policy)
+    try:
+        text = prompt(role, unit, inventory, failure, guidance)
+    except PromptError as error:
+        return Refused(_stopped(f"the unit can't be given to the agent: {error}", first), None)
+    session = str(uuid.uuid4())
+    tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
+    workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
+    # Every target's and derived target's line, for the files held to them (`footprint.held`).
+    held_lines = target_lines([*unit["targets"], *derived], inventory, "")
+    comments = versions([*unit["targets"], *derived])
     try:
         with sandbox.workspace(checkout) as work:
-            ran = runner(work, command(text, session), token)
+            ran = runner(work, command(text, session), token, settings)
             if ran.result is not None:
                 result, own_stop = parse_result(ran.result, session)
             else:
@@ -776,6 +794,106 @@ def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
         return False
     content = _git_out(checkout, "cat-file", "blob", base[path][1]).encode()
     return footprints.is_test_project(path, content)
+
+
+def _guidance(
+    checkout: Path,
+    base: str,
+    unit: dict[str, Any],
+    footprint: Footprint,
+    policy: VerifyPolicy,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """What the prompt tells the agent beyond the unit, worked out by the code, and the
+    settings of its sandbox: the verification commands that would run for the unit's files
+    (`verify.plan`), where it may write and what is protected (`footprint`), and the Go
+    toolchain. None of it decides anything: the system verifies and checks again after."""
+    planned, _ = verify.plan(sorted(footprint.files), checkout, policy)
+    commands = []
+    for step in planned:
+        shown = {"command": list(step.command), "directory": step.directory}
+        if shown not in commands:
+            commands.append(shown)
+    setting = _agent_toolchain(checkout, base, unit, footprint)
+    guidance = {
+        "verification_commands": commands,
+        "may_change": {
+            "files": sorted(footprint.files),
+            "below": [
+                {"directory": where, "name_ends_with": ending, "except_below": list(apart)}
+                for where, ending, apart in footprint.under
+            ],
+            "lock_files_below": [
+                {"directory": where, "name": name, "except_below": list(apart)}
+                for where, name, apart in footprint.locks
+            ],
+        },
+        "protected": {
+            "files": sorted({footprints.POLICY_PATH, *footprint.checks}),
+            "and_everything_below": sorted(footprint.checks),
+        },
+        "go_toolchain": setting,
+    }
+    return guidance, {"GOTOOLCHAIN": setting}
+
+
+def _agent_toolchain(
+    checkout: Path,
+    base: str,
+    unit: dict[str, Any],
+    footprint: Footprint,
+) -> str:
+    """The GOTOOLCHAIN of the agent's sandbox: the highest release among the unit's Go
+    modules, each asking for its target `go` and `toolchain` versions where the unit moves them,
+    else what its go.mod has; a release is set only when the commit the change was built on
+    or a target holds it (`gotoolchain.toolchain`), else the module counts as `local`, and its
+    commands fail rather than fetch. Never `auto`."""
+    files = sorted(f for f in footprint.files if PurePosixPath(f).name == "go.mod")
+    files += sorted(
+        f"{where}/go.mod" if where != "." else "go.mod"
+        for where, ending, _ in footprint.under
+        if ending == ".go"
+    )
+    targets = {t["dependency"]: t for t in unit["targets"]}
+    highest = gotoolchain.LOCAL
+    for file in dict.fromkeys(files):
+        now = _directives_at(checkout, "HEAD", file)
+        before = _directives_at(checkout, base, file)
+        if now is None:
+            continue
+        accepted = {(d, v) for d, v in (before or {}).items()}
+        asked = dict(now)
+        for directive in ("go", "toolchain"):
+            target = targets.get(f"gomod:{file}:{directive}")
+            if target is not None and isinstance(target.get("version"), str):
+                asked[directive] = target["version"]
+                accepted.add((directive, target["version"]))
+        found = gotoolchain.toolchain(asked.get("go"), asked.get("toolchain"), accepted)
+        if (
+            found.setting is not None
+            and found.setting != gotoolchain.LOCAL
+            and (
+                highest == gotoolchain.LOCAL
+                or (gover.toolchain_key(found.setting) or ()) > (gover.toolchain_key(highest) or ())
+            )
+        ):
+            highest = found.setting
+    return highest
+
+
+def _directives_at(checkout: Path, commit: str, file: str) -> dict[str, str] | None:
+    """A go.mod's `go` and `toolchain` values at a commit, or None when it can't be read."""
+    try:
+        text = _git_out(checkout, "cat-file", "blob", f"{commit}:{file}")
+        parsed = check.parse_go_mod_text(text, file)
+    except (SubjectError, _Refusal, check.Unavailable):
+        return None
+    found: dict[str, str] = {}
+    for keyword, value in parsed.directives:
+        if keyword in ("go", "toolchain"):
+            if keyword in found:
+                return None
+            found[keyword] = value
+    return found
 
 
 def _beyond_lines(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:

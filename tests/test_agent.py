@@ -138,8 +138,9 @@ class Fake:
         self.error = error
         self.calls = []
 
-    def __call__(self, workspace, command, token):
+    def __call__(self, workspace, command, token, settings=None):
         self.calls.append((workspace, command, token))
+        self.settings = settings
         assert not (workspace / ".git" / "config").read_text().count("[remote")
         self.edit(workspace)
         session = command[command.index("--session-id") + 1]
@@ -521,7 +522,7 @@ def test_only_the_agents_own_stop_is_a_failed_attempt(
 
 
 def test_a_sandbox_that_cant_start_refuses_without_a_step(checkout, attempt):
-    def broken(workspace, command, token):
+    def broken(workspace, command, token, settings):
         raise SandboxError(f"couldn't build the agent image: {TOKEN}")
 
     made = attempt(checkout, broken)
