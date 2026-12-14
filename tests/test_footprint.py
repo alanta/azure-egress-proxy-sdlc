@@ -89,7 +89,7 @@ def test_protected_paths_are_refused_for_any_unit(path):
         found = footprint.of_units([unit], SCAN, TRIAL)
         assert found.protected(path) and not found.allows(path)
         assert found.refused([path]) == [(path, "protected")]
-    wide = Footprint(under=((".", ""),), checks=frozenset(footprint.check_paths(TRIAL)))
+    wide = Footprint(under=((".", "", ()),), checks=frozenset(footprint.check_paths(TRIAL)))
     assert not wide.allows(path)
 
 
@@ -255,3 +255,146 @@ def test_a_removed_protected_file_refuses_the_unit(subject):
     made = give(subject, edit)
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"].endswith("a protected path: proxy/imports_test.go")
+
+
+def test_a_nested_module_and_vendored_code_are_apart_from_the_scope():
+    scan = copy.deepcopy(SCAN)
+    scan["inventory"].append(
+        {
+            "id": "gomod:proxy/tools/go.mod:example.com/x",
+            "ecosystem": "go",
+            "name": "example.com/x",
+            "current": "v1.0.0",
+            "origin": "declared",
+            "location": {"file": "proxy/tools/go.mod", "line": 5},
+        }
+    )
+    found = footprint.of_units([GO_PROXY], scan, TRIAL)
+    assert found.allows("proxy/server.go")
+    for path in ("proxy/tools/x.go", "proxy/tools/go.sum", "proxy/vendor/github.com/x/y.go"):
+        assert not found.allows(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "proxy/x.GO",
+        "src/x.c\u017f",  # a long s, which folds to s
+        "src/AppHost/package\u017f.lock.j\u017fon",
+        "src/x.c\u212a",  # a Kelvin sign, whose lower case is k
+    ],
+)
+def test_an_ending_or_lock_name_matches_only_in_ascii_case(path):
+    found = footprint.of_units([GO_PROXY, NUGET_ROOT], SCAN, TRIAL)
+    assert not found.allows(path)
+    assert found.allows("src/AppHost/Program.CS")
+    assert found.allows("src/AppHost/Packages.Lock.json")
+
+
+@pytest.mark.parametrize("path", ["proxy/TestData/x.go", "proxy/config_TEST.go"])
+def test_test_files_are_protected_in_any_case(path):
+    assert GO_FOOTPRINT.protected(path)
+
+
+def test_everything_below_a_directory_a_check_names_is_protected():
+    from sdlc.verify_policy import VerifyPolicy, parse
+
+    checks = parse(
+        b'{checks: [{name: "c", paths: ["**"], run: ["go", "run", "./tools/checker"]}]}', "t"
+    )
+    found = footprint.of_units(
+        [{"targets": [], "scopes": [{"ecosystem": "go", "directory": "."}]}],
+        SCAN,
+        VerifyPolicy({"source": "trial"}, checks),
+    )
+    assert found.protected("tools/checker/main.go")
+    assert found.protected("tools/checker")
+    assert not found.protected("tools/checkers/main.go")
+
+
+def test_a_protected_path_is_named_before_one_outside(subject):
+    def edit(work):
+        (work / "README.md").write_text("x\n")
+        (work / "proxy/imports_test.go").write_text("package main\n")
+
+    made = give(subject, edit)
+    assert made.stopped.stopped["detail"].endswith("a protected path: proxy/imports_test.go")
+
+
+def test_a_check_named_after_an_equals_sign_is_protected_in_the_copy_back(subject):
+    from sdlc.verify_policy import VerifyPolicy, parse
+
+    checks = parse(
+        b'{checks: [{name: "c", paths: ["**"], run: ["python3", "--script=proxy/check.go"]}]}',
+        "t",
+    )
+    found = footprint.of_units([GO_PROXY], SCAN, VerifyPolicy({"source": "trial"}, checks))
+
+    def edit(work):
+        (work / "proxy/check.go").write_text("package main\n")
+
+    made = give(subject, edit, found)
+    assert made.stopped.stopped["detail"].endswith("a protected path: proxy/check.go")
+
+
+def test_a_repair_outside_its_footprint_is_refused(subject):
+    from test_agent import FAILURE, TOKEN, Fake, git
+
+    base = git(subject, "rev-parse", "HEAD")
+    replace(subject / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+    git(subject, "commit", "--quiet", "-am", "the delivered change")
+
+    made = agent.repair_unit(
+        subject,
+        GO_PROXY,
+        SCAN["inventory"],
+        base,
+        FAILURE,
+        token=TOKEN,
+        footprint=GO_FOOTPRINT,
+        runner=Fake(lambda work: (work / "README.md").write_text("x\n")),
+    )
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"].endswith("outside the unit's footprint: README.md")
+
+
+def test_a_repairs_derived_target_widens_its_footprint(subject):
+    """A derived declaration in a test directory is the repair's to change."""
+    from test_agent import FAILURE, TOKEN, Fake, git
+
+    scan = copy.deepcopy(SCAN)
+    scan["inventory"].append(
+        {
+            "id": "dockerfile:test/e2e/Dockerfile:docker.io/library/golang",
+            "ecosystem": "docker",
+            "name": "docker.io/library/golang",
+            "current": "1.25-alpine",
+            "origin": "declared",
+            "location": {"file": "test/e2e/Dockerfile", "line": 1},
+        }
+    )
+    (subject / "test/e2e").mkdir(parents=True)
+    (subject / "test/e2e/Dockerfile").write_text("FROM golang:1.25-alpine\n")
+    git(subject, "add", "--all")
+    git(subject, "commit", "--quiet", "-m", "an e2e image")
+    base = git(subject, "rev-parse", "HEAD")
+    replace(subject / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+    git(subject, "commit", "--quiet", "-am", "the delivered change")
+    derived = [{"dependency": "dockerfile:test/e2e/Dockerfile:docker.io/library/golang"}]
+
+    def edit(work):
+        replace(work / "test/e2e/Dockerfile", "1.25-alpine", "1.27-alpine")
+
+    for given, kind in (((), agent.Refused), (derived, agent.Applied)):
+        made = agent.repair_unit(
+            subject,
+            GO_PROXY,
+            scan["inventory"],
+            base,
+            FAILURE,
+            token=TOKEN,
+            footprint=footprint.of_units([GO_PROXY], scan, TRIAL),
+            derived=given,
+            runner=Fake(edit),
+        )
+        assert isinstance(made, kind), made

@@ -155,7 +155,7 @@ def bump(workspace):
 
 
 # Anywhere but a protected path: for the tests of everything but the footprint.
-WIDE = Footprint(under=((".", ""),))
+WIDE = Footprint(under=((".", "", ()),))
 
 
 def run(checkout, fake, unit=UNIT, inventory=INVENTORY, footprint=WIDE):

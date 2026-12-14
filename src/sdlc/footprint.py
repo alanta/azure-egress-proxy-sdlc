@@ -19,20 +19,25 @@ unit without a scope, such as a batch unit of images or actions, gets only its d
 
 Protected paths are never in a footprint:
 - the verification policy, `.github/update-verify.json5`;
-- each file that a declared check's `run` names, as verification takes it from the scanned
-  commit: an argument, or the value after an argument's `=`, relative to the check's directory;
+- each path that a declared check's `run` names, as verification takes it from the scanned
+  commit: an argument, or the value after an argument's `=`, relative to the check's directory,
+  with everything below it when it is a directory;
 - a test file: a `*_test.go` file, anything under a `testdata` directory, and anything under a
   directory named `test` or `tests` or ending in `Tests`, in any case. A lock file and a file
   that declares one of the targets or derived targets may still change there.
 
-Paths are compared as git names them. Lock files, the `.cs` extension and test directories are
-compared without regard to case, as NuGet and the file systems it runs on do; anything else
-exactly. A path that isn't plainly inside the repository is in no footprint.
+Within a scope, another module's directory, a nested central package file's, and a Go scope's
+`vendor` directory are apart: none of their files is the scope's source or lock file.
+
+Paths are compared as git names them. The `.cs` extension and `packages.lock.json` are compared
+without regard to ASCII case, as NuGet does; anything else that allows a path, exactly. What
+protects a path is compared without regard to case: a test file's name and test directories, so
+that it fails closed. A path that isn't plainly inside the repository is in no footprint.
 """
 
 import posixpath
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sdlc import scope
@@ -41,8 +46,9 @@ from sdlc.verify_policy import POLICY_PATH, VerifyPolicy
 
 GO_SUM = "go.sum"
 NUGET_LOCK = "packages.lock.json"
-LOCK_FILES = (GO_SUM, NUGET_LOCK)
 SOURCE = {scope.GO: ".go", scope.NUGET: ".cs"}
+# The names compared without regard to ASCII case, as NuGet compares them.
+ASCII_CASE = (".cs", NUGET_LOCK)
 TEST_DIRECTORIES = ("test", "tests")
 
 
@@ -50,21 +56,23 @@ TEST_DIRECTORIES = ("test", "tests")
 class Footprint:
     """Where an agent may write.
 
-    `files` are exact paths. `under` are a directory (`.` for the whole repository) with the
-    endings of the file names allowed below it; `locks` a directory with the lock file names
-    allowed below it, compared without regard to case. `declaring` are the files that declare a
-    target or a derived target, which may change even in a test directory. `checks` are the
-    paths the declared checks' commands name: protected."""
+    `files` are exact paths. `under` are a directory (`.` for the whole repository), the ending
+    of the file names allowed below it, and the directories below it that are apart, such as
+    another module's or `vendor`; `locks` the same for a lock file's name. An ending or a lock
+    file's name is compared exactly, but for `ASCII_CASE`'s, whose ASCII case doesn't count.
+    `declaring` are the files that declare a target or a derived target, which may change even
+    in a test directory. `checks` are the paths the declared checks' commands name: protected,
+    with everything below them."""
 
     files: frozenset[str] = frozenset()
-    under: tuple[tuple[str, str], ...] = ()
-    locks: tuple[tuple[str, str], ...] = ()
+    under: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    locks: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     declaring: frozenset[str] = frozenset()
     checks: frozenset[str] = frozenset()
 
     def protected(self, path: str) -> bool:
         """Whether the path is protected: the agent may never add, change or remove it."""
-        if path == POLICY_PATH or path in self.checks:
+        if path == POLICY_PATH or any(_below(path, c) or path == c for c in self.checks):
             return True
         if not is_test(path):
             return False
@@ -77,11 +85,18 @@ class Footprint:
         if path in self.files:
             return True
         name = posixpath.basename(path)
-        if any(_below(path, where) and name.casefold() == lock for where, lock in self.locks):
-            return True
         return any(
-            _below(path, where) and name.casefold().endswith(ending) for where, ending in self.under
+            _within(path, where, apart) and _folded(name, lock) == lock
+            for where, lock, apart in self.locks
+        ) or any(
+            _within(path, where, apart) and _folded(name, ending).endswith(ending)
+            for where, ending, apart in self.under
         )
+
+    def widened(self, files: Iterable[str]) -> "Footprint":
+        """The footprint with more declaring files: a repair's derived targets'."""
+        more = frozenset(f for f in files if _inside(f))
+        return replace(self, files=self.files | more, declaring=self.declaring | more)
 
     def refused(self, paths: Iterable[str]) -> list[tuple[str, str]]:
         """The paths the agent may not change, each with why: "protected" or "outside"."""
@@ -121,12 +136,23 @@ def of_units(
     files = set(declaring)
     locks = []
     under = []
+    # Another module below a scope's directory is a scope of its own, and so is vendored code.
+    modules = {
+        scope.directory(file)
+        for file in [*locations.values(), *(g.get("subject") for g in scan.get("gaps") or [])]
+        if isinstance(file, str) and _inside(file) and posixpath.basename(file) == scope.GO_MOD
+    }
+    centrals = scope.central_files(scan.get("inventory") or [], scan.get("gaps") or [])
     for ecosystem, where in sorted(scopes):
-        under.append((where, SOURCE[ecosystem]))
+        others = modules if ecosystem == scope.GO else centrals
+        apart = tuple(sorted(d for d in others if d != where and _below(d, where)))
+        if ecosystem == scope.GO:
+            apart = (*apart, "vendor" if where == scope.ROOT else f"{where}/vendor")
+        under.append((where, SOURCE[ecosystem], apart))
         if ecosystem == scope.GO:
             files.add(GO_SUM if where == scope.ROOT else f"{where}/{GO_SUM}")
         else:
-            locks.append((where, NUGET_LOCK))
+            locks.append((where, NUGET_LOCK, apart))
     if any(ecosystem == scope.GO for ecosystem, _ in scopes):
         files |= _toolchain_files(scan, locations)
     return Footprint(
@@ -177,10 +203,10 @@ def is_test(path: str) -> bool:
     """Whether the path is a test file: a Go test, or anything under `testdata` or a test
     directory."""
     parts = path.split("/")
-    if parts[-1].endswith("_test.go"):
+    if parts[-1].casefold().endswith("_test.go"):
         return True
     return any(
-        part == "testdata"
+        part.casefold() == "testdata"
         or part.casefold() in TEST_DIRECTORIES
         or part.casefold().endswith("tests")  # failing closed: `e2e-tests` too
         for part in parts[:-1]
@@ -188,11 +214,22 @@ def is_test(path: str) -> bool:
 
 
 def _is_lock(path: str) -> bool:
-    return posixpath.basename(path).casefold() in LOCK_FILES
+    name = posixpath.basename(path)
+    return name == GO_SUM or _folded(name, NUGET_LOCK) == NUGET_LOCK
 
 
 def _below(path: str, where: str) -> bool:
     return where == scope.ROOT or path.startswith(f"{where}/")
+
+
+def _within(path: str, where: str, apart: tuple[str, ...]) -> bool:
+    return _below(path, where) and not any(_below(path, other) for other in apart)
+
+
+def _folded(name: str, compared: str) -> str:
+    """The name as it is compared with an ending or a lock file's name: in lower case when
+    that is one of ASCII_CASE and the name is ASCII, else as it is."""
+    return name.lower() if compared in ASCII_CASE and name.isascii() else name
 
 
 def _inside(path: str, *, directory: bool = False) -> bool:

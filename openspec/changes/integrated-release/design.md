@@ -346,7 +346,7 @@ The agent's result text, its log, and any file it writes that claims a result ar
 **What judges a change runs from the scanned commit.** The code builds the verification commands itself, and reads the verification policy from the scanned commit or the trial file (decision 6). Each file that a declared check's `run` names is copied from the scanned commit into the verification's disposable tree before the check runs. A change can't weaken the scripts that judge it locally.
 
 **Protected paths are refused, not marked for review.** CI on the fork has to run the branch's own copies of its tests, check scripts and workflows; nothing can make it run the scanned commit's. So an agent's change to any of these refuses the attempt:
-- a file that a declared check's `run` names, such as `scripts/ci/check-go-toolchain.py`: an argument, or the value after an argument's `=`, relative to the check's directory, as verification takes it from the scanned commit;
+- a path that a declared check's `run` names, such as `scripts/ci/check-go-toolchain.py`: an argument, or the value after an argument's `=`, relative to the check's directory, as verification takes it from the scanned commit, with everything below it when it is a directory;
 - the verification policy, `.github/update-verify.json5`;
 - a test file: a `*_test.go` file, anything under a `testdata` directory, and anything under a directory named `test` or `tests` or ending in `Tests`, in any case, such as `src/ControlPlane.Tests/`. Only a lock file, and a file that declares one of the unit's targets or derived targets, may change there; the check still judges what changes in them;
 - a workflow beyond the rule of "Contain the agent", as today.
@@ -360,7 +360,7 @@ The agent's result text, its log, and any file it writes that claims a result ar
 - the source files in the unit's scopes, by the ecosystem's extension: `.go` under a Go scope, `.cs` under a NuGet scope;
 - for the integration repair, the union of the footprints of the units on the branch below it.
 
-Protected paths are never in it. A unit without a scope, such as a batch unit of images or actions, gets only its declarations and lock files.
+Within a scope, another module's directory, a nested central package file's and a Go scope's `vendor` directory are apart: none of their files is the scope's. A derived target's file joins the footprint of the change it was derived for, and of its repair. Protected paths are never in it. A unit without a scope, such as a batch unit of images or actions, gets only its declarations.
 
 *Why the module's source is in it.* A breaking upgrade, such as a lifecycle move or a major version, often needs the code that calls the dependency changed. Declarations and lock files alone would send every such unit to the maintainer. Source outside the unit's scopes, build files that don't declare a target, Dockerfiles that declare no target and everything else stay out.
 
@@ -387,7 +387,7 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 
 ## Open Questions
 
-None.
+- **Q2. How may the agent change a file that declares a target?** The footprint lets the agent change such a file in any way, and the check compares only its declarations: a change to an MSBuild file or a Dockerfile beyond its targets' lines only adds "needs review", which every agent change has. So a unit with a target in `Directory.Packages.props`, a test project's `.csproj` or a Dockerfile can switch tests off without touching a protected path, for example with `<Compile Remove="**/*.cs" />` in a test project, or a `Condition="'$(IsTestProject)'=='true'"` item group in `Directory.Packages.props`. Options: (A) hold a declaring file that isn't Go source to its targets' recorded lines, as the workflow rule does, in the copy-back, so a breaking upgrade that needs another build setting goes to the maintainer; (B) do that only for files in test directories and for MSBuild files every project imports (`Directory.*.props`, `Directory.*.targets`); (C) keep it, and name such a change in the release PR's "needs review" reasons. Until the maintainer decides, the copy-back lets a declaring file change beyond its lines, as the check always has.
 
 ## Risks / Trade-offs
 

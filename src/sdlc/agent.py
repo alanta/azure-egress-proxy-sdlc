@@ -472,6 +472,15 @@ def _attempt(
     tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
     workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
     comments = versions([*unit["targets"], *derived])
+    # A derived target's declaration is the unit's to change too, even in a test directory.
+    by_id = {entry["id"]: entry for entry in inventory}
+    footprint = footprint.widened(
+        file
+        for d in derived
+        if isinstance(
+            file := (by_id.get(d.get("dependency")) or {}).get("location", {}).get("file"), str
+        )
+    )
     try:
         with sandbox.workspace(checkout) as work:
             ran = runner(work, command(text, session), token)
