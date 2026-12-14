@@ -265,6 +265,9 @@ class Run:
             except deliver.DeliveryError as error:
                 detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH]
                 problems.append({"setting": "actions", "detail": detail or "unknown"})
+            except Exception as error:  # unknown is a guard that isn't met, never a pass
+                detail = f"the guard couldn't be checked: {type(error).__name__}"
+                problems.append({"setting": "actions", "detail": detail})
             self._guard = {"state": "failed" if problems else "passed", "problems": problems}
         return self._guard
 
@@ -326,7 +329,7 @@ def prepare_units(
         "tip": tip,
         "groups": groups,
         "guard": run.guard(),
-        "push": _push(checkout, run, tip, found[1]),
+        "push": _push(checkout, run, tip, found),
         "dry_run": {
             "state": "not_started",
             "dispatched": False,
@@ -361,13 +364,20 @@ def _found(checkout: Path, run: Run) -> tuple[dict[str, Any], str | None]:
     return {"state": state, "tip": found.tip}, found.tip
 
 
-def _push(checkout: Path, run: Run, tip: str, fork_tip: str | None) -> dict[str, Any]:
+def _push(
+    checkout: Path, run: Run, tip: str, found: tuple[dict[str, Any], str | None]
+) -> dict[str, Any]:
     """Push the integration's tip to the fork in place of what the run found there, unless
     the fork has it already or the guard isn't met."""
     if not run.may_push():
         return {"state": "not_attempted"}
-    if fork_tip == tip or (fork_tip is None and tip == run.scan["subject"]["commit"]):
+    state, fork_tip = found[0]["state"], found[1]
+    nothing = tip == run.scan["subject"]["commit"]
+    if fork_tip == tip or (state == "absent" and nothing):
         return {"state": "not_needed"}  # the fork has it, or has nothing to replace
+    if state == "unknown" and nothing:
+        # What the fork has isn't known, and there is nothing of this run's to push.
+        return {"state": "not_attempted"}
     try:
         fork = run.verified_fork()
         deliver.push_branch(
@@ -541,12 +551,13 @@ def _verified(
     lease: str | None,
     state: _State,
 ) -> dict[str, Any]:
-    """Join a change whose check passed when its verification passed too; repair one whose
-    verification failed; leave out one whose verification is unknown."""
+    """Hold a change whose verification the sandbox's proxy refused a host for, whatever its
+    result; otherwise join one whose verification passed, repair one whose verification failed,
+    and leave out one whose verification is unknown."""
     verified = entry["verification"]
+    if verified["refused_hosts"]:
+        return _hold(checkout, run, entry, unit, lease, "verification")
     if verified["result"] == "passed":
-        if verified["refused_hosts"]:
-            return _hold(checkout, run, entry, unit, lease, "verification")
         return _join(checkout, entry, state)
     if verified["result"] == "unknown":
         return entry | {"outcome": VERIFY_UNKNOWN, "stopped": {"detail": VERIFY_UNKNOWN_DETAIL}}
@@ -680,11 +691,11 @@ def _repair(
         return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease)
     entry["verification"] = _verify(checkout, run, built_on, checked, unit, inventory)
     result = entry["verification"]["result"]
-    if result == "passed" and not entry["verification"]["refused_hosts"]:
-        return _join(checkout, entry | {"repair": repair | {"state": "passed"}}, state)
-    if result == "passed":
+    if entry["verification"]["refused_hosts"]:
         repair |= {"state": "failed", "detail": "the sandbox's proxy refused a host"}
         return _hold(checkout, run, entry | {"repair": repair}, unit, lease, "verification")
+    if result == "passed":
+        return _join(checkout, entry | {"repair": repair | {"state": "passed"}}, state)
     if result == "unknown":
         repair |= {"state": "not_remembered", "detail": VERIFY_UNKNOWN_DETAIL}
         return entry | {
@@ -699,9 +710,10 @@ def _repair(
 
 def _join(checkout: Path, entry: dict[str, Any], state: _State) -> dict[str, Any]:
     """The change joins the integration: the next unit builds on it."""
-    state.built_on = _git("rev-parse", "HEAD", cwd=checkout).strip()
     entry = {k: v for k, v in entry.items() if k != "stopped"}
-    return entry | {"outcome": INTEGRATED, "joined": "built", "review": review(entry)}
+    joined = entry | {"outcome": INTEGRATED, "joined": "built", "review": review(entry)}
+    state.built_on = _git("rev-parse", "HEAD", cwd=checkout).strip()
+    return joined
 
 
 def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -857,7 +869,7 @@ def _hunks(checkout: Path, old: str, new: str, file: str) -> list[tuple[int, int
         old,
         new,
         "--",
-        file,
+        f":(literal){file}",
         cwd=checkout,
     )
     hunks = []
@@ -941,11 +953,17 @@ def _hold(
     Its marker keeps it held for the same scanned commit, targets and reasons."""
     hosts = sorted(
         {h for s in entry["steps"] if s.get("this_run") for h in s.get("refused_hosts") or []}
-        | set((entry.get("verification") or {}).get("refused_hosts") or [])
+        | {h for v in _verifications(entry) for h in v.get("refused_hosts") or []}
     )
     detail = REFUSED_HOSTS.format(hosts=", ".join(hosts[:5]) or "a host", where=where)
     entry = entry | {"outcome": HELD, "stopped": {"detail": detail}}
     return _mark(checkout, run, entry, unit, lease, category="supply_chain")
+
+
+def _verifications(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The unit's verifications this run: before its repair, and its last."""
+    before = (entry.get("repair") or {}).get("before", {}).get("verification")
+    return [v for v in (before, entry.get("verification")) if v is not None]
 
 
 def _mark(

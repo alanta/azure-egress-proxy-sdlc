@@ -768,3 +768,158 @@ def test_the_report_shows_the_integration_and_what_was_left_out(repos, checked, 
     assert "- Repair, for its verification: made this run, and failed" in report
     assert "  - waits for: The subject's CI and the release dry run" in report
     assert TOKEN not in report and CLAUDE_TOKEN not in report
+
+
+@pytest.mark.parametrize("result", ["failed", "unknown"])
+def test_a_host_refused_during_a_failed_or_unknown_verification_holds_the_unit(
+    repos, checked, verifier, result
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = lambda path: result
+    verifier.refused = ["evil.example:443"]
+    fake = Fake(repair_fix)
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "held" and "repair" not in unit and fake.calls == []
+    assert unit["marker"]["category"] == "supply_chain"
+    assert [e["category"] for e in record["escalations"]] == ["supply_chain"]
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_host_refused_while_verifying_the_repaired_change_holds_the_unit(
+    repos, checked, verifier
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = fixed
+    refused = {"calls": 0}
+
+    def judge(path):
+        refused["calls"] += 1
+        verifier.refused = ["evil.example:443"] if refused["calls"] > 1 else ()
+        return fixed(path)
+
+    verifier.judge = judge
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, runner=Fake(repair_fix))
+    [unit] = record["units"]
+    assert unit["outcome"] == "held" and unit["repair"]["state"] == "failed"
+    assert "evil.example:443" in unit["stopped"]["detail"]
+    assert unit["marker"] == {
+        "state": "pushed",
+        "outcome": "held",
+        "repair": True,
+        "category": "supply_chain",
+    }
+    assert record["integration"]["groups"] == []
+
+
+@pytest.mark.usefixtures("wide_footprint")
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_repair_the_proxy_refused_a_host_for_holds_the_unit(repos, checked, verifier, committed):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = fixed
+    # The repair is made, or refused for leaving a token's value; either way the proxy refused
+    # a host.
+    edit = repair_fix if committed else (lambda w: (w / "fix.txt").write_text(CLAUDE_TOKEN))
+    fake = Fake(edit, refused=["evil.example:443"])
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "held" and unit["repair"]["state"] == "failed"
+    assert unit["marker"]["category"] == "supply_chain"
+    assert record["integration"]["groups"] == []
+    assert ("failed" in unit["steps"][-1]) is not committed
+
+
+def test_an_unread_fork_and_nothing_built_pushes_nothing(repos, checked, verifier, monkeypatch):
+    repo, fork_path = repos
+
+    def unreadable(path, url):
+        raise integration_branch.IntegrationError("the fork can't be read")
+
+    monkeypatch.setattr(prepare.integration_branch, "read", unreadable)
+    verifier.judge = lambda path: "unknown"
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    assert record["integration"]["found"]["state"] == "unknown"
+    assert record["integration"]["push"] == {"state": "not_attempted"}
+
+
+def test_a_guard_that_cant_be_checked_isnt_met(repos, checked, verifier, monkeypatch):
+    repo, fork_path = repos
+
+    def broken(*args, **kwargs):
+        raise KeyError("a response without a field")
+
+    monkeypatch.setattr(prepare.deliver, "actions_off", broken)
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    guard = record["integration"]["guard"]
+    assert guard["state"] == "failed"
+    assert guard["problems"][0]["detail"] == "the guard couldn't be checked: KeyError"
+    assert record["integration"]["push"] == {"state": "not_attempted"}
+    assert on_fork(fork_path, "sdlc/integration") is None
+
+
+def test_a_marker_whose_branch_moved_since_it_was_read_isnt_pushed(
+    repos, checked, verifier, monkeypatch
+):
+    repo, fork_path = repos
+    checked["passes"] = False
+    checked["failure"] = OTHER_CHANGED
+    real = prepare.marker.commit
+
+    def moved_meanwhile(path, unit, *args, **kwargs):
+        made = real(path, unit, *args, **kwargs)
+        git(repo, "push", "--quiet", str(fork_path), f"main:refs/heads/sdlc/{unit}")
+        return made
+
+    monkeypatch.setattr(prepare.marker, "commit", moved_meanwhile)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), verifier=verifier)
+    assert unit["marker"]["state"] == "failed"
+    assert on_fork(fork_path, f"sdlc/{UNIT}") == git(repo, "rev-parse", "main")
+
+
+def test_an_integration_that_moved_since_it_was_read_isnt_replaced(
+    repos, checked, verifier, monkeypatch
+):
+    repo, fork_path = repos
+    real = prepare.prepare_unit
+
+    def moved_meanwhile(*args, **kwargs):
+        entry = real(*args, **kwargs)
+        git(repo, "push", "--quiet", str(fork_path), "main:refs/heads/sdlc/integration")
+        return entry
+
+    monkeypatch.setattr(prepare, "prepare_unit", moved_meanwhile)
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    assert record["integration"]["push"]["state"] == "refused"
+    assert on_fork(fork_path, "sdlc/integration") == git(repo, "rev-parse", "main")
+
+
+def test_an_unexpected_error_after_a_unit_committed_leaves_it_off_the_branch(
+    repos, checked, verifier, monkeypatch
+):
+    repo, fork_path = repos
+    calls = {"n": 0}
+
+    def broken_once(path, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("broken")
+        return verify.Verified(verification("passed"), VERIFICATION_TOOLS)
+
+    record = run_whole(
+        repo,
+        fork_path,
+        FakeGitHub(),
+        scan_of(repo, nginx=True),
+        verifier=lambda path, **kwargs: broken_once(path, **kwargs),
+    )
+    left, joined = record["units"]
+    assert left["outcome"] == "apply_failed" and joined["outcome"] == "integrated"
+    assert joined["built_on"] == record["integration"]["scanned"]
+    tip = record["integration"]["tip"]
+    assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.12-alpine")

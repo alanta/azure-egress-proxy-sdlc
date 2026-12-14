@@ -727,7 +727,7 @@ def test_a_go_raise_whose_toolchain_declarations_are_unknown_stops_the_unit(tool
     fake_tidy(monkeypatch, proxy="1.26.0")
     result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=None)
     assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
-    assert "couldn't be read from the scan" in result.stopped["detail"]
+    assert "couldn't be read in the commit it builds on" in result.stopped["detail"]
     assert result.stopped["dependency"] == X_NET
     assert untouched(path, base)
     # Without a raise, they aren't needed.

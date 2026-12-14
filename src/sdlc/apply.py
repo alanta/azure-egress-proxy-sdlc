@@ -218,7 +218,7 @@ def _derive(
         raise _Stop(
             APPLY_FAILED,
             f"go mod tidy raised the go directive in {first.file}, and the Go toolchain's "
-            "declarations it would move couldn't be read from the scan",
+            "declarations it would move couldn't be read in the commit it builds on",
             first.target,
             file=first.file,
         )

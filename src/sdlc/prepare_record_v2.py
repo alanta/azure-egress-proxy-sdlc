@@ -167,6 +167,11 @@ def _unit_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) -> l
         lists = [s["refused_hosts"] for s in this_run if s["kind"] == "agent"]
         if "verification" in unit:
             lists.append(unit["verification"]["refused_hosts"])
+        # A host refused while verifying the change before its repair holds it too. A log
+        # that couldn't be read then is the failed verification's, which the repair replaced.
+        before = unit.get("repair", {}).get("before", {})
+        if "verification" in before:
+            lists.append(before["verification"]["refused_hosts"] or [])
         refused = [h for hosts in lists for h in hosts or []]
         if refused:
             problems.append(f"{path}: integrated, yet the sandbox's proxy refused {refused[0]!r}")
@@ -334,7 +339,8 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
         problems.append(f"{path}: no repair was made, yet the steps list one")
     expected = {
         "passed": ("integrated",),
-        "failed": ("apply_failed", "check_failed", "verify_failed"),
+        # A repair the sandbox's proxy refused a host for holds the unit (supply chain).
+        "failed": ("apply_failed", "check_failed", "verify_failed", "held"),
         "not_remembered": (
             "apply_failed",
             "check_failed",
