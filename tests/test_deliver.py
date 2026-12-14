@@ -350,7 +350,7 @@ class FakeGitHub:
         self.draft = draft
         self.fork = fork or {
             "full_name": FORK,
-            "owner": {"login": ACCOUNT},
+            "owner": {"login": ACCOUNT, "type": "User"},
             "fork": True,
             "parent": {"full_name": SUBJECT},
             "default_branch": "main",
@@ -367,7 +367,12 @@ class FakeGitHub:
             {"path": ".github/workflows/release.yml", "state": "active"},
             {"path": ".github/workflows/deploy.yml", "state": "disabled_manually"},
         ]
-        self.counts = {"actions/secrets": 0, "actions/variables": 0, "environments": 0}
+        self.counts = {
+            "actions/secrets": 0,
+            "dependabot/secrets": 0,
+            "actions/variables": 0,
+            "environments": 0,
+        }
         self.scopes: str | None = "repo, workflow"  # the machine token's, as GitHub says
         # A comment is its body, written by the machine account, or (author, body).
         self.comments: dict[int, list[str | tuple[str, str]]] = {}
@@ -498,7 +503,9 @@ class FakeGitHub:
             return ok({"total_count": len(self.workflows), "workflows": listed})
         for what, count in self.counts.items():
             if method == "GET" and path == f"/repos/{FORK}/{what}":
-                return ok({"total_count": count})
+                key = what.rpartition("/")[2]
+                size = int(parse_qs(parts.query).get("per_page", ["30"])[0])
+                return ok({"total_count": count, key: [{"name": "X"}] * min(count, size)})
         if method == "GET" and path == f"/repos/{SUBJECT}/pulls":
             query = parse_qs(parts.query)
             owner, branch = query["head"][0].split(":")
@@ -912,5 +919,3 @@ def test_the_body_mentions_no_one_and_links_no_issue():
     body = deliver.body(prepared(), selected, record)
     assert "@&#8203;octocat" in body and "@&#8203;y" in body and "a/b#&#8203;1" in body
     assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)
-
-

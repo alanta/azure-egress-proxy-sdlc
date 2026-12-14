@@ -16,6 +16,7 @@ from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
 from sdlc import check, deliver, integration_branch, marker, prepare, subject, verify
+from sdlc.dependabot import Response
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
@@ -576,6 +577,138 @@ def test_nothing_is_pushed_while_the_forks_guard_isnt_met(repos, checked, verifi
     assert on_fork(fork_path, "sdlc/integration") is None
 
 
+def secrets_appearing(github):
+    """`github`, but the fork has an Actions secret from the guard's second reading on."""
+    real, read = github.__call__, []
+
+    def send(method, url, token, payload=None):
+        if "/actions/secrets" in url:
+            read.append(url)
+            if len(read) > 1:
+                return Response(200, {}, b'{"total_count": 1, "secrets": [{"name": "X"}]}')
+        return real(method, url, token, payload)
+
+    send.listing, send.writes = github.listing, github.writes
+    return send
+
+
+def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
+    repos, checked, verifier, monkeypatch
+):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    checked["passes"] = lambda targets: targets[0]["dependency"] != NGINX_DEP
+    checked["failure"] = OTHER_CHANGED
+    events = []
+    check, push = prepare.fork_guard.check, deliver.push_branch
+    monkeypatch.setattr(
+        prepare.fork_guard, "check", lambda *a, **k: events.append("guard") or check(*a, **k)
+    )
+    monkeypatch.setattr(
+        deliver, "push_branch", lambda *a, **k: events.append(a[2]) or push(*a, **k)
+    )
+    send = secrets_appearing(github)
+    record = run_whole(repo, fork_path, send, scan_of(repo, nginx=True), verifier=verifier)
+    joined, failed = record["units"]
+    assert joined["outcome"] == "integrated" and failed["marker"]["state"] == "pushed"
+    # Read before the first push, and again, with the secret, before the integration's.
+    assert events == ["guard", f"sdlc/{NGINX}", "guard"]
+    guard = record["integration"]["guard"]
+    assert guard == {
+        "state": "failed",
+        "problems": [{"setting": "secrets", "detail": "the fork has 1 Actions secrets"}],
+        "rechecked": True,
+    }
+    assert record["integration"]["push"] == {"state": "not_attempted"}
+    [escalation] = record["escalations"]
+    assert escalation["concerns"] == {"setting": "secrets"} and escalation["holds"] == "pushes"
+    assert on_fork(fork_path, f"sdlc/{NGINX}") is not None
+    assert on_fork(fork_path, "sdlc/integration") is None
+    # Only a guard found again lets the markers before it stand.
+    del guard["rechecked"]
+    [problem] = validate_prepare_record(record, prepare.RECORD_VERSION)
+    assert "pushed, yet nothing may be pushed" in problem
+    guard.update(state="passed", problems=[], rechecked=True)
+    assert validate_prepare_record(record, prepare.RECORD_VERSION)
+
+
+def test_a_guard_setting_is_escalated_once_with_each_problem():
+    guard = {
+        "state": "failed",
+        "problems": [
+            {"setting": "workflow token", "detail": "the default workflow token is 'write'"},
+            {"setting": "secrets", "detail": "the fork has 1 Actions secrets"},
+            {"setting": "workflow token", "detail": "it couldn't be read: approval"},
+        ],
+    }
+    found = prepare.escalations([], guard)
+    assert [(e["concerns"]["setting"], e["evidence"]) for e in found] == [
+        (
+            "workflow token",
+            ["the default workflow token is 'write'", "it couldn't be read: approval"],
+        ),
+        ("secrets", ["the fork has 1 Actions secrets"]),
+    ]
+    assert {(e["category"], e["holds"]) for e in found} == {("permissions", "pushes")}
+
+
+@pytest.mark.parametrize(
+    ("listed", "pushed"),
+    [
+        ({".github/workflows/deploy.yml": "disabled_manually"}, True),
+        ({".github/workflows/deploy.yml": "active"}, False),
+        ({}, False),  # GitHub hasn't seen it: it would start active
+    ],
+    ids=["disabled", "active", "unlisted"],
+)
+def test_a_workflow_file_in_the_integration_must_be_disabled_on_the_fork(
+    repos, checked, verifier, listed, pushed
+):
+    repo, fork_path = repos
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (repo / ".github" / "workflows" / "deploy.yml").write_text("on: push\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "workflows")
+    github = FakeGitHub()
+    github.workflows = [{"path": ".github/workflows/ci.yml", "state": "active"}]
+    github.workflows += [{"path": p, "state": state} for p, state in listed.items()]
+    record = run_whole(repo, fork_path, github, verifier=verifier)
+    assert record["units"][0]["outcome"] == "integrated"
+    guard = record["integration"]["guard"]
+    if pushed:
+        assert guard == {"state": "passed", "problems": []}
+        assert record["integration"]["push"] == {"state": "pushed"}
+        return
+    # An active one fails the guard from the start; one GitHub hasn't seen, when the
+    # integration's tip is about to be pushed.
+    assert guard["state"] == "failed" and guard.get("rechecked", False) == (listed == {})
+    assert [p["setting"] for p in guard["problems"]] == ["workflow .github/workflows/deploy.yml"]
+    assert record["integration"]["push"] == {"state": "not_attempted"}
+    assert on_fork(fork_path, "sdlc/integration") is None
+
+
+def test_no_push_gets_past_the_run_while_the_guard_isnt_met(repos, monkeypatch):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    github.counts["actions/variables"] = 1
+    pushed = []
+    monkeypatch.setattr(deliver, "push_branch", lambda *a, **k: pushed.append(a))
+    run = prepare.Run(
+        scan=scan_of(repo),
+        policy=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT, url_for=lambda r: str(fork_path)),
+        base="main",
+        machine_token=TOKEN,
+        read_token=READ_TOKEN,
+        send=github,
+    )
+    with pytest.raises(deliver.PushRefused, match="guard isn't met"):
+        run.push(repo, f"sdlc/{UNIT}", git(repo, "rev-parse", "HEAD"), None)
+    assert not run.recheck(repo, git(repo, "rev-parse", "HEAD"))
+    assert pushed == []
+
+
 def test_an_unexpected_error_stops_only_its_unit(repos, checked, verifier, monkeypatch):
     repo, fork_path = repos
     real = prepare.apply_unit
@@ -625,8 +758,9 @@ def test_the_fork_is_verified_once_per_run(repos, checked, verifier):
     scan["selection"]["units"].append(other)
     units = run_once(repo, fork_path, github, scan, verifier=verifier)
     assert [u["marker"]["state"] for u in units] == ["pushed", "pushed", "pushed"]
+    # Once to verify it, once for the guard's owner; not again for each marker.
     verifies = [c for c in github.calls if c[1].endswith(f"/repos/{ACCOUNT}/demo")]
-    assert len(verifies) == 1
+    assert len(verifies) == 2
 
 
 def test_subprocess_is_the_one_the_subject_module_runs():

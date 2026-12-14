@@ -403,7 +403,11 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
         problems.append(f"{path}.outcome: {marker['outcome']!r}, but the unit is {outcome}")
     if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
         problems.append(f"{path}: only a unit held for supply chain keeps a marker")
-    if marker["state"] == "pushed" and not _may_push(record):
+    if (
+        marker["state"] == "pushed"
+        and not _may_push(record)
+        and not record["integration"]["guard"].get("rechecked")
+    ):
         problems.append(f"{path}.state: pushed, yet nothing may be pushed this run")
     repaired = any(s.get("role") == "repair" for s in unit["steps"])
     if marker["repair"] != repaired:

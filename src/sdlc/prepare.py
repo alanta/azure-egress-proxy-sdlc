@@ -61,7 +61,7 @@ from sdlc import (
 )
 from sdlc import repair as repairing
 from sdlc.apply import Stopped, apply_unit
-from sdlc.branch import _changed, _message, _ok, canonical_reasons
+from sdlc.branch import _changed, _message, _ok, branch_name, canonical_reasons
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS, canonical_targets
 from sdlc.subject import SubjectError, _git, github_url
@@ -273,23 +273,61 @@ class Run:
         pushed: the fork is the machine account's fork of the subject, and its settings meet
         the guard (`fork_guard`). A setting that can't be read is never taken as met."""
         if self._guard is None:
-            try:
-                fork = self.verified_fork()
-                problems = fork_guard.check(fork, self.machine_token, send=self.send)
-            except deliver.DeliveryError as error:
-                detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH]
-                problems = [fork_guard.Problem("fork", detail or "unknown")]
-            except Exception as error:  # unknown is a guard that isn't met, never a pass
-                detail = f"the guard couldn't be checked: {type(error).__name__}"
-                problems = [fork_guard.Problem("fork", detail, known=False)]
+            problems = self._problems(
+                lambda: fork_guard.check(self.verified_fork(), self.machine_token, send=self.send)
+            )
             self._guard = {
                 "state": fork_guard.state(problems),
                 "problems": [p.record() for p in problems],
             }
         return self._guard
 
+    def recheck(self, checkout: Path, tip: str) -> bool:
+        """Whether the guard is still met right before the integration's tip is pushed: its
+        settings read again, and none of the tip's workflow files would run on the fork
+        (`fork_guard.pushed`). What this finds takes the guard's place in the record, marked
+        as found again: what was pushed before then was pushed with the guard met."""
+        if not self.may_push():
+            return False
+        workflows: dict[str, Any] = {}
+
+        def again() -> list[fork_guard.Problem]:
+            problems = fork_guard.check(
+                self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
+            )
+            # The tip's workflows are judged by the fork's listing, once it was read whole.
+            return problems or fork_guard.pushed(checkout, tip, workflows)
+
+        problems = self._problems(again)
+        if problems:
+            self.guard().update(
+                state=fork_guard.state(problems),
+                problems=[p.record() for p in problems],
+                rechecked=True,
+            )
+        return not problems
+
+    def _problems(self, check: Callable[[], list[fork_guard.Problem]]) -> list[fork_guard.Problem]:
+        try:
+            return check()
+        except deliver.DeliveryError as error:
+            detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH]
+            return [fork_guard.Problem("fork", detail or "unknown")]
+        except Exception as error:  # unknown is a guard that isn't met, never a pass
+            detail = f"the guard couldn't be checked: {type(error).__name__}"
+            return [fork_guard.Problem("fork", detail, known=False)]
+
     def may_push(self) -> bool:
         return self.guard()["state"] == "passed"
+
+    def push(self, checkout: Path, branch: str, head: str, lease: str | None) -> None:
+        """Push `head` to a branch of the fork (`deliver.push_branch`): every push of the run
+        goes through here, and none while the guard isn't met. Raises DeliveryError, and
+        PushRefused when the guard isn't met or refuses the push."""
+        if not self.may_push():
+            raise deliver.PushRefused("the fork's guard isn't met")
+        fork = self.verified_fork()
+        deliver.push_branch(checkout, fork, branch, head, lease, self.machine_token)
 
     def base_inventory(self, checkout: Path, commit: str) -> check.Inventory | None:
         """The inventory of a commit changes are built on, made once; None makes each check try
@@ -354,6 +392,7 @@ def prepare_units(
     `entries`."""
     entries = [] if entries is None else entries
     scanned = run.scan["subject"]["commit"]
+    run.guard()  # read before anything is pushed, and recorded however the run goes on
     found = _found(checkout, run)
     state = _State(scanned, scanned, found[2])
     for unit in run.scan["selection"]["units"]:
@@ -442,11 +481,10 @@ def _push(
         return {"state": "left", "reason": HELD_BACK.format(units=", ".join(held_back))}
     if nothing:
         return {"state": "left", "reason": NOTHING_JOINED}
+    if not run.recheck(checkout, tip):
+        return {"state": "not_attempted"}
     try:
-        fork = run.verified_fork()
-        deliver.push_branch(
-            checkout, fork, integration_branch.BRANCH, tip, fork_tip, run.machine_token
-        )
+        run.push(checkout, integration_branch.BRANCH, tip, fork_tip)
     except deliver.PushRefused as error:
         run.unexpected.append(integration_branch.NAME)  # the guard refused the system's own push
         return {"state": "failed", "error": _detail(str(error), run)}
@@ -1247,8 +1285,7 @@ def _mark(
             entry["outcome"],
             category=category,
         )
-        fork = run.verified_fork()
-        deliver.push(checkout, fork, entry["name"], made, lease, run.machine_token)
+        run.push(checkout, branch_name(entry["name"]), made, lease)
     except marker.MarkerError as error:
         detail = _detail(f"the marker wasn't pushed: {error}", run)
         return entry | {"marker": record | {"state": "failed", "detail": detail}}
@@ -1291,7 +1328,7 @@ def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict
                 "category": "permissions",
                 "concerns": {"setting": setting},
                 "reason": "A setting of the fork's guard isn't met, or couldn't be read, so "
-                "nothing is pushed.",
+                "nothing is pushed once that is found.",
                 "evidence": [problem["detail"]],
                 "holds": "pushes",
             }

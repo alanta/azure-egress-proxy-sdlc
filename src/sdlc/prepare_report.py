@@ -489,7 +489,8 @@ def _integration(integration: dict[str, Any]) -> list[str]:
         f"- Branch: {integration['branch']} on {integration['scanned']}, found "
         f"{FOUND[found['state']]}{why}",
         f"- Tip: {integration['tip']}",
-        f"- Guard: {guard['state']}",
+        f"- Guard: {guard['state']}"
+        + (", when checked again before the integration's push" if guard.get("rechecked") else ""),
     ]
     lines += [f"  - {text(p['setting'])}: {text(p['detail'])}" for p in guard["problems"]]
     error = f": {text(push['error'])}" if "error" in push else ""

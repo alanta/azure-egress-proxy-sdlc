@@ -113,7 +113,7 @@ Every task that changes logic gets a read-only review round after its implementa
     - A host the proxy refused during any verification of the unit (passed, failed or unknown), or during its repair, holds it with a `held` marker (supply chain). Such a repair's state is `failed`.
     - A deterministic applier stop leaves no marker.
     - A target on a line an earlier unit rewrote is left out as `apply_failed` without a marker, since it may apply once that unit changes.
-    - The fork guard is still only "Actions off", and an error while checking it fails the guard (6.4).
+    - An error while checking the fork guard leaves it unknown, never met (6.4).
     - A spent cap defers rather than holds (7.2).
     - The CLI writes no record when the run fails as a whole; the markers it pushed stay on the fork for the next run to read.
     - Closing the units' old PRs isn't called (8.3).

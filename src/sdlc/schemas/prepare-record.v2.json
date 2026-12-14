@@ -2270,7 +2270,7 @@
             "failed",
             "unknown"
           ],
-          "description": "Whether the fork's settings meet the guard: only ci.yml and release.yml active, a read-only default workflow token, Actions unable to create or approve PRs, no secrets, variables or environments, and the machine token's expected scopes. Unknown when a setting couldn't be read."
+          "description": "Whether the fork's settings meet the guard: the fork a user's, only ci.yml and release.yml active, actions pinned to a full commit SHA where Actions is enabled, a read-only default workflow token, Actions unable to create or approve PRs, no Actions or Dependabot secrets, variables or environments, and the machine token's expected scopes; before the integration is pushed, also none of its tip's other workflow files left to run. Unknown when a setting couldn't be read."
         },
         "problems": {
           "type": "array",
@@ -2294,6 +2294,10 @@
               }
             }
           }
+        },
+        "rechecked": {
+          "const": true,
+          "description": "The problems were found when the guard was checked again, right before the integration was pushed. It was met when the run started, so what the run pushed before then, its markers, was pushed with the guard met."
         }
       },
       "allOf": [
@@ -2316,6 +2320,23 @@
             "properties": {
               "problems": {
                 "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "rechecked"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "failed",
+                  "unknown"
+                ]
               }
             }
           }

@@ -39,7 +39,7 @@ A unit SHALL be held, as a supply chain escalation, when its change adds a decla
 
 ### Requirement: Stop pushing on a permissions problem
 
-A permissions escalation SHALL be raised, and nothing SHALL be pushed to the fork in the run, when the fork's guard check fails or a setting can't be read, or when the machine account token's scopes differ from the expected ones. The escalation SHALL name the setting or scope.
+A permissions escalation SHALL be raised, and nothing SHALL be pushed to the fork in the run once it is found, when the fork's guard check fails or a setting can't be read, or when the machine account token's scopes differ from the expected ones. The escalation SHALL name the setting or scope.
 
 #### Scenario: A broader token
 

@@ -3,35 +3,55 @@ the fork (integrated-release, design decision 8; the maintainer's decision 1).
 
 GitHub can't enable Actions for one branch, so the guard is a set of fork settings, applied by
 hand ([running-a-prepare.md](../../docs/running-a-prepare.md#the-fork-guard)) and checked by
-every run before it pushes anything:
+every run before it pushes anything, and again before it pushes the integration:
 
+- the fork belongs to a user, not an organization, whose secrets and variables a repository's
+  own settings don't show;
 - no workflow but `ci.yml` and `release.yml` is active;
-- actions must be pinned to a full commit SHA, where GitHub's answer has that setting;
+- where Actions is enabled, actions must be pinned to a full commit SHA;
 - the default workflow token is read-only, and Actions can't create or approve PRs;
-- the fork has no Actions secrets, variables or environments;
-- the machine token's scopes are no broader than `repo` and `workflow`.
+- the fork has no Actions or Dependabot secrets, no variables and no environments;
+- the machine token's scopes are `repo`, and at most `workflow` besides.
 
-Actions being off meets the guard too: then nothing runs at all. Each setting that differs is
-a problem, and so is each that can't be read, never taken as met: unknown is reported as
-unknown. Only GitHub's API is read, with the machine token; nothing here writes.
+With Actions off nothing runs, so SHA pinning isn't asked for; every other setting still is,
+so that turning Actions on again doesn't open what it guards. Before the integration is pushed
+the run also checks the workflow files of the commit it pushes (`pushed`): a workflow GitHub
+hasn't seen yet would start active.
+
+Each setting that differs is a problem, and so is each that can't be read, never taken as met:
+unknown is reported as unknown. A setting that can't be read loses none of the problems found
+before it. Only GitHub's API is read, with the machine token; nothing here writes.
 """
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from http.client import HTTPException
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from sdlc.deliver import API, DeliveryError, Fork, Send, _said, redact, send
+from sdlc.subject import SubjectError, _git
 
 # The workflows that may be active on the fork: the subject's CI and its release.
 ACTIVE = (".github/workflows/ci.yml", ".github/workflows/release.yml")
+WORKFLOWS = ".github/workflows/"
 # The workflow states that run nothing; `active` runs, and any other state isn't known.
 NOT_RUNNING = ("disabled_manually", "disabled_inactivity", "disabled_fork", "deleted")
-# What the machine token, a classic token, may hold: `workflow` to push workflow files, and
-# `repo`, which GitHub gives with it.
-SCOPES = frozenset({"repo", "workflow"})
+# What the machine token, a classic token, holds: `repo` to push, and at most `workflow`
+# besides, to push workflow files.
+NEEDED = "repo"
+SCOPES = frozenset({NEEDED, "workflow"})
 PAGE = 100
 MAX_PAGES = 10
+# The settings that must hold none of their kind: path, the key of the listing, and the words.
+EMPTY = (
+    ("actions/secrets", "secrets", "secrets", "Actions secrets"),
+    ("dependabot/secrets", "Dependabot secrets", "secrets", "Dependabot secrets"),
+    ("actions/variables", "variables", "variables", "variables"),
+    ("environments", "environments", "environments", "environments"),
+)
 
 
 @dataclass(frozen=True)
@@ -50,28 +70,70 @@ class _Unread(Exception):
     """A setting GitHub's answer doesn't give."""
 
 
-def check(fork: Fork, token: str, *, send: Send = send) -> list[Problem]:
+Problems = list[Problem]
+
+
+def check(
+    fork: Fork, token: str, *, send: Send = send, workflows: dict[str, Any] | None = None
+) -> Problems:
     """Every guarded setting of the fork that isn't met or can't be read. An empty list: the
-    guard is met."""
+    guard is met. `workflows`, when given, is filled with the state of each workflow the fork
+    lists, by path, for `pushed`."""
     get = _getter(send, token)
-    problems: list[Problem] = []
-    for setting, judge in (
-        ("Actions", lambda: _actions(get, fork)),
-        ("workflow token", lambda: _workflow_token(get, fork)),
-        ("workflows", lambda: _workflows(get, fork)),
-        ("secrets", lambda: _none(get, fork, "actions/secrets", "secrets", "Actions secrets")),
-        ("variables", lambda: _none(get, fork, "actions/variables", "variables", "variables")),
-        ("environments", lambda: _none(get, fork, "environments", "environments", "environments")),
-    ):
-        try:
-            problems += judge()
-        except (_Unread, DeliveryError) as error:
-            detail = redact(str(error), token)[:1000] or "unknown"
-            problems.append(Problem(setting, f"it couldn't be read: {detail}", known=False))
+    problems: Problems = []
+    judges: list[tuple[str, Callable[[Problems], None]]] = [
+        ("owner", lambda p: _owner(get, fork, p)),
+        ("Actions", lambda p: _actions(get, fork, p, token)),
+        ("workflow token", lambda p: _workflow_token(get, fork, p)),
+        ("workflows", lambda p: _workflows(get, fork, p, workflows)),
+    ]
+    for path, setting, key, what in EMPTY:
+        judges.append(
+            (
+                setting,
+                lambda p, path=path, setting=setting, key=key, what=what: _none(
+                    get, fork, p, path, setting, key, what
+                ),
+            )
+        )
+    for setting, judge in judges:
+        _judge(problems, setting, judge, token)
     return problems
 
 
-def state(problems: list[Problem]) -> str:
+def pushed(checkout: Path, commit: str, workflows: dict[str, Any] | None) -> Problems:
+    """The workflow files of `commit` that could run on a push to the fork: each but `ci.yml`
+    and `release.yml` that the fork doesn't list as running nothing. `workflows` is what
+    `check` found; None when it couldn't list them."""
+    try:
+        listed = _git("ls-tree", "-r", "-z", "--name-only", commit, "--", WORKFLOWS, cwd=checkout)
+    except SubjectError:
+        return [
+            Problem(
+                "pushed workflows",
+                "the workflow files of the commit to push couldn't be listed",
+                known=False,
+            )
+        ]
+    problems: Problems = []
+    for path in sorted(p for p in listed.split("\0") if p):
+        if path in ACTIVE or not path.endswith((".yml", ".yaml")):
+            continue
+        if path[len(WORKFLOWS) :].count("/"):
+            continue  # GitHub runs only the files directly in the directory
+        setting = f"workflow {path[:150]}"
+        if workflows is None:
+            problems.append(
+                Problem(setting, f"whether {path[:200]} would run isn't known", known=False)
+            )
+        elif workflows.get(path) not in NOT_RUNNING:
+            problems.append(
+                Problem(setting, f"{path[:200]} would run on the fork: it isn't disabled there")
+            )
+    return problems
+
+
+def state(problems: Problems) -> str:
     """The guard's state in the record: failed when a setting differs, unknown when every
     problem is one that couldn't be read, passed when there is none."""
     if any(p.known for p in problems):
@@ -82,6 +144,16 @@ def state(problems: list[Problem]) -> str:
 Get = Callable[[str], tuple[Any, dict[str, str]]]
 
 
+def _judge(problems: Problems, setting: str, judge: Callable[[Problems], None], token: str) -> None:
+    """Run one judge, which adds the problems it finds as it goes; one that can't read its
+    setting adds that as unknown, after what it found."""
+    try:
+        judge(problems)
+    except (_Unread, DeliveryError) as error:
+        detail = redact(str(error), token)[:1000] or "unknown"
+        problems.append(Problem(setting, f"it couldn't be read: {detail}", known=False))
+
+
 def _getter(send: Send, token: str) -> Get:
     def get(path: str) -> tuple[Any, dict[str, str]]:
         """GitHub's decoded answer to a GET with the machine token, and its headers."""
@@ -89,13 +161,11 @@ def _getter(send: Send, token: str) -> Get:
         where = f"GET {path.split('?')[0]}"
         try:
             response = send("GET", url, token, None)
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             raise DeliveryError(f"GitHub's API couldn't be reached for {where}.") from error
         if response.status != 200:
             raise DeliveryError(f"GitHub answered {response.status} to {where}{_said(response)}.")
         try:
-            import json
-
             return json.loads(response.body), response.headers
         except ValueError as error:
             raise DeliveryError(f"GitHub's answer to {where} isn't JSON.") from error
@@ -109,66 +179,71 @@ def _object(answer: Any, what: str) -> dict[str, Any]:
     return answer
 
 
-def _actions(get: Get, fork: Fork) -> list[Problem]:
+def _owner(get: Get, fork: Fork, problems: Problems) -> None:
+    """A user's fork: an organization's secrets and variables aren't among the fork's own."""
+    answer, _ = get(f"/repos/{fork.repository}")
+    owner = _object(answer, "the fork").get("owner")
+    kind = owner.get("type") if isinstance(owner, dict) else None
+    if not isinstance(kind, str):
+        raise _Unread("GitHub's answer doesn't say what kind of account owns the fork")
+    if kind != "User":
+        problems.append(Problem("owner", f"the fork belongs to {kind[:50]!r}, not to a user"))
+
+
+def _actions(get: Get, fork: Fork, problems: Problems, token: str) -> None:
     """Actions' permissions, and the machine token's scopes from the same answer's headers."""
     answer, headers = get(f"/repos/{fork.repository}/actions/permissions")
+    _judge(problems, "token scopes", lambda p: _scopes(headers, p), token)
     found = _object(answer, "the Actions permissions")
-    problems = _scopes(headers)
     enabled = found.get("enabled")
     if not isinstance(enabled, bool):
         raise _Unread("GitHub's answer doesn't say whether Actions is enabled")
-    pinning = found.get("sha_pinning_required", True)  # absent: GitHub offers no such setting
-    if pinning is not True:
-        said = "not required" if pinning is False else "not known"
+    if not enabled:
+        return  # nothing runs, so no action does
+    pinning = found.get("sha_pinning_required")
+    if not isinstance(pinning, bool):
+        raise _Unread("GitHub's answer doesn't say whether actions must be pinned to a SHA")
+    if not pinning:
         problems.append(
-            Problem(
-                "SHA pinning", f"pinning actions to a full commit SHA is {said}", pinning is False
-            )
+            Problem("SHA pinning", "pinning actions to a full commit SHA is not required")
         )
-    return problems
 
 
-def _scopes(headers: dict[str, str]) -> list[Problem]:
+def _scopes(headers: dict[str, str], problems: Problems) -> None:
     said = headers.get("x-oauth-scopes")
-    if said is None:
-        return [
-            Problem(
-                "token scopes",
-                "GitHub's answer doesn't give the machine token's scopes, so whether they are "
-                "broader than repo and workflow isn't known",
-                known=False,
-            )
-        ]
-    scopes = {s.strip() for s in said.split(",") if s.strip()}
+    scopes = {s.strip() for s in (said or "").split(",") if s.strip()}
+    if NEEDED not in scopes:
+        # Not a classic token with repo: what it may do isn't shown.
+        raise _Unread(
+            "GitHub's answer doesn't give the machine token's scopes as a classic token's with "
+            "repo, so whether they are broader than repo and workflow isn't known"
+        )
     broader = sorted(scopes - SCOPES)
     if broader:
-        return [
+        problems.append(
             Problem(
                 "token scopes",
                 f"the machine token has scopes beyond repo and workflow: {', '.join(broader)}",
             )
-        ]
-    return []
+        )
 
 
-def _workflow_token(get: Get, fork: Fork) -> list[Problem]:
+def _workflow_token(get: Get, fork: Fork, problems: Problems) -> None:
     answer, _ = get(f"/repos/{fork.repository}/actions/permissions/workflow")
     found = _object(answer, "the workflow permissions")
-    problems = []
     default = found.get("default_workflow_permissions")
-    if default != "read":
-        if not isinstance(default, str):
-            raise _Unread("GitHub's answer doesn't say whether the default token is read-only")
-        problems.append(Problem("workflow token", f"the default workflow token is {default!r}"))
     approve = found.get("can_approve_pull_request_reviews")
-    if approve is not False:
-        if approve is not True:
-            raise _Unread("GitHub's answer doesn't say whether Actions can approve PRs")
+    if isinstance(default, str) and default != "read":
+        problems.append(Problem("workflow token", f"the default workflow token is {default!r}"))
+    if approve is True:
         problems.append(Problem("PR approval by Actions", "Actions can create and approve PRs"))
-    return problems
+    if not isinstance(default, str):
+        raise _Unread("GitHub's answer doesn't say whether the default token is read-only")
+    if not isinstance(approve, bool):
+        raise _Unread("GitHub's answer doesn't say whether Actions can approve PRs")
 
 
-def _workflows(get: Get, fork: Fork) -> list[Problem]:
+def _workflows(get: Get, fork: Fork, problems: Problems, states: dict[str, Any] | None) -> None:
     """Each active workflow but ci.yml and release.yml, and each whose state isn't known."""
     workflows: list[Any] = []
     total = None
@@ -187,10 +262,10 @@ def _workflows(get: Get, fork: Fork) -> list[Problem]:
             break
     if total is None or len(workflows) != total:
         raise _Unread(f"GitHub listed {len(workflows)} workflows of {total}")
-    problems = []
     for workflow in workflows:
         if not isinstance(workflow, dict) or not isinstance(workflow.get("path"), str):
             raise _Unread("a workflow GitHub listed has no path")
+    for workflow in workflows:
         path, state = workflow["path"], workflow.get("state")
         setting = f"workflow {path[:150]}"
         if state == "active":
@@ -202,15 +277,20 @@ def _workflows(get: Get, fork: Fork) -> list[Problem]:
                     setting, f"whether {path[:200]} runs isn't known: {str(state)[:50]!r}", False
                 )
             )
-    return problems
+        if states is not None and states.get(path, "deleted") in NOT_RUNNING:
+            states[path] = state  # a path listed twice runs if either runs, or may
 
 
-def _none(get: Get, fork: Fork, path: str, key: str, what: str) -> list[Problem]:
-    """The fork holds none of these."""
+def _none(
+    get: Get, fork: Fork, problems: Problems, path: str, setting: str, key: str, what: str
+) -> None:
+    """The fork holds none of these: neither GitHub's count nor its listing names one."""
     answer, _ = get(f"/repos/{fork.repository}/{path}?per_page=1")
-    count = _object(answer, what).get("total_count")
-    if not isinstance(count, int) or isinstance(count, bool):
-        raise _Unread(f"GitHub's answer doesn't count the fork's {what}")
-    if count:
-        return [Problem(key, f"the fork has {count} {what}")]
-    return []
+    found = _object(answer, what)
+    count, listed = found.get("total_count"), found.get(key)
+    counted = isinstance(count, int) and not isinstance(count, bool)
+    held = max(count if counted else 0, len(listed) if isinstance(listed, list) else 0)
+    if held > 0:
+        problems.append(Problem(setting, f"the fork has {held} {what}"))
+    elif not counted or not isinstance(listed, list):
+        raise _Unread(f"GitHub's answer doesn't count and list the fork's {what}")

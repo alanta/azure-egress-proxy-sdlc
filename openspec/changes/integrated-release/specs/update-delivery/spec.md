@@ -68,7 +68,7 @@ For a failed CI on the integration, the run SHALL read the CI of the scanned com
 
 Delivery SHALL push only to a fork of the subject owned by the system's machine account, using that account's token. It SHALL never push to the subject repository, nor to the fork's default branch, and SHALL push a branch only when its content differs from what the fork already has.
 
-GitHub Actions SHALL run on the fork only under the guard: only the subject's CI and release workflows active, a read-only default workflow token, Actions unable to create or approve PRs, and no secrets, variables or environments on the fork. Before it pushes, a run SHALL confirm the guard through GitHub's API, and SHALL push nothing when a setting differs or the answer doesn't say.
+GitHub Actions SHALL run on the fork only under the guard: a fork owned by a user, only the subject's CI and release workflows active, actions pinned to a full commit SHA where Actions is enabled, a read-only default workflow token, Actions unable to create or approve PRs, no Actions or Dependabot secrets, variables or environments on the fork, and a machine token with no scopes beyond `repo` and `workflow`. Before it pushes, a run SHALL confirm the guard through GitHub's API, and SHALL push nothing when a setting differs or the answer doesn't say. Right before it pushes the integration, it SHALL confirm the guard again, and SHALL also refuse the push when a workflow file of the commit it pushes, other than the CI and release workflows, isn't listed on the fork as disabled.
 
 #### Scenario: Nothing changed since the last run
 
@@ -84,6 +84,11 @@ GitHub Actions SHALL run on the fork only under the guard: only the subject's CI
 
 - **WHEN** GitHub says `deploy.yml` is active on the fork
 - **THEN** nothing is pushed, and a permissions escalation names the workflow
+
+#### Scenario: The integration brings a workflow the fork hasn't seen
+
+- **WHEN** the integration's tip holds `.github/workflows/new.yml`, which the fork doesn't list
+- **THEN** the integration isn't pushed, and a permissions escalation names the workflow
 
 #### Scenario: A setting can't be read
 
