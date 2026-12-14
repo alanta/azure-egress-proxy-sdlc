@@ -89,7 +89,7 @@ Each scan gets its own directory, and nothing is overwritten:
 
 ```
 <out>/<owner>/<name>/<commit>/<UTC time>/
-    record.json    the data, validated against the version 3 record schema (`src/sdlc/schemas/scan-record.v3.json`)
+    record.json    the data, validated against the version 4 record schema (`src/sdlc/schemas/scan-record.v4.json`)
     report.md      the report, rendered from record.json
 ```
 
@@ -147,24 +147,39 @@ The scan ends by selecting updates. The selection is decided by code from the re
 
 The selection is in `record.json` under `selection`, and the report shows it under *Would prepare*. That section has, in order:
 - The date, the batch window and the minimum release age in use, and whether the window is open.
-- **Units**, each with a name, a reason, a breaking mark, targets and evidence.
+- **Units**, in order, each with a name, a position, its reasons, a breaking mark, its scopes, targets and evidence.
 - **Not prepared**: the reasons that did not become a unit, grouped by kind.
 
 #### Units
 
-A unit is one update to prepare. Its name is stable and safe as a git branch name (lower case, letters, digits, `.`, `_` and `-`). It comes from the reason and the group, package or line, never from versions, so the same unit keeps its name from scan to scan. Its targets are a table: the dependency, the file, the current version, the update type, the target version and the target's release age (*age unknown* when the registry gave no date). Its evidence says why.
+A unit is one update to prepare. Its name is stable and safe as a git branch name (lower case, letters, digits, `.`, `_` and `-`). It comes from the module, or the reason and the group, package or line, never from versions, so the same unit keeps its name from scan to scan. Its targets are a table: the dependency, the file, the current version, the update type, the target version and the target's release age (*age unknown* when the registry gave no date). Its evidence says why.
 
 | Reason | Selected when | Unit and target |
 |---|---|---|
-| `security` | Every run, in or out of the batch window. A vulnerability has a fix, and an in-scope candidate reaches it. There is no minimum release age. | One unit per package, covering its declarations in every file, named `security-<ecosystem>-<package>`. The target is the smallest in-scope candidate the scan recorded as reaching the fix. When several advisories are on one declaration, the target reaches all of them. Evidence: the advisories, with fixed version, reachability and source. |
-| `lifecycle` | Every run. A product line in use is nearing its end of life (within 90 days) or past it. | One unit per line, named `lifecycle-<product>-<line>`. Each dependency on the line has as target its smallest in-scope candidate on another line that is still supported. A dependency on several ending lines is in one unit, and its target leaves all of them. A security fix on a dependency in the unit goes with it: the unit then has both reasons, and the target also reaches the fix. Evidence: the lines, with their end of life and the lines still supported. |
+| `security` | Every run, in or out of the batch window. A vulnerability has a fix, and an in-scope candidate reaches it. There is no minimum release age. | One unit per package, covering its declarations in every file, named `security-<ecosystem>-<package>`, unless it is in a module (see *Scopes and merged units*). The target is the smallest in-scope candidate the scan recorded as reaching the fix, with tagged releases before Go pseudo-versions (see *Pseudo-version targets*). When several advisories are on one declaration, the target reaches all of them. Evidence: the advisories, with fixed version, reachability and source. |
+| `lifecycle` | Every run. A product line in use is nearing its end of life (within 90 days) or past it. | One unit per line, named `lifecycle-<product>-<line>`, unless it is in a module. Each dependency on the line has as target its smallest in-scope candidate on another line that is still supported. A dependency on several ending lines is in one unit, and its target leaves all of them. A security fix on a dependency in the unit goes with it: the unit then has both reasons, and the target also reaches the fix. Evidence: the lines, with their end of life and the lines still supported. |
 | `batch` | Only inside the batch window: days 1 to 7 of every month. Every other dependency with an in-scope candidate is batched. | The newest in-scope candidate, if its release is at least 7 days old on the scan's date. A candidate with no release date counts as old enough, and its release age says *age unknown*. A dependency in one of the policy's groups goes in the unit named after the group; the unit's table lists each of them. A member whose newest candidate is too young waits on its own, and the rest of the group is still prepared. Any other dependency forms a unit of its own per package, across files, named `<ecosystem>-<package>`. Evidence: the window and minimum age. When the dependency also has a security report that is not prepared (see below), the evidence names it. |
 
 **Breaking.** A unit is marked breaking when it has the `lifecycle` reason, because a move to another line changes the platform under the code, or when any target is a major update. Every other unit is routine. The mark says who will do the work once the system applies updates: a deterministic tool for a routine unit, the coding agent for a breaking one, with review either way. It does not hold anything back.
 
 **Holds always win.** Only candidates the policy puts in scope can be targets, whatever the reason. A security fix that only a held candidate reaches is not prepared; it is reported as *fix held by policy*. A held candidate is never batched either; it shows only under *Update candidates*, *Held by policy*, with the rule that holds it.
 
-If two units end up with the same branch-safe name, each gets a suffix from its own reason and subject, and the report marks the name collision.
+If two units end up with the same branch-safe name, each gets a suffix from its own reason and subject, and the report marks the name collision. A unit named after its module is the exception: it keeps the module's name, and only the other unit gets a suffix.
+
+**Scopes and merged units.** Each target has a *scope*, the module it belongs to:
+- a Go module requirement or `go` directive in a `go.mod`: the directory of that `go.mod`;
+- a NuGet package in a project, props, targets, lock or .NET tool file: the directory of the nearest `Directory.Packages.props` at or above that file, or else the file's own directory. A `Directory.Packages.props` the scan listed as an unparseable source still counts;
+- anything else, such as an image, an action, or a package a custom manager finds in a Dockerfile: no scope.
+
+The record lists each unit's scopes under `scopes`, and the report shows them as *Scopes*: "Go module at proxy", "NuGet packages under the root", or "none". Security and lifecycle units that share a scope become one unit, and so does a chain of them: when one unit shares a module with a second, and the second another module with a third, all three are one unit. It is named after its first scope, in order of ecosystem and directory, as `<ecosystem>-<directory>` with `root` for the repository root, such as `go-proxy` or `nuget-root`. Its `subject` in the record is that scope. It has the reasons, targets and evidence of all its parts, and is breaking when any part is. A security or lifecycle unit in one module takes the module's name even when nothing merges with it, so its name stays the same when another reason joins it. A unit that spans several modules, such as a Go line move in two `go.mod` files, takes the name of its first module too, so a module's unit can take another name when such a unit joins it. Batch units are never merged, and a unit without a scope keeps its `security-` or `lifecycle-` name.
+
+**Pseudo-version targets.** A Go pseudo-version, such as `v0.58.1-0.20261009181718-2f1f834330b2`, names a commit rather than a tagged release. It is recognised by Go's own syntax, and only for a Go module. Among the candidates that reach a fix, a tagged release always comes first, even a larger update. A pseudo-version is the target only when no tagged release reaches the fix. The record then marks the target `pseudo_version: true`, and the report adds *(pseudo-version)* after the target version, so that a reviewer sees it pins a commit. A target of any other unit that is a pseudo-version is marked the same way.
+
+**Order.** The units are listed in the order they would be integrated: by their most urgent reason (security, then lifecycle, then batch), then by name. A unit with several reasons ranks by the most urgent one. The order depends only on the selection, so the same selection always gives the same order. Each unit's `position` in the record counts from 1, and the report shows it as *Position: 1 of 2*. No unit is ever named `integration`; that name is kept for the integration's own repair.
+
+For example, selecting from the scan of `e93d706` on 2026-12-13 (`fixtures/azure-egress-proxy/runs/e93d706-20261213T071159Z/record.json`) gives two units, outside the batch window:
+1. `go-proxy`, with reasons `security, lifecycle`, breaking, scope "Go module at proxy". It moves Go off the ending 1.25 line, in `go.mod`, the `golang` image and the workflows' setup-go, and fixes the standard library's advisories and those on `github.com/klauspost/compress`, `golang.org/x/net` and `golang.org/x/crypto`. Without scopes, they would be three security units and `lifecycle-go-1.25`. Only the pseudo-version `v0.58.1-0.20261009181718-2f1f834330b2` reaches all three of x/crypto's fixes, so that target is marked *(pseudo-version)*.
+2. `nuget-root`, with reason `security`, routine, scope "NuGet packages under the root". It holds six targets in three lock files, which without scopes would be five `security-nuget-*` units: every project is under the root's `Directory.Packages.props`.
 
 #### Not prepared
 
@@ -178,6 +193,7 @@ If two units end up with the same branch-safe name, each gets a suffix from its 
 | Early warning: line ending, no candidate leaves it | A line is nearing or past its end of life, but no in-scope candidate moves a dependency to a supported line. The entry names a hold when one is why. | Plan the move by hand, or lift the hold. This is a warning, not a failure: other dependencies on the line are still in the unit. |
 | Not evaluated: data is missing | The decision needs data the record doesn't have: a failed or skipped lookup, an unread source such as OSV-Scanner or the Dependabot alerts, a Dependabot alert that matches none of the scan's advisories, or a line whose state is unknown. The entry gives the reason. | Fix the cause (see *When something goes wrong*) and scan again. Nothing is claimed about what the missing data would have said. |
 | Too young to batch yet | Batch only. The newest candidate is younger than the minimum release age. It waits for the next window, even when an older candidate would be old enough. The entry gives the date it is old enough on. | Nothing. It is selected in the first window after it is old enough, if it is still the newest. |
+| Name reserved for the integration | Batch only. A group in the policy is named `integration`, the name kept for the integration's repair, so its unit can't be prepared. | Rename the group in the policy. |
 
 Outside the batch window, *Not prepared* has no waiting entries and the batch units are absent. This is not a problem: the next window opens on the date the section gives.
 
