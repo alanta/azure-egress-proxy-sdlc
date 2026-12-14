@@ -184,10 +184,12 @@ def prepare(
             file=sys.stderr,
         )
         return 1
+    trial_checks = None
     if trial_verify is not None:
-        # A trial policy that can't be read fails the run before anything is scanned.
+        # A trial policy that can't be read fails the run before anything is scanned; it is
+        # read once, so what the run uses is what was checked.
         try:
-            verify_policy.load_trial(trial_verify)
+            trial_checks = verify_policy.load_trial(trial_verify)
         except verify_policy.VerifyPolicyError as error:
             print(f"error: {error}; nothing was scanned or written.", file=sys.stderr)
             return 1
@@ -217,7 +219,7 @@ def prepare(
             gone,
             agent_units,
             max_agent_units,
-            trial_verify,
+            trial_checks,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
@@ -293,7 +295,7 @@ def prepare_units(
     gone: dict,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
-    trial_verify: Path | None = None,
+    trial_checks: verify_policy.VerifyPolicy | None = None,
 ) -> list[str]:
     """Take each unit the scan selected through apply, check and delivery, adding its entry
     to `entries`, then close the PRs of units that are gone, updating `gone`; return the
@@ -312,7 +314,7 @@ def prepare_units(
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
         # Strictly, from the scanned commit or the trial file, before anything is applied.
-        run.verification_policy = verify_policy.load(path, revision.commit, trial_verify)
+        run.verification_policy = trial_checks or verify_policy.load_at(path, revision.commit)
         preparing.prepare_units(path, run, entries=entries)
         gone.update(closing.close_gone(path, run))
     for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):

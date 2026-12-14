@@ -13,11 +13,16 @@ an unknown key, a wrong type or a glob this module can't match fails the run bef
 applied, instead of a check being skipped by guesswork.
 
 Globs match a whole path, `/`-separated: `*` and `?` match within one path segment, and a `**`
-segment matches any number of segments, none included: `**/Dockerfile*` matches `Dockerfile`
-and `proxy/Dockerfile.dev`, and `.github/workflows/**` everything under that directory.
+segment matches any number of segments, none included, or one or more when it is last:
+`**/Dockerfile*` matches `Dockerfile` and `proxy/Dockerfile.dev`, and `.github/workflows/**`
+every file under that directory.
+
+A policy that can't be read stops the whole run, closing the PRs of units that are gone
+included: nothing is applied, pushed or closed on a policy the system can't follow.
 """
 
 import re
+import subprocess
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -25,7 +30,7 @@ from typing import Any
 
 import json5
 
-from sdlc.subject import SubjectError, _git
+from sdlc.subject import SAFE, SubjectError, _git, git_env
 
 POLICY_PATH = ".github/update-verify.json5"
 KEYS = {"checks"}
@@ -85,28 +90,51 @@ def load_trial(path: Path) -> VerifyPolicy:
 def load_at(checkout: Path, commit: str) -> VerifyPolicy:
     """The policy at a commit of the checkout, as git holds it: whatever the working tree or a
     branch says. No policy file is no declared checks."""
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise VerifyPolicyError(f"{commit[:60]!r} isn't a full commit hash")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise VerifyPolicyError(f"{commit[:80]!r} isn't a full commit hash")
     try:
         listed = _git("ls-tree", "-z", commit, "--", POLICY_PATH, cwd=checkout)
+        directory = _git(
+            "ls-tree",
+            "-z",
+            commit,
+            "--",
+            PurePosixPath(POLICY_PATH).parent.as_posix(),
+            cwd=checkout,
+        )
     except SubjectError as error:
         raise VerifyPolicyError(f"can't read {POLICY_PATH} at {commit}: {error}") from error
     if not listed:
+        # A `.github` that is a link or a file would hide a policy git can't list.
+        if directory and directory.split(" ", 2)[1] != "tree":
+            raise VerifyPolicyError(f".github at {commit} isn't a directory")
         return NO_POLICY
-    mode, kind, _ = listed.split(" ", 2)
+    mode, kind, rest = listed.split(" ", 2)
     if kind != "blob" or mode not in ("100644", "100755"):
         raise VerifyPolicyError(f"{POLICY_PATH} at {commit} isn't a regular file")
-    try:
-        text = _git("show", f"{commit}:{POLICY_PATH}", cwd=checkout)
-    except (SubjectError, ValueError) as error:
-        raise VerifyPolicyError(f"can't read {POLICY_PATH} at {commit}: {error}") from error
+    blob = rest.split("\t", 1)[0]
+    data = _blob(checkout, blob, f"{POLICY_PATH} at {commit}")
     source = {"source": "subject", "path": POLICY_PATH}
-    return VerifyPolicy(source, parse(text.encode(), f"{POLICY_PATH} at {commit}"))
+    return VerifyPolicy(source, parse(data, f"{POLICY_PATH} at {commit}"))
 
 
-def load(checkout: Path, commit: str, trial: Path | None) -> VerifyPolicy:
-    """The trial policy when there is one, else the subject's at the scanned commit."""
-    return load_trial(trial) if trial is not None else load_at(checkout, commit)
+def _blob(checkout: Path, blob: str, where: str) -> bytes:
+    """A blob's bytes as git stores them: no decoding, no filters, at most MAX_BYTES + 1."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob):
+        raise VerifyPolicyError(f"can't read {where}: git listed no object")
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed git command, arguments are data
+            ["git", *SAFE, "cat-file", "blob", blob],  # noqa: S607 - git from PATH
+            cwd=checkout,
+            env=git_env(),
+            capture_output=True,
+            check=False,
+        )
+    except OSError as error:
+        raise VerifyPolicyError(f"can't read {where}: {error}") from error
+    if result.returncode != 0:
+        raise VerifyPolicyError(f"can't read {where}: git cat-file failed")
+    return result.stdout
 
 
 def parse(data: bytes, where: str) -> tuple[Check, ...]:
@@ -114,7 +142,8 @@ def parse(data: bytes, where: str) -> tuple[Check, ...]:
     if len(data) > MAX_BYTES:
         raise VerifyPolicyError(f"verification policy {where} is over {MAX_BYTES} bytes")
     try:
-        config = json5.loads(data.decode("utf-8"))
+        # Strictly: a key given twice would otherwise take its last value without a word.
+        config = json5.loads(data.decode("utf-8"), allow_duplicate_keys=False)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise VerifyPolicyError(f"verification policy {where} can't be parsed: {error}") from error
     if not isinstance(config, dict):
@@ -195,7 +224,9 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     for i, part in enumerate(parts):
         last = i == len(parts) - 1
         if part == "**":
-            regex += ".*" if last else "(?:[^/]+/)*"
+            # Last, one or more segments; elsewhere, none or more. `[^/]` matches a newline,
+            # which a git path may hold, where `.` wouldn't.
+            regex += "(?:[^/]+/)*[^/]+" if last else "(?:[^/]+/)*"
             continue
         regex += "".join(
             "[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part

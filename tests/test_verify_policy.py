@@ -10,7 +10,6 @@ from sdlc.verify_policy import (
     Check,
     VerifyPolicyError,
     glob_matches,
-    load,
     load_at,
     load_trial,
     parse,
@@ -74,6 +73,8 @@ def test_no_checks_is_a_policy_without_checks():
         ('{checks: [{name: "x", run: ["a"], paths: ["b"], directory: "/abs"}]}', "directory"),
         ('{checks: [{name: "x", run: ["a"], paths: ["b"], directory: "a/./b"}]}', "directory"),
         (f"{{checks: [{CHECK}, {CHECK}]}}", "names a check twice"),
+        (f"{{checks: [{CHECK}], checks: []}}", "can't be parsed"),
+        ('{checks: [{name: "x", run: ["a"], run: ["b"], paths: ["c"]}]}', "can't be parsed"),
         ("[]", "isn't an object"),
         ("{checks: [", "can't be parsed"),
     ],
@@ -123,6 +124,9 @@ def test_a_policy_that_isnt_utf8_fails():
         ("src/?.cs", "src/ab.cs", False),
         ("a.b", "aXb", False),
         ("a+b", "a+b", True),
+        (".github/workflows/**", ".github/workflows/a\nb.yml", True),
+        (".github/workflows/**", ".github/workflows", False),
+        ("**/Dockerfile*", "a\nb/Dockerfile", True),
     ],
 )
 def test_globs_match_whole_paths(pattern, path, matches):
@@ -171,9 +175,6 @@ def test_the_policy_is_read_from_the_scanned_commit(repository):
     loaded = load_at(repository, scanned)
     assert loaded.source == {"source": "subject", "path": POLICY_PATH}
     assert [c.name for c in loaded.checks] == ["scanned"]
-    assert [c.name for c in load(repository, scanned, None).checks] == ["scanned"]
-    # A trial file stands in for it.
-    assert load(repository, scanned, TRIAL).source["source"] == "trial"
 
 
 def test_no_policy_file_declares_no_checks(repository):
@@ -189,6 +190,23 @@ def test_a_policy_that_isnt_a_regular_file_fails(repository):
     git(repository, "add", "-A")
     git(repository, "commit", "-q", "-m", "c")
     with pytest.raises(VerifyPolicyError, match="isn't a regular file"):
+        load_at(repository, git(repository, "rev-parse", "HEAD"))
+
+
+def test_a_github_directory_that_is_a_link_fails(repository, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (repository / ".github").symlink_to(tmp_path / "elsewhere")
+    git(repository, "add", "-A")
+    git(repository, "commit", "-q", "-m", "c")
+    with pytest.raises(VerifyPolicyError, match="isn't a directory"):
+        load_at(repository, git(repository, "rev-parse", "HEAD"))
+
+
+def test_the_policy_is_read_as_bytes(repository):
+    policy(repository, "café")
+    git(repository, "add", "-A")
+    git(repository, "commit", "-q", "-m", "c")
+    with pytest.raises(VerifyPolicyError, match="name isn't a plain name"):
         load_at(repository, git(repository, "rev-parse", "HEAD"))
 
 
