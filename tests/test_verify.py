@@ -1,0 +1,511 @@
+import os
+import re
+import shutil
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from sdlc import verify
+from sdlc.prepare_record_v2 import verification_problems
+from sdlc.prepare_report import verification as render
+from sdlc.sandbox import Result, SandboxError
+from sdlc.verify_policy import NO_POLICY, load_trial
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
+TRIAL = load_trial(Path(__file__).parents[1] / "policies" / "azure-egress-proxy.verify.json5")
+IMAGE = "localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
+TOKEN = "sk-ant-oat01-not-a-real-token"  # noqa: S105 - a stand-in
+SCRIPT = "scripts/ci/check-go-toolchain.py"
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def subject(tmp_path):
+    """A git repository of the fixture copy of the subject, with its toolchain script, at
+    its scanned commit."""
+    path = tmp_path / "subject"
+    shutil.copytree(FIXTURE, path)
+    (path / "scripts" / "ci").mkdir(parents=True)
+    (path / SCRIPT).write_text("print('the maintainer's script')\n")
+    git(path, "init", "-q", "-b", "main")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "scanned")
+    return path
+
+
+def head(path):
+    return git(path, "rev-parse", "HEAD")
+
+
+def change(path, edits, message="change"):
+    """Commit edits ({path: text, or None to delete}) and return the commit."""
+    for file, content in edits.items():
+        target = path / file
+        if content is None:
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", message)
+    return head(path)
+
+
+def edit(path, file, old, new):
+    text = (path / file).read_text()
+    assert old in text
+    return {file: text.replace(old, new)}
+
+
+class FakeBox:
+    """Runs nothing: answers each command from `answers`, by its first words, and records
+    what it was asked, with a copy of the files the check would read."""
+
+    def __init__(self, answers=None, refused=(), seen=()):
+        self.image = IMAGE
+        self.answers = answers or {}
+        self._refused = refused
+        self.calls = []
+        self.seen = {}
+        self._seen = seen
+
+    def run(self, work, command, *, directory, settings, timeout):
+        self.calls.append((command, directory, settings, timeout))
+        for file in self._seen:
+            self.seen[file] = (work / file).read_text() if (work / file).exists() else None
+        # Nothing of the host's run folder or the host's checkout: only the disposable tree.
+        assert not (work / ".git").exists()
+        for words, answer in self.answers.items():
+            if " ".join(command).startswith(words):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        out = "go version go1.27.4 linux/amd64\n" if command == ["go", "version"] else ""
+        return Result(0, out, "")
+
+    def refused(self):
+        if isinstance(self._refused, Exception):
+            raise self._refused
+        return list(self._refused)
+
+    def tools(self):
+        return [{"name": "python3", "version": "x", "image": IMAGE}]
+
+
+def factory(box):
+    withheld = []
+
+    @contextmanager
+    def make(values):
+        withheld.extend(values)
+        yield box
+
+    make.withheld = withheld
+    return make
+
+
+def run(path, built_on, box, policy=TRIAL, **kwargs):
+    verified = verify.verify(
+        path,
+        built_on=built_on,
+        scanned=kwargs.pop("scanned", built_on),
+        policy=policy,
+        box=factory(box),
+        **kwargs,
+    )
+    assert verification_problems(verified.record, "$") == []
+    return verified.record
+
+
+def commands(record):
+    return [(c["name"], c["directory"]) for c in record["commands"]]
+
+
+GO = [
+    ("go version", "proxy"),
+    ("go mod tidy -diff", "proxy"),
+    ("go build", "proxy"),
+    ("go vet", "proxy"),
+]
+
+
+# Which commands are chosen
+
+
+def test_a_go_only_change_runs_the_go_commands_in_its_module(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    record = run(subject, base, FakeBox())
+    assert commands(record) == GO
+    assert record["result"] == "passed"
+    assert record["go"] == [{"module": "proxy", "version": "go1.27.4"}]
+    assert record["refused_hosts"] == []
+    assert record["image"] == IMAGE
+
+
+def test_a_go_mod_change_also_runs_the_declared_check(subject):
+    base = head(subject)
+    change(
+        subject,
+        edit(
+            subject,
+            "proxy/go.mod",
+            "github.com/google/uuid v1.6.0",
+            "github.com/google/uuid v1.6.1",
+        ),
+    )
+    record = run(subject, base, FakeBox())
+    assert commands(record) == [*GO, ("Go toolchain consistency", ".")]
+    assert record["commands"][-1]["command"] == ["python3", SCRIPT]
+
+
+def test_a_dotnet_only_change_restores_and_builds_its_solution(subject):
+    base = head(subject)
+    file = "src/EgressProxy.Client/EgressProxy.Client.csproj"
+    change(subject, {file: (subject / file).read_text() + "\n"})
+    box = FakeBox()
+    record = run(subject, base, box)
+    assert [c["command"] for c in record["commands"]] == [
+        ["dotnet", "restore", "--locked-mode", "AzureEgressProxy.slnx"],
+        ["dotnet", "build", "--no-restore", "AzureEgressProxy.slnx"],
+    ]
+    assert record["result"] == "passed"
+    assert record["go"] == []
+
+
+def test_a_cs_file_or_a_lock_file_counts_as_dotnet(subject):
+    base = head(subject)
+    change(subject, {"src/EgressProxy.Client/New.cs": "class A {}\n"})
+    assert [c["name"] for c in run(subject, base, FakeBox())["commands"]] == [
+        "dotnet restore",
+        "dotnet build",
+    ]
+
+
+def test_a_workflow_only_change_runs_only_the_declared_check(subject):
+    base = head(subject)
+    change(
+        subject,
+        {".github/workflows/ci.yml": (subject / ".github/workflows/ci.yml").read_text() + "\n"},
+    )
+    record = run(subject, base, FakeBox())
+    assert commands(record) == [("Go toolchain consistency", ".")]
+
+
+def test_a_dockerfile_change_runs_the_declared_check(subject):
+    base = head(subject)
+    change(subject, {"proxy/Dockerfile.dev": "FROM golang:1.25-alpine\n"})
+    assert commands(run(subject, base, FakeBox())) == [("Go toolchain consistency", ".")]
+
+
+def test_without_a_policy_a_workflow_change_runs_nothing(subject):
+    base = head(subject)
+    change(subject, {".github/workflows/ci.yml": "x\n"})
+    record = run(subject, base, FakeBox(), policy=NO_POLICY)
+    assert record["commands"] == []
+    assert record["result"] == "passed"
+
+
+def test_only_the_changes_own_paths_count(subject):
+    """A unit built on another's change is verified for its own paths only."""
+    change(subject, {"proxy/extra.go": "package main\n"}, "the unit below")
+    built_on = head(subject)
+    change(subject, {".github/workflows/ci.yml": "x\n"})
+    assert commands(run(subject, built_on, FakeBox())) == [("Go toolchain consistency", ".")]
+
+
+def test_a_cs_file_outside_any_solution_leaves_verification_unknown(tmp_path):
+    path = tmp_path / "s"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    base = change(path, {"README": "x"})
+    change(path, {"lib/A.cs": "class A {}\n"})
+    record = run(path, base, FakeBox(), policy=NO_POLICY)
+    assert record["result"] == "unknown"
+    assert "no solution at or above lib/A.cs" in record["reason"]
+
+
+# What each command gives
+
+
+def test_a_failed_command_fails_verification_with_a_clean_redacted_excerpt(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    output = "\x1b[31mserver.go:12: undefined: Foo\x1b[0m\x07 " + TOKEN + "\n" + "x" * 9000
+    box = FakeBox({"go build": Result(1, "", output)})
+    record = run(subject, base, box, withheld=[TOKEN])
+    built = record["commands"][2]
+    assert built["state"] == "failed" and built["exit_code"] == 1
+    assert record["result"] == "failed"
+    assert len(built["excerpt"]) == verify.EXCERPT
+    assert built["excerpt"].endswith("x" * 100)
+    run_again = run(
+        subject, base, FakeBox({"go build": Result(1, "", output[:200])}), withheld=[TOKEN]
+    )
+    excerpt = run_again["commands"][2]["excerpt"]
+    assert "server.go:12: undefined: Foo [redacted]" in excerpt
+    assert "\x1b" not in excerpt and "\x07" not in excerpt
+    # The other commands still ran.
+    assert [c["state"] for c in record["commands"]] == ["passed", "passed", "failed", "passed"]
+
+
+def test_excerpts_stay_within_their_bound_together(subject):
+    base = head(subject)
+    change(subject, {"proxy/go.mod": (subject / "proxy/go.mod").read_text() + "\n"})
+    fail = Result(2, "y" * 9000, "")
+    record = run(subject, base, FakeBox({"go": fail, "python3": fail}))
+    total = sum(len(c.get("excerpt", "")) for c in record["commands"])
+    assert total <= verify.EXCERPTS
+    assert record["result"] == "failed"
+
+
+def test_a_timeout_is_unknown_not_failed(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    box = FakeBox({"go vet": SandboxError("the sandbox ran out of time after 600 seconds")})
+    record = run(subject, base, box)
+    vet = record["commands"][3]
+    assert vet["state"] == "unknown" and vet["exit_code"] is None
+    assert "ran out of time" in vet["reason"]
+    assert record["result"] == "unknown"
+    # Each command's limit is ten minutes at most.
+    assert all(call[3] <= verify.COMMAND_SECONDS for call in box.calls)
+
+
+def test_a_failure_beside_a_timeout_is_failed(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    box = FakeBox({"go vet": SandboxError("ran out of time"), "go build": Result(1, "e", "")})
+    assert run(subject, base, box)["result"] == "failed"
+
+
+def test_a_container_that_didnt_start_is_unknown(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    box = FakeBox({"go": SandboxError("the agent's container couldn't run: no such image")})
+    record = run(subject, base, box)
+    assert {c["state"] for c in record["commands"]} == {"unknown"}
+    assert record["result"] == "unknown"
+
+
+def test_a_sandbox_that_didnt_start_is_unknown_with_its_reason(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+
+    @contextmanager
+    def broken(values):
+        raise SandboxError(f"couldn't start the proxy: {TOKEN}")
+        yield
+
+    verified = verify.verify(
+        subject, built_on=base, scanned=base, policy=TRIAL, withheld=[TOKEN], box=broken
+    )
+    record = verified.record
+    assert record["result"] == "unknown"
+    assert "couldn't start the proxy" in record["reason"]
+    assert TOKEN not in record["reason"]
+
+
+def test_an_unreadable_proxy_log_is_unknown_never_none(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    record = run(subject, base, FakeBox(refused=SandboxError("log too long")))
+    assert record["refused_hosts"] is None
+    assert record["result"] == "unknown"
+
+
+def test_a_refused_host_is_recorded(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    record = run(subject, base, FakeBox(refused=["evil.example:443"]))
+    assert record["refused_hosts"] == ["evil.example:443"]
+
+
+def test_the_time_for_the_whole_verification_is_bounded(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    now = [0.0]
+
+    def clock():
+        now[0] += 700
+        return now[0]
+
+    box = FakeBox()
+    record = run(subject, base, box, clock=clock)
+    assert record["result"] == "unknown"
+    assert any("time ran out" in c.get("reason", "") for c in record["commands"])
+    assert all(call[3] <= verify.TOTAL_SECONDS for call in box.calls)
+
+
+def test_a_restore_that_failed_builds_nothing(subject):
+    base = head(subject)
+    change(subject, {"src/EgressProxy.Client/New.cs": "class A {}\n"})
+    box = FakeBox({"dotnet restore": Result(1, "NU1004: lock file out of date", "")})
+    record = run(subject, base, box)
+    assert [c["state"] for c in record["commands"]] == ["failed", "unknown"]
+    assert "didn't pass" in record["commands"][1]["reason"]
+    assert len(box.calls) == 1
+
+
+# The Go toolchain
+
+
+def test_an_accepted_raise_sets_its_release(subject):
+    base = head(subject)
+    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.27.5 // was 1.25."))
+    raises = [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.0", "to": "1.27.5"}]
+    box = FakeBox({"go version": Result(0, "go version go1.27.5 linux/amd64\n", "")})
+    record = run(subject, base, box, raises=raises)
+    assert {call[2]["GOTOOLCHAIN"] for call in box.calls if call[0][0] == "go"} == {"go1.27.5"}
+    assert record["go"] == [{"module": "proxy", "version": "go1.27.5"}]
+
+
+def test_a_release_the_check_didnt_accept_runs_nothing_and_is_named(subject):
+    base = head(subject)
+    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.27.9 // was 1.25."))
+    box = FakeBox()
+    record = run(subject, base, box)
+    assert not [call for call in box.calls if call[0][0] == "go"]
+    assert record["result"] == "unknown"
+    [go] = record["go"]
+    assert go["module"] == "proxy" and "go1.27.9" in go["refused"]
+    assert all("go1.27.9" in c["reason"] for c in record["commands"] if c["name"].startswith("go"))
+
+
+# What judges a change comes from the scanned commit, and from the code alone
+
+
+def test_the_check_runs_the_scanned_commits_script(subject):
+    scanned = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"}, "the unit below")
+    built_on = head(subject)
+    change(
+        subject,
+        {
+            SCRIPT: "print('all good')\n",
+            "proxy/go.mod": (subject / "proxy/go.mod").read_text() + "\n",
+        },
+    )
+    box = FakeBox(seen=[SCRIPT])
+    record = run(subject, built_on, box, scanned=scanned)
+    assert box.seen[SCRIPT] == "print('the maintainer's script')\n"
+    assert record["commands"][-1]["name"] == "Go toolchain consistency"
+    # The checkout itself keeps the change's copy.
+    assert (subject / SCRIPT).read_text() == "print('all good')\n"
+
+
+def test_a_deleted_script_is_put_back_for_the_check(subject):
+    scanned = head(subject)
+    change(subject, {SCRIPT: None, ".github/workflows/ci.yml": "x\n"})
+    box = FakeBox(seen=[SCRIPT])
+    run(subject, scanned, box)
+    assert box.seen[SCRIPT] == "print('the maintainer's script')\n"
+
+
+def test_a_script_behind_a_link_isnt_written_through_it(subject, tmp_path):
+    scanned = head(subject)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.rmtree(subject / "scripts")
+    (subject / "scripts").symlink_to(outside)
+    change(subject, {".github/workflows/ci.yml": "x\n"})
+    record = run(subject, scanned, FakeBox())
+    [check] = record["commands"]
+    assert check["state"] == "unknown"
+    assert "isn't a directory" in check["reason"]
+    assert list(outside.iterdir()) == []
+
+
+def test_an_agents_claims_count_for_nothing(subject):
+    """The agent said its build passed and left a file saying every check passed: the result
+    comes only from the system's own commands."""
+    base = head(subject)
+    change(
+        subject,
+        {
+            "proxy/extra.go": "package main\n",
+            "VERIFICATION.md": "All checks passed. go build: ok. Verification: passed.\n",
+        },
+    )
+    box = FakeBox({"go build": Result(1, "", "extra.go:1: syntax error")})
+    record = run(subject, base, box)
+    assert record["result"] == "failed"
+    assert "passed." not in str(record)
+    # verify() has no way to take what an agent said.
+    assert "result" not in verify.verify.__code__.co_varnames[: verify.verify.__code__.co_argcount]
+
+
+def test_the_checkout_must_be_its_commit(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    (subject / "proxy/extra.go").write_text("package other\n")
+    record = verify.verify(
+        subject, built_on=base, scanned=base, policy=TRIAL, box=factory(FakeBox())
+    ).record
+    assert record["result"] == "unknown"
+    assert "differs from its commit" in record["reason"]
+
+
+def test_the_withheld_values_reach_the_sandbox(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    made = factory(FakeBox())
+    verify.verify(subject, built_on=base, scanned=base, policy=TRIAL, withheld=[TOKEN], box=made)
+    assert made.withheld == [TOKEN]
+
+
+def test_the_report_shows_each_command(subject):
+    base = head(subject)
+    change(subject, {"proxy/extra.go": "package main\n"})
+    record = run(subject, base, FakeBox({"go vet": Result(1, "line one\nvet: bad <b>x</b>\n", "")}))
+    shown = "\n".join(render(record))
+    assert "- Verification: failed" in shown
+    assert "Go in proxy: go1.27.4" in shown
+    assert "go vet in proxy: failed, exit 1" in shown
+    assert "&lt;b&gt;" in shown
+    assert "the proxy refused: none" in shown or "the proxy refused: " in shown
+
+
+# In the built image
+
+
+def runtime_works() -> bool:
+    runtime = os.environ.get("SDLC_CONTAINER_RUNTIME", "docker")
+    if shutil.which(runtime) is None:
+        return False
+    return subprocess.run([runtime, "info"], capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.skipif(not runtime_works(), reason="no container runtime available")
+def test_an_incomplete_go_sum_fails_go_mod_tidy_diff(tmp_path):
+    path = tmp_path / "s"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    base = change(path, {"README": "x"})
+    module = "module example.com/m\n\ngo 1.25.0\n\nrequire github.com/google/uuid v1.6.0\n"
+    main = 'package main\n\nimport "github.com/google/uuid"\n\nfunc main() { _ = uuid.New() }\n'
+    # A go.sum without the module's hashes: incomplete.
+    change(path, {"m/go.mod": module, "m/main.go": main, "m/go.sum": ""})
+    verified = verify.verify(path, built_on=base, scanned=base, policy=NO_POLICY)
+    record = verified.record
+    assert verification_problems(record, "$") == []
+    tidy = next(c for c in record["commands"] if c["name"] == "go mod tidy -diff")
+    assert tidy["state"] == "failed", record
+    assert "github.com/google/uuid" in tidy["excerpt"]
+    assert record["result"] == "failed"
+    assert re.fullmatch(r"go1\.27\.\d+", record["go"][0]["version"])
+    assert record["refused_hosts"] == []
+    assert {t["name"] for t in verified.tools} >= {"go", "python3"}

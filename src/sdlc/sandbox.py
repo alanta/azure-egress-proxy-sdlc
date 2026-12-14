@@ -337,14 +337,18 @@ def run_args(
     gid: int,
     token: bool = True,
     settings: dict[str, str] | None = None,
+    directory: str = ".",
+    home: str | None = None,
 ) -> list[str]:
     """The command line that runs a command in the agent's container.
 
     It holds no secret: the token goes by name, from the runtime's environment, and only when
     `token` says so. `settings` are plain values the code chose. `hosts` is the file that
-    becomes the container's /etc/hosts.
+    becomes the container's /etc/hosts. `directory` is where the command runs, inside the
+    workspace; `home` a volume of the sandbox's own for the home directory, else a fresh one.
     """
     check_settings(settings or {})
+    workdir = WORK if directory == "." else f"{WORK}/{_inside_workspace(directory)}"
     args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
     # The internal network's DNS server doesn't forward: podman's aardvark serves only the
     # network's container names for an `--internal` network. Under podman, resolv.conf
@@ -363,8 +367,13 @@ def run_args(
     # A read-only root; the home directory, which holds every cache, is a fresh volume that
     # goes with the container, and /tmp is memory. Builds and tests run binaries from both.
     args += ["--read-only", "--tmpfs", f"{CONTAINER_TMP}:rw,exec,nosuid,nodev,mode=1777"]
-    args += ["--mount", f"type=volume,destination={HOME}"]
-    args += ["--volume", f"{workspace}:{WORK}:Z", "--workdir", WORK]
+    if home is None:
+        args += ["--mount", f"type=volume,destination={HOME}"]
+    else:
+        if not re.fullmatch(r"sdlc-home-[0-9a-f]{8}-[0-9]{1,6}", home):
+            raise SandboxError("not a home volume of the sandbox")
+        args += ["--mount", f"type=volume,source={home},destination={HOME}"]
+    args += ["--volume", f"{workspace}:{WORK}:Z", "--workdir", workdir]
     # The image's /etc/hosts is empty, and then not even localhost resolves for Go. A fixed
     # file names only localhost. Both runtimes leave a mounted /etc/hosts alone: podman
     # doesn't write into it, and docker doesn't mount its own file over it.
@@ -377,6 +386,18 @@ def run_args(
     if token:
         args += ["--env", TOKEN_ENV]
     return [*args, image, *command]
+
+
+def _inside_workspace(directory: str) -> str:
+    """A directory relative to the workspace's root, refused when it could leave it."""
+    parts = directory.split("/")
+    if (
+        not directory
+        or len(directory) > 500
+        or not all(re.fullmatch(r"[A-Za-z0-9._+@-]+", p) and p not in (".", "..") for p in parts)
+    ):
+        raise SandboxError(f"not a directory of the workspace: {directory[:80]!r}")
+    return directory
 
 
 @contextmanager
@@ -503,7 +524,10 @@ class Sandbox:
     def _stop(self) -> list[str]:
         problems = []
         for kind, name in reversed(self._created):
-            command = _remove(name) if kind == "container" else ["network", "rm", name]
+            command = {
+                "container": _remove(name),
+                "volume": ["volume", "rm", "--force", name],
+            }.get(kind, ["network", "rm", name])
             result = _call(self.runtime, *command, check=False)
             if result.returncode != 0 and not _absent(result.stderr):
                 problems.append(f"{kind} {name}: {_last_line(result.stderr)}")
@@ -521,6 +545,8 @@ class Sandbox:
         token: str | None,
         timeout: float | None = None,
         settings: dict[str, str] | None = None,
+        directory: str = ".",
+        home: str | None = None,
     ) -> Result:
         """Run a command in a fresh agent container on the workspace, and return what it did.
 
@@ -552,6 +578,8 @@ class Sandbox:
             gid=os.getgid(),
             token=token is not None,
             settings=settings,
+            directory=directory,
+            home=home,
         )
         self._created.append(("container", name))
         try:
@@ -580,6 +608,15 @@ class Sandbox:
             # The agent can write this line too: it is untrusted, if redacted, text.
             raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
         return Result(result.returncode, stdout, stderr)
+
+    def volume(self) -> str:
+        """A volume of the sandbox's own, which containers can share as their home directory,
+        as a verification's commands do; removed with the sandbox."""
+        self._runs += 1
+        name = f"sdlc-home-{self._suffix}-{self._runs}"
+        self._created.append(("volume", name))
+        _call(self.runtime, "volume", "create", "--label", LABEL, name, what="create a volume")
+        return name
 
     def withhold(self, values: Iterable[str]) -> None:
         """Redact these values too from everything the sandbox returns, without giving them to

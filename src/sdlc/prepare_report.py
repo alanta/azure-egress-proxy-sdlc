@@ -332,3 +332,37 @@ def _ci(ci: dict[str, Any]) -> list[str]:
         conclusion = "none yet" if run["conclusion"] is None else text(run["conclusion"])
         lines.append(f"  - {text(run['name'])}: {text(run['status'])}, {conclusion}")
     return lines
+
+
+# How many lines of a failed command's excerpt the report shows; the record keeps it all.
+EXCERPT_LINES = 10
+
+
+def verification(v: dict[str, Any]) -> list[str]:
+    """A verification's lines (decision 6): its result, image, Go versions, refused hosts and
+    each command, with the end of a failed command's excerpt. Excerpts are the build's output
+    of code an agent or upstream may have written: untrusted, and never shown in a PR."""
+    reason = f": {text(v['reason'])}" if "reason" in v else ""
+    lines = [f"- Verification: {v['result']}{reason}"]
+    if v["image"]:
+        lines.append(f"  - image {_short(v['image'])}")
+    for go in v["go"]:
+        if "version" in go:
+            lines.append(f"  - Go in {text(go['module'])}: {text(go['version'])}")
+        else:
+            lines.append(f"  - Go in {text(go['module'])}: not set, {text(go['refused'])}")
+    refused = v["refused_hosts"]
+    shown = "unknown, the proxy's log couldn't be read" if refused is None else _paths(refused)
+    lines.append(f"  - the proxy refused: {shown}")
+    for c in v["commands"]:
+        where = "" if c["directory"] == "." else f" in {text(c['directory'])}"
+        exit_code = "" if c["exit_code"] is None else f", exit {c['exit_code']}"
+        why = f": {text(c['reason'])}" if "reason" in c else ""
+        lines.append(
+            f"  - {text(c['name'])}{where}: {c['state']}{exit_code}, {c['duration_s']:.1f}s"
+            f"{why}; {text(' '.join(c['command']))}"
+        )
+        if "excerpt" in c:
+            tail = [line for line in c["excerpt"].splitlines() if line.strip()][-EXCERPT_LINES:]
+            lines += [f"    - {text(line)}" for line in tail]
+    return lines

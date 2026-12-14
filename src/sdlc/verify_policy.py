@@ -118,6 +118,23 @@ def load_at(checkout: Path, commit: str) -> VerifyPolicy:
     return VerifyPolicy(source, parse(data, f"{POLICY_PATH} at {commit}"))
 
 
+def blob_at(checkout: Path, commit: str, path: str) -> tuple[bytes, bool] | None:
+    """A regular file's bytes at a commit, and whether it is executable; None when the commit
+    has no regular file there. Raises SubjectError when git can't say."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) or not _relative(path):
+        raise SubjectError(f"can't look up {path[:80]!r} at {commit[:80]!r}")
+    listed = _git("ls-tree", "-z", commit, "--", path, cwd=checkout)
+    if not listed:
+        return None
+    mode, kind, rest = listed.split(" ", 2)
+    if kind != "blob" or mode not in ("100644", "100755") or rest.split("\t", 1)[1] != path + "\0":
+        return None
+    try:
+        return _blob(checkout, rest.split("\t", 1)[0], f"{path} at {commit}"), mode == "100755"
+    except VerifyPolicyError as error:
+        raise SubjectError(str(error)) from error
+
+
 def _blob(checkout: Path, blob: str, where: str) -> bytes:
     """A blob's bytes as git stores them: no decoding, no filters, at most MAX_BYTES + 1."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob):

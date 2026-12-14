@@ -1277,13 +1277,12 @@
         },
         "go": {
           "type": "array",
-          "description": "Per Go module verified, the `go version` it ran with.",
+          "description": "Per Go module verified, the `go version` it ran with, or, for a module that asked for a Go release the check didn't accept, why its commands didn't run, naming the release.",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "module",
-              "version"
+              "module"
             ],
             "properties": {
               "module": {
@@ -1294,8 +1293,26 @@
                 "type": "string",
                 "minLength": 1,
                 "pattern": "^go[0-9]"
+              },
+              "refused": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "Why no toolchain was set for the module, naming the release it asked for: nothing was fetched and its commands didn't run."
               }
-            }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "version"
+                ]
+              },
+              {
+                "required": [
+                  "refused"
+                ]
+              }
+            ]
           }
         },
         "refused_hosts": {

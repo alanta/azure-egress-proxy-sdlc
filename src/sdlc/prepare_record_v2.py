@@ -283,7 +283,12 @@ def verification_problems(verification: dict[str, Any], path: str) -> list[str]:
     states = {c["state"] for c in verification["commands"]}
     if "failed" in states:
         shown = "failed"
-    elif "unknown" in states or "reason" in verification or verification["refused_hosts"] is None:
+    elif (
+        "unknown" in states
+        or "reason" in verification
+        or verification["refused_hosts"] is None
+        or any("refused" in go for go in verification["go"])
+    ):
         # A verification that couldn't run at all has no command to show it, only its reason;
         # one whose proxy log couldn't be read can't say it needed nothing the proxy refused.
         shown = "unknown"
