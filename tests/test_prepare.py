@@ -658,8 +658,9 @@ def test_a_guard_setting_is_escalated_once_with_each_problem():
         ({".github/workflows/deploy.yml": "disabled_manually"}, True),
         ({".github/workflows/deploy.yml": "active"}, False),
         ({}, False),  # GitHub hasn't seen it: it would start active
+        ({".github/workflows/deploy.yml": "deleted"}, False),  # it comes back
     ],
-    ids=["disabled", "active", "unlisted"],
+    ids=["disabled", "active", "unlisted", "deleted"],
 )
 def test_a_workflow_file_in_the_integration_must_be_disabled_on_the_fork(
     repos, checked, verifier, listed, pushed
@@ -680,9 +681,8 @@ def test_a_workflow_file_in_the_integration_must_be_disabled_on_the_fork(
         assert guard == {"state": "passed", "problems": []}
         assert record["integration"]["push"] == {"state": "pushed"}
         return
-    # An active one fails the guard from the start; one GitHub hasn't seen, when the
-    # integration's tip is about to be pushed.
-    assert guard["state"] == "failed" and guard.get("rechecked", False) == (listed == {})
+    # Found before the first push: a marker would carry the scanned commit's workflows too.
+    assert guard["state"] == "failed" and "rechecked" not in guard
     assert [p["setting"] for p in guard["problems"]] == ["workflow .github/workflows/deploy.yml"]
     assert record["integration"]["push"] == {"state": "not_attempted"}
     assert on_fork(fork_path, "sdlc/integration") is None

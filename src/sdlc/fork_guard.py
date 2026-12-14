@@ -11,7 +11,7 @@ every run before it pushes anything, and again before it pushes the integration:
 - where Actions is enabled, actions must be pinned to a full commit SHA;
 - the default workflow token is read-only, and Actions can't create or approve PRs;
 - the fork has no Actions or Dependabot secrets, no variables and no environments;
-- the machine token's scopes are `repo`, and at most `workflow` besides.
+- the machine token's scopes are `repo` or `public_repo`, and at most `workflow` besides.
 
 With Actions off nothing runs, so SHA pinning isn't asked for; every other setting still is,
 so that turning Actions on again doesn't open what it guards. Before the integration is pushed
@@ -38,11 +38,12 @@ from sdlc.subject import SubjectError, _git
 ACTIVE = (".github/workflows/ci.yml", ".github/workflows/release.yml")
 WORKFLOWS = ".github/workflows/"
 # The workflow states that run nothing; `active` runs, and any other state isn't known.
-NOT_RUNNING = ("disabled_manually", "disabled_inactivity", "disabled_fork", "deleted")
-# What the machine token, a classic token, holds: `repo` to push, and at most `workflow`
-# besides, to push workflow files.
-NEEDED = "repo"
-SCOPES = frozenset({NEEDED, "workflow"})
+DISABLED = ("disabled_manually", "disabled_inactivity", "disabled_fork")
+NOT_RUNNING = (*DISABLED, "deleted")
+# What the machine token, a classic token, holds: `repo` or `public_repo` to push, and at most
+# `workflow` besides, to push workflow files.
+PUSH_SCOPES = frozenset({"repo", "public_repo"})
+SCOPES = PUSH_SCOPES | {"workflow"}
 PAGE = 100
 MAX_PAGES = 10
 # The settings that must hold none of their kind: path, the key of the listing, and the words.
@@ -103,8 +104,9 @@ def check(
 
 def pushed(checkout: Path, commit: str, workflows: dict[str, Any] | None) -> Problems:
     """The workflow files of `commit` that could run on a push to the fork: each but `ci.yml`
-    and `release.yml` that the fork doesn't list as running nothing. `workflows` is what
-    `check` found; None when it couldn't list them."""
+    and `release.yml` that the fork doesn't list as disabled. A `deleted` one comes back, and
+    one the fork doesn't list starts active. `workflows` is what `check` found; None when it
+    couldn't list them."""
     try:
         listed = _git("ls-tree", "-r", "-z", "--name-only", commit, "--", WORKFLOWS, cwd=checkout)
     except SubjectError:
@@ -117,7 +119,7 @@ def pushed(checkout: Path, commit: str, workflows: dict[str, Any] | None) -> Pro
         ]
     problems: Problems = []
     for path in sorted(p for p in listed.split("\0") if p):
-        if path in ACTIVE or not path.endswith((".yml", ".yaml")):
+        if path in ACTIVE or not path.lower().endswith((".yml", ".yaml")):
             continue
         if path[len(WORKFLOWS) :].count("/"):
             continue  # GitHub runs only the files directly in the directory
@@ -126,7 +128,7 @@ def pushed(checkout: Path, commit: str, workflows: dict[str, Any] | None) -> Pro
             problems.append(
                 Problem(setting, f"whether {path[:200]} would run isn't known", known=False)
             )
-        elif workflows.get(path) not in NOT_RUNNING:
+        elif workflows.get(path) not in DISABLED:
             problems.append(
                 Problem(setting, f"{path[:200]} would run on the fork: it isn't disabled there")
             )
@@ -212,18 +214,19 @@ def _actions(get: Get, fork: Fork, problems: Problems, token: str) -> None:
 def _scopes(headers: dict[str, str], problems: Problems) -> None:
     said = headers.get("x-oauth-scopes")
     scopes = {s.strip() for s in (said or "").split(",") if s.strip()}
-    if NEEDED not in scopes:
-        # Not a classic token with repo: what it may do isn't shown.
+    if not scopes & PUSH_SCOPES:
+        # Not a classic token that can push: what it may do isn't shown.
         raise _Unread(
             "GitHub's answer doesn't give the machine token's scopes as a classic token's with "
-            "repo, so whether they are broader than repo and workflow isn't known"
+            "repo or public_repo, so whether they are broader isn't known"
         )
     broader = sorted(scopes - SCOPES)
     if broader:
         problems.append(
             Problem(
                 "token scopes",
-                f"the machine token has scopes beyond repo and workflow: {', '.join(broader)}",
+                "the machine token has scopes beyond repo, public_repo and workflow: "
+                + ", ".join(broader),
             )
         )
 
@@ -277,8 +280,9 @@ def _workflows(get: Get, fork: Fork, problems: Problems, states: dict[str, Any] 
                     setting, f"whether {path[:200]} runs isn't known: {str(state)[:50]!r}", False
                 )
             )
-        if states is not None and states.get(path, "deleted") in NOT_RUNNING:
-            states[path] = state  # a path listed twice runs if either runs, or may
+        # A path listed twice is disabled only if every listing says so.
+        if states is not None and states.get(path, DISABLED[0]) in DISABLED:
+            states[path] = state
 
 
 def _none(

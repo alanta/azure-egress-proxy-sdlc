@@ -268,14 +268,24 @@ class Run:
             raise self._verified
         return self._verified
 
-    def guard(self) -> dict[str, Any]:
+    def guard(self, checkout: Path | None = None, commit: str | None = None) -> dict[str, Any]:
         """The fork's guard as the record holds it, checked once per run, before anything is
-        pushed: the fork is the machine account's fork of the subject, and its settings meet
-        the guard (`fork_guard`). A setting that can't be read is never taken as met."""
+        pushed: the fork is the machine account's fork of the subject, its settings meet the
+        guard (`fork_guard`), and, given a checkout, none of `commit`'s workflow files would
+        run on the fork (`fork_guard.pushed`): a marker is that commit's tree, and `[skip ci]`
+        doesn't stop every trigger. A setting that can't be read is never taken as met."""
         if self._guard is None:
-            problems = self._problems(
-                lambda: fork_guard.check(self.verified_fork(), self.machine_token, send=self.send)
-            )
+            workflows: dict[str, Any] = {}
+
+            def first() -> list[fork_guard.Problem]:
+                problems = fork_guard.check(
+                    self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
+                )
+                if problems or checkout is None or commit is None:
+                    return problems
+                return fork_guard.pushed(checkout, commit, workflows)
+
+            problems = self._problems(first)
             self._guard = {
                 "state": fork_guard.state(problems),
                 "problems": [p.record() for p in problems],
@@ -392,7 +402,8 @@ def prepare_units(
     `entries`."""
     entries = [] if entries is None else entries
     scanned = run.scan["subject"]["commit"]
-    run.guard()  # read before anything is pushed, and recorded however the run goes on
+    # Read before anything is pushed, and recorded however the run goes on.
+    run.guard(checkout, run.scan["subject"]["commit"])
     found = _found(checkout, run)
     state = _State(scanned, scanned, found[2])
     for unit in run.scan["selection"]["units"]:

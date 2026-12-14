@@ -875,7 +875,8 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(integration_branch, "read", lambda *args: None)
     monkeypatch.setattr(marker, "read", lambda *args: None)
     monkeypatch.setattr(deliver, "verify", lambda fork, token, send: fork)
-    monkeypatch.setattr(fork_guard, "check", lambda fork, token, send: [])
+    monkeypatch.setattr(fork_guard, "check", lambda fork, token, send, workflows=None: [])
+    monkeypatch.setattr(fork_guard, "pushed", lambda checkout, commit, workflows: [])
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 

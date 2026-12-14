@@ -82,7 +82,7 @@ def test_pinning_github_doesnt_answer_for_is_unknown_where_actions_runs():
         (
             lambda g: setattr(g, "scopes", "repo, workflow, admin:org"),
             "token scopes",
-            "the machine token has scopes beyond repo and workflow: admin:org",
+            "the machine token has scopes beyond repo, public_repo and workflow: admin:org",
         ),
         (
             lambda g: g.counts.update({"dependabot/secrets": 1}),
@@ -295,7 +295,7 @@ def test_the_fork_lists_each_workflows_state_for_the_pushed_check():
     github.workflows.append({"path": ".github/workflows/deploy.yml", "state": "active"})
     states = {}
     fork_guard.check(verified(github), TOKEN, send=github, workflows=states)
-    # deploy.yml is listed twice; it runs if either listing does.
+    # deploy.yml is listed twice; it is disabled only if both listings say so.
     assert states == {
         ".github/workflows/ci.yml": "active",
         ".github/workflows/release.yml": "active",
@@ -338,12 +338,25 @@ def test_the_pushed_workflows_run_only_where_the_fork_disabled_them(commit):
             ".github/workflows/new.yaml would run on the fork: it isn't disabled there",
         )
     ]
-    states[".github/workflows/deploy.yml"] = "active"
-    found = fork_guard.pushed(checkout, head, states)
-    assert [(p.setting, p.known) for p in found] == [
-        ("workflow .github/workflows/deploy.yml", True),
-        ("workflow .github/workflows/new.yaml", True),
-    ]
+    for state in ("active", "deleted"):  # a deleted one comes back with the file
+        states[".github/workflows/deploy.yml"] = state
+        found = fork_guard.pushed(checkout, head, states)
+        assert [(p.setting, p.known) for p in found] == [
+            ("workflow .github/workflows/deploy.yml", True),
+            ("workflow .github/workflows/new.yaml", True),
+        ]
+
+
+def test_a_workflow_extension_in_capitals_is_still_a_workflow(commit):
+    checkout, head = commit(".github/workflows/Deploy.YML")
+    [problem] = fork_guard.pushed(checkout, head, {})
+    assert problem.setting == "workflow .github/workflows/Deploy.YML"
+
+
+def test_a_token_that_pushes_only_public_repositories_meets_the_guard():
+    github = FakeGitHub()
+    github.scopes = "public_repo, workflow"
+    assert problems(github)[0] == []
 
 
 def test_the_pushed_workflows_unread_are_unknown(commit):
