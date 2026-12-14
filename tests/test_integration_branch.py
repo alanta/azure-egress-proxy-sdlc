@@ -6,7 +6,6 @@ import subprocess
 import pytest
 
 from sdlc import branch, integration_branch
-from sdlc.prepare_record import canonical_targets
 from sdlc.integration_branch import (
     DERIVED_KEY,
     REVIEW,
@@ -20,6 +19,7 @@ from sdlc.integration_branch import (
     read_at,
     stamp,
 )
+from sdlc.prepare_record import canonical_targets
 
 GO = [
     {
@@ -413,7 +413,8 @@ def hand_written(
     text = (
         f"By hand\n\nSdlc-Unit: {unit}\nSdlc-Base: {scanned}\n"
         f"Sdlc-Targets: {canonical_targets(targets)}\nSdlc-Reasons: {reasons}\n"
-        f"Sdlc-Repair: {repair}\nSdlc-Step: {json.dumps(recorded, sort_keys=True, separators=(',', ':'))}\n"
+        f"Sdlc-Repair: {repair}\n"
+        f"Sdlc-Step: {json.dumps(recorded, sort_keys=True, separators=(',', ':'))}\n"
         f"Sdlc-Derived: []\nSdlc-Review: {review}{extra}"
     )
     git(repo, "add", "--all")

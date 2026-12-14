@@ -34,7 +34,6 @@ one.
 A fork that can't be reached is an error, never "no branch". Nothing here pushes.
 """
 
-import json
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
