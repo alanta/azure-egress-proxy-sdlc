@@ -10,6 +10,7 @@ import pytest
 
 from sdlc import agent, branch, sandbox
 from sdlc.apply import APPLY_FAILED
+from sdlc.footprint import Footprint
 from sdlc.sandbox import Result, SandboxError
 
 TOKEN = "sk-ant-oat01-the-claude-token-for-tests"  # noqa: S105 - a fake
@@ -153,10 +154,21 @@ def bump(workspace):
     (workspace / "Dockerfile").write_text("FROM python:4.0-alpine\nRUN true\n")
 
 
-def run(checkout, fake, unit=UNIT, inventory=INVENTORY):
+# Anywhere but a protected path: for the tests of everything but the footprint.
+WIDE = Footprint(under=((".", ""),))
+
+
+def run(checkout, fake, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
     base = git(checkout, "rev-parse", "HEAD")
     return agent.apply_unit(
-        checkout, unit, inventory, base, token=TOKEN, known_tokens=[MACHINE], runner=fake
+        checkout,
+        unit,
+        inventory,
+        base,
+        token=TOKEN,
+        footprint=footprint,
+        known_tokens=[MACHINE],
+        runner=fake,
     )
 
 
@@ -179,7 +191,7 @@ def attempt(request, checkout):
         checkout, "Apply", {"kind": "applier"}, base, UNIT["targets"], False, reasons=["batch"]
     )
 
-    def repair(checkout, fake, unit=UNIT, inventory=INVENTORY):
+    def repair(checkout, fake, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
         made = agent.repair_unit(
             checkout,
             unit,
@@ -187,6 +199,7 @@ def attempt(request, checkout):
             base,
             FAILURE,
             token=TOKEN,
+            footprint=footprint,
             known_tokens=[MACHINE],
             runner=fake,
         )
@@ -526,7 +539,7 @@ def test_a_run_that_changed_nothing_refuses_with_its_step(checkout, attempt):
 def test_no_token_runs_no_agent(checkout):
     fake = Fake()
     base = git(checkout, "rev-parse", "HEAD")
-    made = agent.apply_unit(checkout, UNIT, INVENTORY, base, token=" ", runner=fake)  # noqa: S106
+    made = agent.apply_unit(checkout, UNIT, INVENTORY, base, token=" ", footprint=WIDE, runner=fake)  # noqa: S106
     assert isinstance(made, agent.Refused) and made.step is None and fake.calls == []
 
 
@@ -710,6 +723,7 @@ def test_a_repair_comment_may_follow_a_derived_target(checkout, given):
         base,
         FAILURE,
         token=TOKEN,
+        footprint=WIDE,
         derived=derived if given else (),
         runner=Fake(lambda w: workflow(w, now)),
     )
@@ -870,9 +884,17 @@ def delivered(checkout, edit=None):
     return base
 
 
-def repair(checkout, fake, base, failure=FAILURE, unit=UNIT, inventory=INVENTORY):
+def repair(checkout, fake, base, failure=FAILURE, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
     return agent.repair_unit(
-        checkout, unit, inventory, base, failure, token=TOKEN, known_tokens=[MACHINE], runner=fake
+        checkout,
+        unit,
+        inventory,
+        base,
+        failure,
+        token=TOKEN,
+        footprint=footprint,
+        known_tokens=[MACHINE],
+        runner=fake,
     )
 
 

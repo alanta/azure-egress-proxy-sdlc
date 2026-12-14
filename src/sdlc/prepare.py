@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, closed, deliver, derive, repair, verify_policy
+from sdlc import agent, branch, check, ci, closed, deliver, derive, footprint, repair, verify_policy
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import (
@@ -365,6 +365,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 run.scan["inventory"],
                 scanned,
                 token=run.claude_token,
+                footprint=footprint.of_units([unit], run.scan, run.verification_policy),
                 known_tokens=run.tokens(),
                 runner=run.counted_runner,
             )
@@ -555,6 +556,7 @@ def _repair(
         scanned,
         {"failed_checks": checks, "output": output, "diff": diff},
         token=run.claude_token,
+        footprint=footprint.of_units([unit], run.scan, run.verification_policy),
         known_tokens=run.tokens(),
         runner=run.counted_runner,
     )

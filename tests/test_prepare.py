@@ -920,6 +920,31 @@ def repair_fix(workspace):
     (workspace / "fix.txt").write_text("fixed\n")
 
 
+@pytest.fixture
+def wide_footprint(monkeypatch):
+    """A footprint that holds fix.txt, for the tests of the repair's flow: the scan's units
+    here have only a Dockerfile, whose content the check holds exactly."""
+    from test_agent import WIDE
+
+    monkeypatch.setattr(prepare.footprint, "of_units", lambda *args, **kwargs: WIDE)
+
+
+def test_an_agent_change_outside_the_footprint_is_remembered_by_a_marker(repos, checked):
+    from test_agent import Fake
+
+    def stray(workspace):
+        agent_bump(workspace)
+        (workspace / "notes").write_text("a note\n")
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    [unit] = run_once(repo, fork_path, github, scan_of(repo, breaking=True), runner=Fake(stray))
+    assert unit["outcome"] == "apply_failed"
+    assert unit["stopped"]["detail"].endswith("outside the unit's footprint: notes")
+    assert unit["steps"][0]["failed"] == "refused"
+    assert unit["marker"] == {"state": "pushed"} and "repair" not in unit
+
+
 def failure_of(fake, call=-1):
     """The failure data the agent got in its prompt."""
     command = fake.calls[call][1]
@@ -936,6 +961,7 @@ def delivered(repo, fork_path, github, scan=None):
     return scan, on_fork(fork_path)
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_a_first_ci_failure_leads_to_one_repair(repos, checked):
     from test_agent import Fake
 
@@ -988,6 +1014,7 @@ def test_a_first_ci_failure_leads_to_one_repair(repos, checked):
     assert unit["ci"]["head"] == tip and unit["outcome"] == "checks_failed"
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_ci_that_fails_after_a_repair_leads_to_none(repos, checked):
     from test_agent import Fake
 
@@ -1066,6 +1093,7 @@ def test_unreadable_check_runs_lead_to_no_repair(repos, checked):
     assert fake.calls == [] and unit["outcome"] == "checks_unknown" and "repair" not in unit
 
 
+@pytest.mark.usefixtures("wide_footprint")
 @pytest.mark.parametrize(
     "logs",
     [
@@ -1140,6 +1168,7 @@ def test_a_failed_repair_is_remembered_by_a_marker_on_the_delivered_change(repos
     ]
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_a_repair_that_fails_its_check_is_remembered(repos, checked):
     from test_agent import Fake
 
@@ -1158,6 +1187,7 @@ def test_a_repair_that_fails_its_check_is_remembered(repos, checked):
     assert not git(fork_path, "ls-tree", "--name-only", tip, "fix.txt")
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_a_repair_whose_check_is_only_unknown_isnt_remembered(repos, checked):
     from test_agent import Fake
 
@@ -1177,6 +1207,7 @@ def test_a_repair_whose_check_is_only_unknown_isnt_remembered(repos, checked):
     assert len(fake.calls) == 2 and again["repair"]["state"] == "passed"
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_a_repair_that_may_be_transient_repairs_again_next_run(repos, checked):
     from test_agent import Fake
 
@@ -1232,6 +1263,7 @@ def test_a_repair_counts_toward_the_agents_units(repos, checked, agents, max_age
     assert on_fork(fork_path) == head and recorded.downloads == []
 
 
+@pytest.mark.usefixtures("wide_footprint")
 def test_a_named_repair_counts_like_an_apply(repos, checked):
     from test_agent import Fake
 
@@ -1313,6 +1345,7 @@ def test_a_failed_ci_of_another_head_is_a_repair_not_run(repos, checked, monkeyp
     assert on_fork(fork_path) == head
 
 
+@pytest.mark.usefixtures("wide_footprint")
 @pytest.mark.parametrize(
     "error, push, outcome",
     [

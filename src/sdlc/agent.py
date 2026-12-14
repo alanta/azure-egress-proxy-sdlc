@@ -40,6 +40,11 @@ Everything the agent leaves behind is untrusted:
   rejected included), a file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses
   the unit. A file the agent added is committed non-executable, unless the base has that path
   executable.
+- A path the agent added, changed or removed must be in the unit's footprint and not protected
+  (`footprint`, design decision 15): the files of its targets and derived targets, its scopes'
+  lock files and source, and, with a Go scope, the Go toolchain's declarations; never the
+  verification policy, a file a declared check runs, or a test file. Anything else refuses the
+  unit, as a failure no repair may address.
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
   line with the old version replaced by the new (`check.beyond_targets`). A comment line, in
@@ -86,6 +91,7 @@ from jsonschema import Draft202012Validator
 from sdlc import check, sandbox
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped
 from sdlc.branch import BranchError, commit_step
+from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
 from sdlc.subject import SAFE, SubjectError, _git, git_env
@@ -378,6 +384,7 @@ def apply_unit(
     base: str,
     *,
     token: str,
+    footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
     runner: Runner = run_in_sandbox,
@@ -399,6 +406,7 @@ def apply_unit(
         token,
         tuple(known_tokens),
         runner,
+        footprint,
         tuple(derived),
     )
 
@@ -411,6 +419,7 @@ def repair_unit(
     failure: dict[str, Any],
     *,
     token: str,
+    footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
     runner: Runner = run_in_sandbox,
@@ -431,6 +440,7 @@ def repair_unit(
         token,
         tuple(known_tokens),
         runner,
+        footprint,
         tuple(derived),
     )
 
@@ -445,6 +455,7 @@ def _attempt(
     token: str,
     known_tokens: tuple[str, ...],
     runner: Runner,
+    footprint: Footprint,
     derived: tuple[dict[str, Any], ...] = (),
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
@@ -486,7 +497,7 @@ def _attempt(
                 detail += f"; {NOT_REMEMBERED}"
                 return Refused(_stopped(detail, first), step | seen | {"this_run": True})
             try:
-                changed = take_back(work, checkout, tokens, workflow_lines, comments)
+                changed = take_back(work, checkout, tokens, footprint, workflow_lines, comments)
             except (SandboxError, OSError) as error:
                 _reset(checkout)
                 detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
@@ -589,6 +600,7 @@ def take_back(
     work: Path,
     checkout: Path,
     tokens: list[str],
+    footprint: Footprint,
     workflow_lines: dict[str, check.Replacements] | None = None,
     comments: Iterable[tuple[str, str]] = (),
 ) -> list[str]:
@@ -596,7 +608,8 @@ def take_back(
     be vouched for, and stage it; return the paths that changed. A file the base's ignore rules
     ignore isn't taken back and counts toward no limit. Raises _Refusal, leaving the checkout to
     be reset, when it can't: a token in a file or a name, a name that isn't valid UTF-8, too
-    many files or bytes, a file that isn't regular and isn't as the base has it, a file that
+    many files or bytes, a file that isn't regular and isn't as the base has it, a protected
+    path or one outside the `footprint` added, changed or removed, a file that
     steers git changed, added or removed, a change under .github/workflows/ beyond the targets'
     versions on `workflow_lines` and the versions `comments` lets a comment line change, or a
     submodule in the base, which the copy-back doesn't handle. Each refusal for a file names it
@@ -670,6 +683,18 @@ def take_back(
         raise _Refusal("git refused to stage what the agent left") from error
     out = _git_out(checkout, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
     changed = [p for p in out.split("\0") if p]
+    # Where it may write first: a protected path, then one outside the unit's footprint.
+    refused = footprint.refused(changed)
+    protected = [path for path, why in refused if why == "protected"]
+    if protected:
+        what = "a protected path" if len(protected) == 1 else f"{len(protected)} protected paths"
+        raise _Refusal(f"the agent changed {what}: {_names(protected, tokens)}")
+    if refused:
+        outside = [path for path, _ in refused]
+        what = "a path" if len(outside) == 1 else f"{len(outside)} paths"
+        raise _Refusal(
+            f"the agent changed {what} outside the unit's footprint: {_names(outside, tokens)}"
+        )
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
     comments = list(comments)
     beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {}, comments)]
