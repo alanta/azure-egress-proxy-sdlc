@@ -1135,18 +1135,22 @@ def test_a_symlink_in_an_ignored_directory_still_refuses_the_unit(checkout, atte
 
 
 def test_a_path_beyond_a_symlink_of_the_base_is_taken_as_not_ignored(checkout, attempt):
-    """The base has Containerfile as a symlink, which the agent replaces with a directory. Git
-    can't judge a path beyond a symlink, so it isn't asked, and the file is taken back."""
+    """The base has `scripts/latest` as a symlink, which the agent replaces with a directory.
+    Git can't judge a path beyond a symlink, so it isn't asked, and the file is taken back.
+    (Containerfile, the fixture's other symlink, is a Dockerfile: held to its lines.)"""
+    os.symlink("run.sh", checkout / "scripts" / "latest")
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a link")
 
     def change(workspace):
         bump(workspace)
-        (workspace / "Containerfile").unlink()
-        (workspace / "Containerfile").mkdir()
-        (workspace / "Containerfile" / "x.txt").write_text("x\n")
+        (workspace / "scripts" / "latest").unlink()
+        (workspace / "scripts" / "latest").mkdir()
+        (workspace / "scripts" / "latest" / "x.txt").write_text("x\n")
 
     made = attempt(checkout, Fake(change))
-    assert isinstance(made, agent.Applied)
-    assert "Containerfile/x.txt" in made.step["changed_files"]
+    assert isinstance(made, agent.Applied), made
+    assert "scripts/latest/x.txt" in made.step["changed_files"]
 
 
 def test_the_users_own_exclude_file_ignores_nothing(checkout, monkeypatch, tmp_path, attempt):

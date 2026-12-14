@@ -26,6 +26,10 @@ Protected paths are never in a footprint:
   directory named `test` or `tests` or ending in `Tests`, in any case. A lock file and a file
   that declares one of the targets or derived targets may still change there.
 
+Some files the footprint allows are held to the recorded lines of the targets and derived
+targets they declare (`held`): a file in a test directory but a lock file, a repository-wide
+MSBuild file and a Dockerfile. The copy-back refuses any other change to them.
+
 Within a scope, another module's directory, a nested central package file's, and a Go scope's
 `vendor` directory are apart: none of their files is the scope's source or lock file.
 
@@ -197,6 +201,23 @@ def check_paths(policy: VerifyPolicy) -> set[str]:
                 if _inside(path):
                     found.add(path)
     return found
+
+
+def held(path: str) -> bool:
+    """Whether a file the footprint allows may change only on its targets' and derived targets'
+    recorded lines, by their versions (`check.beyond_targets`): a file in a test directory but
+    a lock file, a repository-wide MSBuild file (`Directory.*.props`, `.targets` or `.rsp`,
+    which MSBuild imports by convention into every project below it) and a Dockerfile. Through
+    any other change to them, a project's tests or a build stage could be switched off without
+    a protected path changed (the coordinator's decision on Q2, design decision 15)."""
+    name = posixpath.basename(path).lower()
+    return (
+        (is_test(path) and not _is_lock(path))
+        or (name.startswith("directory.") and name.endswith((".props", ".targets", ".rsp")))
+        or name in ("dockerfile", "containerfile")
+        or name.startswith(("dockerfile.", "dockerfile-", "containerfile."))
+        or name.endswith((".dockerfile", ".containerfile"))
+    )
 
 
 def is_test(path: str) -> bool:

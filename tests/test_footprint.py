@@ -380,7 +380,13 @@ def test_a_repairs_derived_target_widens_its_footprint(subject):
     base = git(subject, "rev-parse", "HEAD")
     replace(subject / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
     git(subject, "commit", "--quiet", "-am", "the delivered change")
-    derived = [{"dependency": "dockerfile:test/e2e/Dockerfile:docker.io/library/golang"}]
+    derived = [
+        {
+            "dependency": "dockerfile:test/e2e/Dockerfile:docker.io/library/golang",
+            "current": "1.25-alpine",
+            "version": "1.27-alpine",
+        }
+    ]
 
     def edit(work):
         replace(work / "test/e2e/Dockerfile", "1.25-alpine", "1.27-alpine")
@@ -398,3 +404,172 @@ def test_a_repairs_derived_target_widens_its_footprint(subject):
             runner=Fake(edit),
         )
         assert isinstance(made, kind), made
+
+
+# Files held to their targets' recorded lines (the coordinator's decision on Q2)
+
+
+@pytest.mark.parametrize(
+    ("path", "is_held"),
+    [
+        ("src/Portal.Tests/Portal.Tests.csproj", True),
+        ("test/e2e/Dockerfile", True),
+        ("Directory.Build.props", True),
+        ("Directory.Packages.props", True),
+        ("src/Directory.Build.targets", True),
+        ("directory.build.rsp", True),
+        ("proxy/Dockerfile", True),
+        ("src/Portal/Dockerfile.dev", True),
+        ("build/app.dockerfile", True),
+        ("Containerfile", True),
+        ("src/Portal/Portal.csproj", False),
+        ("src/Build.props", False),
+        ("proxy/go.mod", False),
+        ("src/Portal.Tests/packages.lock.json", False),
+        ("proxy/server.go", False),
+    ],
+)
+def test_which_files_are_held_to_their_lines(path, is_held):
+    assert footprint.held(path) is is_held
+
+
+PROPS = """<Project>
+  <ItemGroup>
+    <PackageVersion Include="xunit" Version="2.9.2" />
+    <PackageVersion Include="Serilog" Version="4.0.0" />
+  </ItemGroup>
+</Project>
+"""
+TESTS_CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Moq" Version="4.20.0" />
+  </ItemGroup>
+</Project>
+"""
+APP_CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Polly" Version="8.0.0" />
+  </ItemGroup>
+</Project>
+"""
+HELD_INVENTORY = [
+    {
+        "id": "nuget:Directory.Packages.props:xunit",
+        "ecosystem": "nuget",
+        "name": "xunit",
+        "current": "2.9.2",
+        "origin": "declared",
+        "location": {"file": "Directory.Packages.props", "line": 3},
+    },
+    {
+        "id": "nuget:src/App.Tests/App.Tests.csproj:Moq",
+        "ecosystem": "nuget",
+        "name": "Moq",
+        "current": "4.20.0",
+        "origin": "declared",
+        "location": {"file": "src/App.Tests/App.Tests.csproj", "line": 3},
+    },
+    {
+        "id": "nuget:src/App/App.csproj:Polly",
+        "ecosystem": "nuget",
+        "name": "Polly",
+        "current": "8.0.0",
+        "origin": "declared",
+        "location": {"file": "src/App/App.csproj", "line": 3},
+    },
+]
+
+
+@pytest.fixture
+def dotnet(tmp_path):
+    from test_agent import git
+
+    path = tmp_path / "dotnet"
+    for file, text in (
+        ("Directory.Packages.props", PROPS),
+        ("src/App.Tests/App.Tests.csproj", TESTS_CSPROJ),
+        ("src/App/App.csproj", APP_CSPROJ),
+    ):
+        (path / file).parent.mkdir(parents=True, exist_ok=True)
+        (path / file).write_text(text)
+    git(path, "init", "--quiet", "--initial-branch=main")
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "base")
+    return path
+
+
+def give_dotnet(path, edit):
+    from test_agent import TOKEN, Fake, git
+
+    targets = [
+        {"dependency": e["id"], "current": e["current"], "version": version}
+        for e, version in zip(HELD_INVENTORY, ("2.9.3", "4.20.1", "9.0.0"), strict=True)
+    ]
+    unit = {
+        "name": "nuget-root",
+        "reasons": ["security"],
+        "targets": targets,
+        "scopes": [{"ecosystem": "nuget", "directory": "."}],
+    }
+    found = footprint.of_units([unit], {"inventory": HELD_INVENTORY}, TRIAL)
+    base = git(path, "rev-parse", "HEAD")
+    return agent.apply_unit(
+        path, unit, HELD_INVENTORY, base, token=TOKEN, footprint=found, runner=Fake(edit)
+    )
+
+
+def test_held_files_may_move_their_targets_and_an_ordinary_project_more(dotnet):
+    def edit(work):
+        replace(work / "Directory.Packages.props", '"2.9.2"', '"2.9.3"')
+        replace(work / "src/App.Tests/App.Tests.csproj", '"4.20.0"', '"4.20.1"')
+        # A breaking upgrade may need another setting in an ordinary project.
+        replace(
+            work / "src/App/App.csproj",
+            '"8.0.0" />',
+            '"9.0.0" />\n    <Using Include="Polly.Retry" />',
+        )
+
+    made = give_dotnet(dotnet, edit)
+    assert isinstance(made, agent.Applied), made
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new"),
+    [
+        (
+            "src/App.Tests/App.Tests.csproj",
+            "  </ItemGroup>",
+            '    <Compile Remove="**/*.cs" />\n  </ItemGroup>',
+        ),
+        (
+            "Directory.Packages.props",
+            "</Project>",
+            "  <ItemGroup Condition=\"'$(IsTestProject)'=='true'\">"
+            '<Compile Remove="**/*" /></ItemGroup>\n</Project>',
+        ),
+        ("Directory.Packages.props", '"4.0.0"', '"4.0.1"'),
+        ("Directory.Packages.props", '"2.9.2"', '"2.9.3" Condition="false"'),
+    ],
+    ids=["tests removed", "every test project emptied", "another package", "more on the line"],
+)
+def test_a_held_file_changed_beyond_its_lines_refuses_the_unit(dotnet, file, old, new):
+    def edit(work):
+        replace(work / "src/App/App.csproj", '"8.0.0"', '"9.0.0"')
+        replace(work / file, old, new)
+
+    made = give_dotnet(dotnet, edit)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"].endswith(
+        f"held to its targets' recorded lines beyond them: {file}"
+    )
+
+
+def test_a_dockerfile_stage_dropped_refuses_the_unit(subject):
+    def edit(work):
+        replace(work / "proxy/Dockerfile", "golang:1.25-alpine", "golang:1.27-alpine")
+        text = (work / "proxy/Dockerfile").read_text().split("\n")
+        (work / "proxy/Dockerfile").write_text("\n".join(text[:-3] + text[-2:]))
+
+    made = give(subject, edit)
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"].endswith("beyond them: proxy/Dockerfile")

@@ -196,6 +196,8 @@ What the agent left SHALL be compared with the commit the change was built on, a
 
 The protected paths SHALL be: each file a check in the verification policy names in its command; the verification policy file; and test files, which are `*_test.go` files, anything under a `testdata` directory, and anything under a directory named `test` or `tests` or ending in `Tests`. A lock file, and a file that declares one of the unit's targets or derived targets, SHALL NOT count as protected. The check and the workflow rule still judge what changed within the footprint.
 
+A file in a test directory other than a lock file, a repository-wide MSBuild file (`Directory.*.props`, `Directory.*.targets`, `Directory.*.rsp`) and a Dockerfile SHALL change only by replacing the current versions of the unit's targets and derived targets with their versions on those targets' recorded declaration lines; any other change to them SHALL refuse the attempt. Other files that declare a target MAY change beyond those lines.
+
 The agent MAY change a file under `.github/workflows/` only by replacing a target's version on that target's recorded declaration line, and by replacing, on a comment line, occurrences of a target's current version with that target's version, for any target of the unit, derived targets included: each changed line SHALL equal its base line with those replacements, of whole versions only, and a changed comment line SHALL be a comment before and after. Any other workflow change, an added or removed line or workflow included, SHALL refuse the unit, which is then not delivered.
 
 #### Scenario: The agent fixes code for a breaking upgrade
@@ -207,6 +209,11 @@ The agent MAY change a file under `.github/workflows/` only by replacing a targe
 
 - **WHEN** the agent applying `go-proxy` also changes `src/ControlPlane/Program.cs`
 - **THEN** the attempt is refused, naming the path, and the unit is left out with its marker, without a repair
+
+#### Scenario: The agent switches a test project's tests off
+
+- **WHEN** a unit has a target in `src/ControlPlane.Tests/ControlPlane.Tests.csproj`, and the agent also adds `<Compile Remove="**/*.cs" />` to that file
+- **THEN** the attempt is refused, naming the file, and the unit is left out with its marker, without a repair
 
 #### Scenario: The agent changes a test
 

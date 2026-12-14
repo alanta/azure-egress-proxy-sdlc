@@ -44,7 +44,9 @@ Everything the agent leaves behind is untrusted:
   (`footprint`, design decision 15): the files of its targets and derived targets, its scopes'
   lock files and source, and, with a Go scope, the Go toolchain's declarations; never the
   verification policy, a file a declared check runs, or a test file. Anything else refuses the
-  unit, as a failure no repair may address.
+  unit, as a failure no repair may address. A declaring file in a test directory, a
+  repository-wide MSBuild file and a Dockerfile may change only on the recorded lines of the
+  unit's targets and derived targets, by their versions (`footprint.held`).
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
   line with the old version replaced by the new (`check.beyond_targets`). A comment line, in
@@ -89,6 +91,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from sdlc import check, sandbox
+from sdlc import footprint as footprints
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped
 from sdlc.branch import BranchError, commit_step
 from sdlc.footprint import Footprint
@@ -471,6 +474,8 @@ def _attempt(
     session = str(uuid.uuid4())
     tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
     workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
+    # Every target's and derived target's line, for the files held to them (`footprint.held`).
+    held_lines = target_lines([*unit["targets"], *derived], inventory, "")
     comments = versions([*unit["targets"], *derived])
     # A derived target's declaration is the unit's to change too, even in a test directory.
     by_id = {entry["id"]: entry for entry in inventory}
@@ -506,7 +511,9 @@ def _attempt(
                 detail += f"; {NOT_REMEMBERED}"
                 return Refused(_stopped(detail, first), step | seen | {"this_run": True})
             try:
-                changed = take_back(work, checkout, tokens, footprint, workflow_lines, comments)
+                changed = take_back(
+                    work, checkout, tokens, footprint, workflow_lines, comments, held_lines
+                )
             except (SandboxError, OSError) as error:
                 _reset(checkout)
                 detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
@@ -612,6 +619,7 @@ def take_back(
     footprint: Footprint,
     workflow_lines: dict[str, check.Replacements] | None = None,
     comments: Iterable[tuple[str, str]] = (),
+    held_lines: dict[str, check.Replacements] | None = None,
 ) -> list[str]:
     """Make the checkout's working tree what the agent left in the workspace, as far as it can
     be vouched for, and stage it; return the paths that changed. A file the base's ignore rules
@@ -704,6 +712,15 @@ def take_back(
         raise _Refusal(
             f"the agent changed {what} outside the unit's footprint: {_names(outside, tokens)}"
         )
+    beyond_lines = [
+        p for p in changed if footprints.held(p) and _beyond_lines(checkout, p, held_lines or {})
+    ]
+    if beyond_lines:
+        what = "a file" if len(beyond_lines) == 1 else f"{len(beyond_lines)} files"
+        raise _Refusal(
+            f"the agent changed {what} held to its targets' recorded lines beyond them: "
+            f"{_names(beyond_lines, tokens)}"
+        )
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
     comments = list(comments)
     beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {}, comments)]
@@ -746,6 +763,17 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
     except UnicodeDecodeError as error:
         raise SubjectError("git check-ignore answered with text that isn't UTF-8") from error
     return said & set(asked)
+
+
+def _beyond_lines(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
+    """Whether a staged file changed beyond its targets' versions on their recorded lines."""
+    allowed = lines.get(path)
+    if not allowed:
+        return True
+    diff = _git_out(
+        checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
+    )
+    return check.beyond_targets(diff, allowed)
 
 
 def _workflow_beyond(

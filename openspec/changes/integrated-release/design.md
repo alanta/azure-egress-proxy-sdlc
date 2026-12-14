@@ -362,6 +362,8 @@ The agent's result text, its log, and any file it writes that claims a result ar
 
 Within a scope, another module's directory, a nested central package file's and a Go scope's `vendor` directory are apart: none of their files is the scope's. A derived target's file joins the footprint of the change it was derived for, and of its repair. Protected paths are never in it. A unit without a scope, such as a batch unit of images or actions, gets only its declarations.
 
+**Some files are held to their targets' lines.** A file in a test directory (but a lock file), a repository-wide MSBuild file (`Directory.*.props`, `.targets` or `.rsp`) and a Dockerfile may change only on the recorded lines of the unit's targets and derived targets, by their versions; any other change to them refuses the attempt. Another declaring file may change beyond its lines, which needs review (decision 8 of "Decisions on the earlier open questions").
+
 *Why the module's source is in it.* A breaking upgrade, such as a lifecycle move or a major version, often needs the code that calls the dependency changed. Declarations and lock files alone would send every such unit to the maintainer. Source outside the unit's scopes, build files that don't declare a target, Dockerfiles that declare no target and everything else stay out.
 
 A refused attempt is a failure no repair may address, as a workflow changed beyond the rule is: the unit is left out with a marker. A repair that writes outside the footprint fails, and an integration repair that does leaves nothing on the branch.
@@ -375,7 +377,7 @@ This is #50's path allowlist for the agent: it limits where the agent writes. Th
 
 ## Decisions on the earlier open questions
 
-The first draft left seven questions open. Under ADR-0003, the factory decides those outside its categories, and they are recorded here with the reason.
+The first draft left seven questions open, and the review of the footprint an eighth. Under ADR-0003, the factory decides those outside its categories, and they are recorded here with the reason.
 
 1. **A failed check whose base result is unknown counts as possibly new.** The subject's path-gated jobs are skipped on `main`'s scheduled runs, so otherwise a broken image build would never be repaired. The cost is at most one wasted repair per integration. (Decision 9.)
 2. **NuGet security units merge per central package file now.** It is generic and pure, and one `no_applier_yet` entry is clearer than five. (Decision 1.)
@@ -384,10 +386,17 @@ The first draft left seven questions open. Under ADR-0003, the factory decides t
 5. **The subject declares its checks in its own file,** `.github/update-verify.json5`, with a trial copy here. Renovate rejects keys it doesn't know, and running every `scripts/ci/*` would guess what is cheap and safe. Adopting the file in the subject is a PR the maintainer reviews. (Decision 6.)
 6. **How fine a footprint is** no longer applies: units don't stack, they land one by one on the integration branch.
 7. **A planned lower without a change** no longer applies. Its successor here: a unit left out makes the next one build on the state without it. (Decision 4.)
+8. **Some declaring files are held to their targets' lines** (decided by the coordinator on 14-Dec-2026; it extends the maintainer's rule that tests and check scripts are refused, and is outside ADR-0003's categories). The footprint let the agent change a file that declares a target in any way, and the check compares only declarations: for an MSBuild file or a Dockerfile, a change beyond its targets' lines only adds "needs review", which every agent change has. So a unit with a target in a test project could add `<Compile Remove="**/*.cs" />`, one with a target in `Directory.Packages.props` could empty every test project with a condition on `IsTestProject`, and a Dockerfile could lose its test stage, all without a protected path changed. Now three kinds of file may change only on the recorded lines of the unit's targets and derived targets, by their versions, as the workflow rule holds a workflow; anything else refuses the attempt as a failure no repair may address:
+   - every file in a test directory that the footprint allows, but a lock file: a test project's `.csproj`, for example;
+   - repository-wide MSBuild files, which MSBuild imports by convention into every project below them: `Directory.*.props`, `Directory.*.targets` and `Directory.*.rsp`, such as `Directory.Build.props` and `Directory.Packages.props`;
+   - Dockerfiles and Containerfiles.
+
+   Any other declaring file, such as a project's own `.csproj` or a `go.mod` that the tools rewrite, keeps the earlier rule: it may change beyond its targets' lines, and the change needs review, since a breaking upgrade can need another setting there.
+   - Set aside: holding every declaring file to its lines, which sends a breaking upgrade that needs a project setting to the maintainer; and only naming such a change in the release PR, which still lets CI turn green on tests that didn't run. (Decision 15; task 5.6.)
 
 ## Open Questions
 
-- **Q2. How may the agent change a file that declares a target?** The footprint lets the agent change such a file in any way, and the check compares only its declarations: a change to an MSBuild file or a Dockerfile beyond its targets' lines only adds "needs review", which every agent change has. So a unit with a target in `Directory.Packages.props`, a test project's `.csproj` or a Dockerfile can switch tests off without touching a protected path, for example with `<Compile Remove="**/*.cs" />` in a test project, or a `Condition="'$(IsTestProject)'=='true'"` item group in `Directory.Packages.props`. Options: (A) hold a declaring file that isn't Go source to its targets' recorded lines, as the workflow rule does, in the copy-back, so a breaking upgrade that needs another build setting goes to the maintainer; (B) do that only for files in test directories and for MSBuild files every project imports (`Directory.*.props`, `Directory.*.targets`); (C) keep it, and name such a change in the release PR's "needs review" reasons. Until the maintainer decides, the copy-back lets a declaring file change beyond its lines, as the check always has.
+None.
 
 ## Risks / Trade-offs
 
