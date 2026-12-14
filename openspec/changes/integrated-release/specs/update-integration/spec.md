@@ -20,7 +20,7 @@ Each run SHALL build `sdlc/integration` on the fork as the scanned commit with e
 
 ### Requirement: Mark each unit's commits
 
-Every commit of a unit's change on the integration branch SHALL carry the unit's name in a trailer, with the scanned commit, its targets and reasons, as only the host writes them. Reading the branch SHALL split it into consecutive groups per unit, from the scanned commit up. A commit without the trailers, a unit that appears in two groups, or a scanned commit that isn't an ancestor SHALL make the branch unreadable, and it SHALL then be rebuilt from the scanned commit.
+Every commit of a unit's change on the integration branch SHALL carry the unit's name in a trailer, with the scanned commit, its targets and reasons, and the derived targets and "needs review" reasons its check found, as only the host writes them. A kept unit, which isn't checked again, SHALL take its derived targets and review reasons for the record and the release PR from these trailers. Reading the branch SHALL split it into consecutive groups per unit, from the scanned commit up. A commit without the trailers, a unit that appears in two groups, or a scanned commit that isn't an ancestor SHALL make the branch unreadable, and it SHALL then be rebuilt from the scanned commit.
 
 #### Scenario: A branch from a run reads back
 

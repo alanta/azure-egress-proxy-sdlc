@@ -83,6 +83,8 @@ Each form may end in `+incompatible`. Only Go module versions can be pseudo-vers
 
 When only a pseudo-version reaches the fix, it is still the target. The target then carries `pseudo_version: true`, and the diff policy marks the change `[needs review]`, with "no tagged release reaches the fix" as the reason. A security fix shouldn't wait for a tag, and a reviewer should see that it pins a commit.
 
+That reason applies only to a security target, where selection looked for a tag that reaches the fix. A batch or lifecycle target that is a pseudo-version still carries `pseudo_version: true` and still needs review, since it pins a commit, but its reason says so without claiming that no tag reaches a fix. Whoever builds the diff policy's reasons (task 7.1) and the release PR's body (task 8.2) keeps the two apart.
+
 ### 3. Units are integrated one by one on `sdlc/integration`
 
 **Order.** Selection orders the units by their most urgent reason (security, then lifecycle, then batch), then by name. The scan record keeps the order, and "Would prepare" shows each unit's position.
@@ -101,7 +103,9 @@ When only a pseudo-version reaches the fix, it is still the target. The target t
 
 A unit that passes joins the branch, and the next candidate builds on it. A unit that doesn't is left out (decision 4), and the next candidate builds on the state without it. A unit whose verification is unknown is left out of this run without a marker, so the next run tries again, and recorded as `verify_unknown` (decision 4).
 
-**Trailers.** Every commit of a unit's change carries `Sdlc-Unit: <name>` with the existing trailers. The reader walks the branch from its tip down to the `Sdlc-Base` commit and splits it into *groups*: consecutive commits with the same `Sdlc-Unit`. Each group is one unit's change, judged by the existing rules for steps, repairs and who made them. A commit without the trailers, a group that repeats a unit, or a base that isn't an ancestor makes the branch unreadable, and it is rebuilt from the scanned commit. The name `integration` is reserved for the integration repair (decision 9); selection never gives it to a unit.
+**Trailers.** Every commit of a unit's change carries `Sdlc-Unit: <name>` with the existing trailers. The reader walks the branch from its tip down to the `Sdlc-Base` commit and splits it into *groups*: consecutive commits with the same `Sdlc-Unit`. Each group is one unit's change, judged by the existing rules for steps, repairs and who made them.
+
+A kept group isn't checked again (decision 7), yet the release PR's body needs its derived targets, with the raise that caused each, and its "needs review" reasons (decision 10). So the unit's commits carry them in trailers too, which only the host writes from its own check; task 6.1 defines them with `Sdlc-Unit`. A kept unit's record takes them from the trailers, as it takes its steps. A commit without the trailers, a group that repeats a unit, or a base that isn't an ancestor makes the branch unreadable, and it is rebuilt from the scanned commit. The name `integration` is reserved for the integration repair (decision 9); selection never gives it to a unit.
 
 **Prefixes.** The commit at the top of each group is that group's *prefix*: the scanned commit with every unit up to that one. The search of decision 9 tests prefixes.
 
