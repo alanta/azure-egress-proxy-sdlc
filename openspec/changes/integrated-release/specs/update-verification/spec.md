@@ -25,7 +25,7 @@ Every change that passes its check SHALL be verified before it joins the integra
 
 ### Requirement: Run the ecosystem's cheap checks for what changed
 
-Verification SHALL run, for each Go module whose `go.mod`, `go.sum` or Go files changed compared with the commit the change was built on, `go mod tidy -diff`, `go build ./...` and `go vet ./...` in the module. For each .NET solution that contains a changed NuGet declaration, lock file, MSBuild input or C# file, it SHALL run `dotnet restore --locked-mode` and `dotnet build`. When a module asks for a newer Go than the image has, the Go commands SHALL use exactly that release, as its `toolchain` or `go` directive names it after a check that accepted it, fetched through the module proxy and verified against the checksum database; no other toolchain SHALL be fetched. The record SHALL name the Go version used.
+Verification SHALL run, for each Go module whose `go.mod`, `go.sum`, `go.work`, `go.work.sum`, Go files or vendored files changed compared with the commit the change was built on, `go mod tidy -diff`, `go build ./...` and `go vet ./...` in the module. For each .NET solution that contains a changed NuGet declaration, lock file, MSBuild input, `nuget.config`, `global.json` or source file, it SHALL run `dotnet restore --locked-mode` and `dotnet build`. A changed file that should run a command but belongs to no module or solution SHALL leave the verification unknown. When a module asks for a newer Go than the image has, the Go commands SHALL use exactly that release, as its `toolchain` or `go` directive names it after a check that accepted it, fetched through the module proxy and verified against the checksum database; no other toolchain SHALL be fetched. The record SHALL name the Go version used.
 
 #### Scenario: The go directive asks for a newer patch than the image has
 
@@ -39,7 +39,7 @@ Verification SHALL run, for each Go module whose `go.mod`, `go.sum` or Go files 
 
 ### Requirement: Run the checks the subject declares
 
-Verification SHALL also run each check that the subject's verification policy declares and whose path globs match a changed path. The policy SHALL be read from the scanned commit, or from a trial file given to the run, and never from the change itself. Each file that a check's command names SHALL be copied from the scanned commit into the disposable tree before the check runs, so that the check runs the scanned commit's copy. A policy that can't be read or holds an unknown key SHALL fail the run before anything is applied.
+Verification SHALL also run each check that the subject's verification policy declares and whose path globs match a changed path. The policy SHALL be read from the scanned commit, or from a trial file given to the run, and never from the change itself. Each check SHALL run on a fresh copy of the tree, untouched by the commands before it, in which each file that the check's command names is what the scanned commit has there, so that the check runs the scanned commit's copy. A policy that can't be read or holds an unknown key SHALL fail the run before anything is applied.
 
 #### Scenario: The toolchain consistency script
 

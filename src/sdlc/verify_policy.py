@@ -118,17 +118,22 @@ def load_at(checkout: Path, commit: str) -> VerifyPolicy:
     return VerifyPolicy(source, parse(data, f"{POLICY_PATH} at {commit}"))
 
 
-def blob_at(checkout: Path, commit: str, path: str) -> tuple[bytes, bool] | None:
-    """A regular file's bytes at a commit, and whether it is executable; None when the commit
-    has no regular file there. Raises SubjectError when git can't say."""
+def entry_at(checkout: Path, commit: str, path: str) -> tuple[bytes, bool] | str | None:
+    """What a commit has at a path: a regular file's bytes and whether it is executable,
+    "tree" for a directory, "other" for a link or a submodule, None for nothing. Raises
+    SubjectError when git can't say."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) or not _relative(path):
         raise SubjectError(f"can't look up {path[:80]!r} at {commit[:80]!r}")
     listed = _git("ls-tree", "-z", commit, "--", path, cwd=checkout)
     if not listed:
         return None
     mode, kind, rest = listed.split(" ", 2)
-    if kind != "blob" or mode not in ("100644", "100755") or rest.split("\t", 1)[1] != path + "\0":
+    if rest.split("\t", 1)[1] != path + "\0":
         return None
+    if kind == "tree":
+        return "tree"
+    if kind != "blob" or mode not in ("100644", "100755"):
+        return "other"
     try:
         return _blob(checkout, rest.split("\t", 1)[0], f"{path} at {commit}"), mode == "100755"
     except VerifyPolicyError as error:
@@ -136,7 +141,7 @@ def blob_at(checkout: Path, commit: str, path: str) -> tuple[bytes, bool] | None
 
 
 def _blob(checkout: Path, blob: str, where: str) -> bytes:
-    """A blob's bytes as git stores them: no decoding, no filters, at most MAX_BYTES + 1."""
+    """A blob's bytes as git stores them: no decoding, no filters."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob):
         raise VerifyPolicyError(f"can't read {where}: git listed no object")
     try:
@@ -193,6 +198,10 @@ def _check(check: Any, where: str) -> Check:
     if not isinstance(name, str) or len(name) > MAX_NAME or not NAME.fullmatch(name):
         raise VerifyPolicyError(f"{where}: name isn't a plain name of at most {MAX_NAME}")
     run = _strings(check["run"], f"{where}: run", MAX_ARGUMENTS)
+    if any(".." in re.split(r"[/=]", argument) for argument in run):
+        # Verification puts the scanned commit's file at each path an argument names; one
+        # that leaves its directory is refused rather than resolved.
+        raise VerifyPolicyError(f"{where}: run has an argument with a `..` component")
     paths = _strings(check["paths"], f"{where}: paths", MAX_ARGUMENTS)
     for pattern in paths:
         if not _valid_glob(pattern):

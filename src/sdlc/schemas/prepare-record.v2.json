@@ -1261,13 +1261,20 @@
             "failed",
             "unknown"
           ],
-          "description": "failed when a command failed, unknown when none failed but one is unknown or what the proxy refused couldn't be read, passed otherwise."
+          "description": "failed when a command failed; unknown when none failed but one is unknown, a module's Go release was refused, what the proxy refused couldn't be read, or verification couldn't run or plan its commands; passed otherwise."
         },
         "image": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "@sha256:[0-9a-f]{64}$",
-          "description": "The sandbox image, pinned by digest."
+          "description": "The sandbox image, pinned by digest. null: the sandbox didn't start, so no command ran and the verification is unknown, with its reason.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "@sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "commands": {
           "type": "array",

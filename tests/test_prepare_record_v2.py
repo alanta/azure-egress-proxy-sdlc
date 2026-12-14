@@ -311,7 +311,7 @@ def test_the_rules_of_decision_14(record, description, change, expected):
             lambda r: unit(r, "gomod-minor-patch")["verification"].update(
                 image="sdlc-agent:latest"
             ),
-            "does not match",
+            "is not valid under any of the given schemas",
         ),
         (
             "an agent step of this run without its budget",
@@ -996,6 +996,39 @@ def test_consistency_rejects_after_review(record, description, change, expected)
     change(record)
     problems = validate(record)
     assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_sandbox_that_didnt_start_has_no_image(record):
+    gomod = unit(record, "gomod-minor-patch")
+    test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record)
+    gomod["verification"]["image"] = None
+    assert validate(record) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda v: v.pop("reason"),
+        lambda v: v.update(refused_hosts=[]),
+        lambda v: v.update(go=[{"module": "proxy", "version": "go1.27.4"}]),
+        lambda v: v["commands"].append(
+            {
+                "name": "go version",
+                "command": ["go", "version"],
+                "directory": "proxy",
+                "state": "passed",
+                "exit_code": 0,
+                "duration_s": 1,
+            }
+        ),
+    ],
+)
+def test_no_image_is_only_a_sandbox_that_didnt_start(record, change):
+    gomod = unit(record, "gomod-minor-patch")
+    test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record)
+    gomod["verification"]["image"] = None
+    change(gomod["verification"])
+    assert any("only when the sandbox didn't start" in p for p in validate(record))
 
 
 def test_a_passed_dry_run_names_its_run(record):

@@ -96,7 +96,7 @@ def _tools_problems(record: dict[str, Any]) -> list[str]:
         verifications = [holder.get("verification"), holder.get("before", {}).get("verification")]
         verifications.append(holder.get("repair", {}).get("before", {}).get("verification"))
         for verification in verifications:
-            if verification is not None:
+            if verification is not None and verification["image"] is not None:
                 needs.update((name, verification["image"]) for name in VERIFICATION_TOOLS)
     problems += [
         f"$.tools: no {name} named for the image {image}"
@@ -300,6 +300,16 @@ def verification_problems(verification: dict[str, Any], path: str) -> list[str]:
         )
     if "reason" in verification and verification["result"] != "unknown":
         problems.append(f"{path}.reason: only an unknown verification gives a reason")
+    if verification["image"] is None and (
+        "reason" not in verification
+        or verification["refused_hosts"] is not None
+        or any(c["exit_code"] is not None for c in verification["commands"])
+        or verification["go"]
+    ):
+        problems.append(
+            f"{path}.image: null only when the sandbox didn't start: no command ran, nothing "
+            "was read, and a reason says why"
+        )
     total = sum(len(c.get("excerpt", "")) for c in verification["commands"])
     if total > EXCERPTS_LENGTH:
         problems.append(f"{path}.commands: {total} characters of excerpts, over {EXCERPTS_LENGTH}")

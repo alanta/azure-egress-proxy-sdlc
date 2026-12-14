@@ -201,15 +201,27 @@ def logs_through_run(runtime, container, limit):
     return result.returncode, result.stdout, result.stderr, True
 
 
-def started(monkeypatch, calls, stdout="out", stderr=""):
-    """A Sandbox that believes it is started, with subprocess.run recorded."""
+STARTED = "2026-12-14T10:00:00Z|"
+
+
+def started(monkeypatch, calls, stdout="out", stderr="", state=STARTED, returncode=0):
+    """A Sandbox that believes it is started, with the runtime's commands recorded: a run's,
+    and every other but the inspection and removal of a run's container."""
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
 
     def fake_run(argv, **kwargs):
-        calls.append((argv, kwargs))
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(argv, 0, state, "")
+        if argv[1] != "rm":
+            calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
+    def fake_bounded(argv, env, timeout):
+        calls.append((argv, {"env": env, "timeout": timeout}))
+        return returncode, stdout, stderr
+
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "_bounded_run", fake_bounded)
     monkeypatch.setattr(sandbox, "_read_logs", logs_through_run)
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
@@ -286,23 +298,74 @@ def test_a_run_needs_a_token_and_a_started_sandbox(monkeypatch, tmp_path):
 def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
     calls = []
     box = started(monkeypatch, calls)
+    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, TOKEN, TOKEN))
 
-    def slow(argv, **kwargs):
+    def recorded(argv, **kwargs):
         calls.append(argv[1:])
-        if argv[1] == "run":
-            raise subprocess.TimeoutExpired(argv, 5, output=TOKEN, stderr=TOKEN)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(sandbox.subprocess, "run", slow)
+    monkeypatch.setattr(sandbox.subprocess, "run", recorded)
     with pytest.raises(SandboxError, match="ran out of time") as raised:
         box.run(tmp_path, ["sleep", "60"], token=TOKEN, timeout=5)
-    # The timeout's output isn't redacted, so the error doesn't lead to it.
-    assert raised.value.__cause__ is None
-    assert raised.value.__context__ is None
-    name = calls[0][calls[0].index("--name") + 1]
-    assert calls[1] == ["rm", "--force", "--volumes", name]
-    # Leaving the sandbox tries again, in case the container outlived the first removal.
-    assert ("container", name) in box._created
+    assert not isinstance(raised.value, sandbox.Lingering)
+    # The timeout's output isn't kept, so the error doesn't lead to it.
+    assert TOKEN not in str(raised.value)
+    [removal] = calls
+    assert removal[:3] == ["rm", "--force", "--volumes"]
+    assert not [c for c in box._created if c[0] == "container"]
+
+
+def test_a_container_that_outlives_its_time_is_lingering(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, "", ""))
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "device busy"),
+    )
+    with pytest.raises(sandbox.Lingering, match="couldn't be removed"):
+        box.run(tmp_path, ["sleep", "60"], token=None, timeout=5)
+    # Leaving the sandbox tries again.
+    assert [c for c in box._created if c[0] == "container"]
+
+
+def test_a_container_that_never_started_couldnt_run(monkeypatch, tmp_path):
+    box = started(
+        monkeypatch,
+        [],
+        stderr="Error: no such image",
+        returncode=125,
+        state="0001-01-01T00:00:00Z|",
+    )
+    with pytest.raises(SandboxError, match="couldn't run: Error: no such image"):
+        box.run(tmp_path, ["true"], token=None)
+
+
+def test_a_runtime_error_state_couldnt_run(monkeypatch, tmp_path):
+    box = started(monkeypatch, [], state="2026-12-14T10:00:00Z|OCI runtime error")
+    with pytest.raises(SandboxError, match="couldn't run"):
+        box.run(tmp_path, ["true"], token=None)
+
+
+def test_a_command_that_prints_a_runtime_error_still_ran(monkeypatch, tmp_path):
+    """Only the container's state says it didn't run: a build can print anything."""
+    box = started(monkeypatch, [], stderr="Error: the runtime failed", returncode=125)
+    assert box.run(tmp_path, ["make"], token=None) == Result(
+        125, "out", "Error: the runtime failed"
+    )
+
+
+def test_a_commands_output_is_kept_to_its_end(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "OUTPUT_BYTES", 1000)
+    script = "i=0; while [ $i -lt 5000 ]; do echo line$i; i=$((i+1)); done; echo last >&2"
+    code, out, err = sandbox._bounded_run(["sh", "-c", script], dict(os.environ), 30)
+    assert code == 0
+    assert len(out) <= 1000 and out.endswith("line4999\n")
+    assert err == "last\n"
+
+
+def test_a_command_out_of_time_has_no_code(tmp_path):
+    assert sandbox._bounded_run(["sleep", "30"], dict(os.environ), 0.5)[0] is None
 
 
 def test_a_failed_start_takes_down_what_it_started(monkeypatch):
@@ -531,7 +594,10 @@ def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
     monkeypatch.setattr(
         sandbox.subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", f"Error: {TOKEN}"),
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", "no such container"),
+    )
+    monkeypatch.setattr(
+        sandbox, "_bounded_run", lambda argv, env, timeout: (125, "", f"Error: {TOKEN}")
     )
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)

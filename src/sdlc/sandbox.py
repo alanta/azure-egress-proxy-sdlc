@@ -142,6 +142,11 @@ class SandboxError(Exception):
     """The sandbox couldn't be built, started, used or taken down."""
 
 
+class Lingering(SandboxError):
+    """A container of a run may still be running, with the workspace mounted: nothing more
+    should be done with that workspace."""
+
+
 class UnreadableWorkspace(SandboxError):
     """A path of the workspace couldn't be read. `path` is relative to the workspace, when it
     is known; its name is the agent's, so untrusted text. The message doesn't hold it."""
@@ -349,7 +354,8 @@ def run_args(
     """
     check_settings(settings or {})
     workdir = WORK if directory == "." else f"{WORK}/{_inside_workspace(directory)}"
-    args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
+    # Not removed on exit: whether it started is read from its state before it is removed.
+    args = [runtime, "run", "--name", name, "--label", LABEL]
     # The internal network's DNS server doesn't forward: podman's aardvark serves only the
     # network's container names for an `--internal` network. Under podman, resolv.conf
     # still names that server; the flag is there in case a runtime's server would forward.
@@ -582,32 +588,43 @@ class Sandbox:
             home=home,
         )
         self._created.append(("container", name))
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed command; values are data
-                args,
-                env=runtime_env(dict(os.environ), token),
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            result = None  # its output isn't redacted: raised outside, it isn't the context
-        except OSError as error:
-            raise SandboxError(f"the container runtime couldn't start: {error}") from error
-        if result is None:
-            _call(self.runtime, *_remove(name), check=False)
+        returncode, out, err = _bounded_run(args, runtime_env(dict(os.environ), token), timeout)
+        if returncode is None:
+            # Its output isn't kept: it isn't redacted.
+            if not self._remove(name):
+                raise Lingering(
+                    f"the sandbox ran out of time after {timeout} seconds, and its container "
+                    "couldn't be removed"
+                )
             raise SandboxError(f"the sandbox ran out of time after {timeout} seconds")
-        # The container removed itself. One that may still run, after a timeout or an
-        # interruption, stays on the list, so leaving the sandbox removes it.
-        self._created.remove(("container", name))
-        stdout = redact(result.stdout, self._secrets)
-        stderr = redact(result.stderr, self._secrets)
-        if result.returncode in (125, 126, 127) and _runtime_failed(stderr):
-            # The agent can write this line too: it is untrusted, if redacted, text.
+        # Whether the command ran is the container's state, never its output, which the
+        # command writes: a build can print a runtime's error line and exit 125 too.
+        state = _call(
+            self.runtime,
+            "inspect",
+            "--format",
+            "{{.State.StartedAt}}|{{.State.Error}}",
+            name,
+            check=False,
+        )
+        started, _, error = state.stdout.strip().partition("|")
+        removed = self._remove(name)
+        stdout, stderr = redact(out, self._secrets), redact(err, self._secrets)
+        if state.returncode != 0 or not started or started.startswith("0001-01-01") or error:
+            # The runtime's error line, which only the runtime wrote: the command never ran.
             raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
-        return Result(result.returncode, stdout, stderr)
+        if not removed:
+            raise Lingering("the agent's container ran, but couldn't be removed")
+        return Result(returncode, stdout, stderr)
+
+    def _remove(self, name: str) -> bool:
+        """Remove a container of a run; one that can't be removed stays on the list, so
+        leaving the sandbox tries again."""
+        result = _call(self.runtime, *_remove(name), check=False)
+        if result.returncode != 0 and not _absent(result.stderr):
+            return False
+        self._created.remove(("container", name))
+        return True
 
     def volume(self) -> str:
         """A volume of the sandbox's own, which containers can share as their home directory,
@@ -735,6 +752,51 @@ def _read_logs(runtime: str, container: str, limit: int) -> tuple[int, str, str,
     return code, decoded[0], decoded[1], not cut.is_set()
 
 
+# How much of each of a command's output streams is kept: the end of it. A command in the
+# sandbox runs code an agent or a package wrote, which can print without end.
+OUTPUT_BYTES = 5 * 1024 * 1024
+
+
+def _bounded_run(
+    args: list[str], env: dict[str, str], timeout: float | None
+) -> tuple[int | None, str, str]:
+    """Run the runtime's command: its exit code, None when it ran out of time, and the last
+    OUTPUT_BYTES of its stdout and stderr, decoded with errors replaced."""
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed command; values are data
+            args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+    except OSError as error:
+        raise SandboxError(f"the container runtime couldn't start: {error}") from error
+    kept: dict[str, bytes] = {}
+
+    def drain(name: str, stream: IO[bytes]) -> None:
+        tail = b""
+        while chunk := stream.read(65536):
+            tail = (tail + chunk)[-OUTPUT_BYTES:]
+        kept[name] = tail
+
+    assert process.stdout is not None and process.stderr is not None  # noqa: S101 - PIPEs
+    threads = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        returncode: int | None = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        returncode = None
+    for thread in threads:
+        thread.join()
+    process.stdout.close()
+    process.stderr.close()
+    decoded = [kept.get(n, b"").decode("utf-8", errors="replace") for n in ("stdout", "stderr")]
+    return returncode, decoded[0], decoded[1]
+
+
 def _remove(container: str) -> list[str]:
     """Remove a container, with its anonymous volumes: the home directory holds the agent's
     caches. Docker and podman both take `--volumes`."""
@@ -752,8 +814,3 @@ def _last_line(output: str) -> str:
 
 def _absent(stderr: str) -> bool:
     return bool(re.search(r"no such|not found|no container|unknown network", stderr, re.I))
-
-
-def _runtime_failed(stderr: str) -> bool:
-    """Whether a 125-127 exit came from the runtime rather than the command in the container."""
-    return bool(re.search(r"^(Error|docker:)", stderr, re.MULTILINE))

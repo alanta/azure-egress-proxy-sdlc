@@ -6,20 +6,33 @@ the agent ran in its own sandbox, and anything it said or wrote about it, counts
 the result comes only from the commands here.
 
 What runs, for the paths changed since the commit the change was built on:
-- **Go:** for each module whose `go.mod`, `go.sum` or `.go` files changed, in the module's
-  directory: `go version`, `go mod tidy -diff`, `go build ./...` and `go vet ./...`, with
-  `GOTOOLCHAIN` as `gotoolchain` sets it. A module asking for a release the check didn't accept
-  runs nothing: its commands are unknown, and the record names the release.
-- **.NET:** for each solution that holds a changed NuGet declaration, lock file, MSBuild input
-  or C# file, found as the applier finds it (the nearest directory at or above the file that
-  has one): `dotnet restore --locked-mode`, then `dotnet build --no-restore`.
+- **Go:** for each module with a changed `go.mod`, `go.sum`, `go.work`, `go.work.sum`, `.go`
+  file or vendored file, in the module's directory: `go version`, `go mod tidy -diff`,
+  `go build ./...` and `go vet ./...`, with `GOTOOLCHAIN` as `gotoolchain` sets it. A module
+  asking for a release the check didn't accept runs nothing: its commands are unknown, and the
+  record names why. A file's module is the nearest `go.mod` at or above it, else every module
+  below its directory, as for a `go.work`.
+- **.NET:** for each solution that holds a changed MSBuild input (a project, `.props`,
+  `.targets`, `.rsp`, a solution), lock file, `nuget.config`, `global.json` or source file
+  (`.cs`, `.fs`, `.vb`), found as the applier finds it, the nearest directory at or above the
+  file that has one, else every solution below it: `dotnet restore --locked-mode`, then, once
+  it passed, `dotnet build --no-restore`.
 - **The subject's declared checks** whose globs match a changed path, in the policy's order.
-  Before a check runs, each of its arguments that names a regular file at the scanned commit is
-  written into the tree from the scanned commit, so the check runs the maintainer's copy.
+
+A changed file that should run a command, yet belongs to no module or solution, leaves the
+verification unknown: nothing is taken as checked that wasn't.
 
 Each command runs as an argument list, never through a shell, in a container of its own, with
-a time limit of 10 minutes, and 30 for the whole verification. The commands of one
-verification share a home volume, so each module's downloads are made once.
+a time limit of 10 minutes, and 30 for the whole verification. The Go and .NET commands share
+the tree and one home volume, so each module's downloads are made once. Each declared check
+runs on a fresh copy of the tree with a fresh home volume, so nothing an earlier command ran,
+such as an MSBuild target of the change or a package, can change what the check runs. Before it
+runs, each of its arguments, or the value after an argument's `=`, that names a path is made
+what the scanned commit has there: a regular file is written from the scanned commit, and a
+file the scanned commit doesn't have is removed. A directory is left as the change has it, and
+a link or a submodule there leaves the check unknown. So a check runs the maintainer's script,
+whatever the change did to it. What the script itself reads, such as a module it imports, is the
+change's: the agent's footprint keeps the agent away from it (decision 15).
 
 A command passed (exit 0), failed (another exit), or is unknown (the container didn't run, a
 time limit, the runtime failed), with the reason. A failed command keeps an excerpt of its
@@ -45,9 +58,9 @@ from typing import Any, Protocol
 from sdlc import gotoolchain, sandbox
 from sdlc.apply import MSBUILD_SUFFIXES
 from sdlc.check import Unavailable, parse_go_mod_text
-from sdlc.sandbox import Result, SandboxError
+from sdlc.sandbox import Lingering, Result, SandboxError
 from sdlc.subject import SubjectError, _git
-from sdlc.verify_policy import Check, VerifyPolicy, blob_at
+from sdlc.verify_policy import Check, VerifyPolicy, entry_at
 
 COMMAND_SECONDS = 600
 TOTAL_SECONDS = 1800
@@ -58,7 +71,11 @@ GO_VERSION_LINE = re.compile(r"^go version (go[0-9][0-9A-Za-z.+-]{0,40}) ", re.M
 # Escape sequences, then every control character but a newline and a tab.
 ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])")
 CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-NUGET_NAMES = ("packages.lock.json",)
+GO_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
+DOTNET_NAMES = ("packages.lock.json", "nuget.config", "global.json")
+DOTNET_SUFFIXES = (*MSBUILD_SUFFIXES, ".rsp", ".sln", ".slnx", ".cs", ".fs", ".vb")
+# Directories the go command leaves out of a module's packages, searched for no module.
+NOT_SEARCHED = ("testdata", "vendor", ".git")
 
 
 class Box(Protocol):
@@ -76,7 +93,13 @@ class Box(Protocol):
         timeout: float,
     ) -> Result: ...
 
+    def fresh(self) -> "Box":
+        """The same sandbox, with a fresh home volume for the commands run through it."""
+        ...
+
     def refused(self) -> list[str]: ...
+
+    def tools(self) -> list[dict[str, str]]: ...
 
 
 BoxFactory = Callable[[Sequence[str]], AbstractContextManager[Box]]
@@ -91,7 +114,7 @@ class Planned:
     directory: str  # relative to the tree's root; "." for the root
     module: str | None = None  # the Go module it runs in
     check: Check | None = None  # the declared check it is
-    after: str | None = None  # a command of the same solution that must pass first
+    after: int | None = None  # the planned command, by index, that must pass first
 
 
 @dataclass
@@ -116,31 +139,38 @@ def plan(
     planned: list[Planned] = []
     problems: list[str] = []
     changed = sorted(set(changed))
-    modules = sorted({m for p in changed if _go_file(p) and (m := _module(tree, p)) is not None})
-    for module in modules:
-        planned.append(Planned("go version", ("go", "version"), module, module=module))
-        planned.append(
-            Planned("go mod tidy -diff", ("go", "mod", "tidy", "-diff"), module, module=module)
-        )
-        planned.append(Planned("go build", ("go", "build", "./..."), module, module=module))
-        planned.append(Planned("go vet", ("go", "vet", "./..."), module, module=module))
+    modules: set[str] = set()
     solutions: set[str] = set()
     for path in changed:
-        if not _dotnet_file(path):
-            continue
-        found = _solutions(tree, path)
-        if not found:
-            problems.append(f"no solution at or above {path} to verify it with")
-        solutions.update(found)
+        if _go_file(path):
+            found = _owners(tree, path, ("go.mod",))
+            if found:
+                modules.update(str(PurePosixPath(f).parent) for f in found)
+            elif _still_there(tree, path):
+                problems.append(f"no Go module at or above {path} to verify it with")
+        if _dotnet_file(path):
+            found = _owners(tree, path, ("*.slnx", "*.sln"))
+            if found:
+                solutions.update(found)
+            elif _still_there(tree, path):
+                problems.append(f"no solution at or above {path} to verify it with")
+    for module in sorted(modules):
+        for name, command in (
+            ("go version", ("go", "version")),
+            ("go mod tidy -diff", ("go", "mod", "tidy", "-diff")),
+            ("go build", ("go", "build", "./...")),
+            ("go vet", ("go", "vet", "./...")),
+        ):
+            planned.append(Planned(name, command, module, module=module))
     for solution in sorted(solutions):
-        restore = Planned("dotnet restore", ("dotnet", "restore", "--locked-mode", solution), ".")
-        planned.append(restore)
+        restore = ("dotnet", "restore", "--locked-mode", solution)
+        planned.append(Planned("dotnet restore", restore, "."))
         planned.append(
             Planned(
                 "dotnet build",
                 ("dotnet", "build", "--no-restore", solution),
                 ".",
-                after=" ".join(restore.command),
+                after=len(planned) - 1,
             )
         )
     for check in policy.checks:
@@ -150,55 +180,86 @@ def plan(
 
 
 def _go_file(path: str) -> bool:
-    name = PurePosixPath(path).name
-    return name in ("go.mod", "go.sum") or name.endswith(".go")
+    pure = PurePosixPath(path)
+    return pure.name in GO_NAMES or pure.suffix == ".go" or "vendor" in pure.parts[:-1]
 
 
 def _dotnet_file(path: str) -> bool:
     name = PurePosixPath(path).name.lower()
-    return name.endswith((*MSBUILD_SUFFIXES, ".cs")) or name in NUGET_NAMES
+    return name.endswith(DOTNET_SUFFIXES) or name in DOTNET_NAMES
 
 
-def _module(tree: Path, path: str) -> str | None:
-    """The directory of the nearest go.mod at or above the path in the tree, if any."""
+def _still_there(tree: Path, path: str) -> bool:
+    """Whether the changed path is in the tree, or is a removed go.mod whose directory still
+    holds Go files: either way something is left that a command should judge."""
+    if _lstat(tree, path) is not None:
+        return True
     directory = PurePosixPath(path).parent
-    while True:
-        if _regular(tree / directory / "go.mod"):
-            return directory.as_posix()
-        if directory == PurePosixPath("."):
-            return None
-        directory = directory.parent
+    here = tree / directory
+    if PurePosixPath(path).name != "go.mod" or _linked(tree, directory.as_posix()):
+        return False
+    return here.is_dir() and any(p.suffix == ".go" for p in here.iterdir())
 
 
-def _solutions(tree: Path, path: str) -> list[str]:
-    """The solutions in the nearest directory at or above the path that has any, as the
-    applier finds them."""
+def _owners(tree: Path, path: str, patterns: tuple[str, ...]) -> list[str]:
+    """The files matching the patterns in the nearest directory at or above the path that has
+    any, else every one below the path's directory; relative to the tree, sorted."""
     directory = PurePosixPath(path).parent
+    start = directory
     while True:
-        here = tree / directory
-        found = sorted(
-            (directory / p.name).as_posix()
-            for p in [*_listed(here, "*.slnx"), *_listed(here, "*.sln")]
-            if _regular(p)
-        )
+        found = _matching(tree, directory, patterns)
         if found:
             return found
         if directory == PurePosixPath("."):
-            return []
+            break
         directory = directory.parent
+    below: list[str] = []
+    if _linked(tree, start.as_posix()):
+        return below
+    for root, directories, names in os.walk(tree / start):
+        here = PurePosixPath(Path(root).relative_to(tree).as_posix())
+        directories[:] = sorted(
+            d for d in directories if d not in NOT_SEARCHED and not (Path(root) / d).is_symlink()
+        )
+        below += _matching(tree, here, patterns, names)
+    return sorted(below)
 
 
-def _listed(here: Path, pattern: str) -> list[Path]:
-    if here.is_symlink() or not here.is_dir():
-        return []
-    return list(here.glob(pattern))
+def _matching(
+    tree: Path, directory: PurePosixPath, patterns: tuple[str, ...], names: list[str] | None = None
+) -> list[str]:
+    if names is None:
+        if _linked(tree, directory.as_posix()) or not (tree / directory).is_dir():
+            return []
+        names = os.listdir(tree / directory)
+    return sorted(
+        (directory / name).as_posix()
+        for name in names
+        if any(PurePosixPath(name).match(p) for p in patterns)
+        and _is_regular(tree, (directory / name).as_posix())
+    )
 
 
-def _regular(path: Path) -> bool:
+def _linked(tree: Path, path: str) -> bool:
+    """Whether any part of the path, inside the tree, is a link: the host never follows one."""
+    parts = [p for p in PurePosixPath(path).parts if p != "."]
+    return any((tree.joinpath(*parts[: i + 1])).is_symlink() for i in range(len(parts)))
+
+
+def _lstat(tree: Path, path: str) -> os.stat_result | None:
+    """The path's own status in the tree, or None when it isn't there or lies past a link."""
+    parent = PurePosixPath(path).parent.as_posix()
+    if parent != "." and _linked(tree, parent):
+        return None
     try:
-        return stat.S_ISREG(path.lstat().st_mode)
+        return (tree / path).lstat()
     except OSError:
-        return False
+        return None
+
+
+def _is_regular(tree: Path, path: str) -> bool:
+    status = _lstat(tree, path)
+    return status is not None and stat.S_ISREG(status.st_mode)
 
 
 @contextmanager
@@ -225,54 +286,54 @@ def disposable_tree(checkout: Path) -> Iterator[Path]:
         yield root
 
 
-def _take_from_scanned(checkout: Path, scanned: str, tree: Path, check: Check) -> list[str]:
-    """Write each file the check's arguments name at the scanned commit into the tree, from the
-    scanned commit; return the paths written. Raises SandboxError when one can't be."""
-    written = []
+def _take_from_scanned(checkout: Path, scanned: str, tree: Path, check: Check) -> None:
+    """Make each path the check's arguments name what the scanned commit has there. Raises
+    SandboxError when one can't be."""
     base = PurePosixPath(check.directory or ".")
     for argument in check.run:
-        path = _inside(base, argument)
-        if path is None:
-            continue
-        try:
-            found = blob_at(checkout, scanned, path)
-        except SubjectError as error:
-            raise SandboxError(f"can't read {path} at the scanned commit: {error}") from error
-        if found is None:
-            continue
-        data, executable = found
-        target = tree / path
-        for parent in reversed(PurePosixPath(path).parents):
-            here = tree / parent
-            if here.is_symlink() or (here.exists() and not here.is_dir()):
-                raise SandboxError(f"{parent} isn't a directory in the change's tree")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink() or target.is_file():
-            target.unlink()
-        elif target.exists():
-            shutil.rmtree(target)
-        target.write_bytes(data)
-        target.chmod(0o755 if executable else 0o644)
-        written.append(path)
-    return written
+        for candidate in (argument, *argument.split("=", 1)[1:]):
+            path = _inside(base, candidate)
+            if path is None:
+                continue
+            try:
+                found = entry_at(checkout, scanned, path)
+            except SubjectError as error:
+                raise SandboxError(f"can't read {path} at the scanned commit: {error}") from error
+            if found == "tree":
+                continue  # a directory: the change's, as the check is meant to judge it
+            parent = PurePosixPath(path).parent.as_posix()
+            if parent != "." and _linked(tree, parent):
+                raise SandboxError(f"{parent} is a link in the change's tree")
+            status = _lstat(tree, path)
+            if found is None:
+                # The scanned commit has no such file: neither does the tree the check runs on.
+                if status is not None and not stat.S_ISDIR(status.st_mode):
+                    (tree / path).unlink()
+                continue
+            if found == "other":
+                raise SandboxError(f"{path} is a link or a submodule at the scanned commit")
+            data, executable = found
+            if status is not None:
+                if stat.S_ISDIR(status.st_mode):
+                    shutil.rmtree(tree / path)
+                else:
+                    (tree / path).unlink()
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            descriptor = os.open(tree / path, flags, 0o755 if executable else 0o644)
+            with os.fdopen(descriptor, "wb") as written:
+                written.write(data)
 
 
 def _inside(base: PurePosixPath, argument: str) -> str | None:
-    """The argument as a path inside the tree, relative to the check's directory, or None."""
+    """The argument as a path inside the tree, relative to the check's directory, or None when
+    it can't name one. The policy refuses `..` in an argument, so none is resolved here."""
     if not argument or argument.startswith(("/", "-")) or "\\" in argument or "\0" in argument:
         return None
-    parts = [*base.parts, *PurePosixPath(argument).parts]
-    normal: list[str] = []
-    for part in parts:
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if not normal:
-                return None
-            normal.pop()
-        else:
-            normal.append(part)
-    return "/".join(normal) or None
+    parts = [p for p in (*base.parts, *PurePosixPath(argument).parts) if p not in ("", ".")]
+    if ".." in parts:
+        return None
+    return "/".join(parts) or None
 
 
 def toolchains(
@@ -285,9 +346,12 @@ def toolchains(
     for module in modules:
         file = "go.mod" if module == "." else f"{module}/go.mod"
         try:
+            if not _is_regular(tree, file):
+                raise OSError("not a regular file")
             now = _directives((tree / file).read_text(encoding="utf-8"), file)
-        except (OSError, UnicodeDecodeError, Unavailable) as error:
-            chosen[module] = gotoolchain.Toolchain(None, f"{file} can't be read: {error}")
+        except (OSError, UnicodeDecodeError, Unavailable):
+            # The file's own text isn't repeated: it is the change's.
+            chosen[module] = gotoolchain.Toolchain(None, f"{file} can't be read")
             continue
         accepted: set[tuple[str, str]] = set()
         try:
@@ -323,6 +387,67 @@ def clean(output: str, withheld: Iterable[str]) -> str:
     return sandbox.redact(text, withheld)
 
 
+@dataclass
+class _Run:
+    """One verification as it goes."""
+
+    checkout: Path
+    scanned: str
+    withheld: tuple[str, ...]
+    clock: Callable[[], float]
+    commands: list[dict[str, Any]] = field(default_factory=list)
+    go: list[dict[str, str]] = field(default_factory=list)
+    excerpts: int = 0
+    started: float = 0.0
+    stopped: str | None = None  # why no further command may run
+
+    def reason(self, text: str | None) -> str:
+        return clean(text or "not run", self.withheld)[:REASON]
+
+    def not_run(self, step: Planned, why: str | None) -> None:
+        self.commands.append(_entry(step) | {"reason": self.reason(why)})
+
+    def run(
+        self, box: Box, tree: Path, step: Planned, settings: dict[str, str]
+    ) -> dict[str, Any] | None:
+        """Run one command and record it; the entry, or None when it didn't run."""
+        if self.stopped is not None:
+            self.not_run(step, self.stopped)
+            return None
+        left = TOTAL_SECONDS - (self.clock() - self.started)
+        if left <= 0:
+            self.not_run(step, "the verification's time ran out")
+            return None
+        entry = _entry(step)
+        began = self.clock()
+        try:
+            ran = box.run(
+                tree,
+                list(step.command),
+                directory=step.directory,
+                settings=settings,
+                timeout=min(COMMAND_SECONDS, left),
+            )
+        except SandboxError as error:
+            if isinstance(error, Lingering):
+                self.stopped = "a container of this verification may still be running"
+            entry |= {"duration_s": _seconds(self.clock() - began)}
+            entry["reason"] = self.reason(str(error))
+            self.commands.append(entry)
+            return None
+        entry |= {"duration_s": _seconds(self.clock() - began), "exit_code": ran.returncode}
+        if ran.returncode == 0:
+            entry["state"] = "passed"
+        else:
+            output = clean(ran.stdout + ran.stderr, self.withheld)[-EXCERPT:]
+            room = max(0, EXCERPTS - self.excerpts)
+            output = output[len(output) - min(len(output), room) :]
+            entry |= {"state": "failed", "excerpt": output}
+            self.excerpts += len(output)
+        self.commands.append(entry)
+        return entry | {"stdout": ran.stdout}
+
+
 def verify(
     checkout: Path,
     *,
@@ -336,107 +461,107 @@ def verify(
 ) -> Verified:
     """Verify the change at the checkout's HEAD, built on `built_on`, with the policy read from
     the scanned commit. `raises` are the directive raises the check accepted for the change;
-    `withheld` the values never to show. The checkout must be clean."""
+    `withheld` the values never to show. The checkout must be clean. Nothing here takes what an
+    agent said or wrote: the result comes from the commands alone."""
     factory = box or sandbox_box
-    withheld = tuple(v for v in withheld if v)
-    record: dict[str, Any] = {
-        "result": "unknown",
-        "image": "",
-        "commands": [],
-        "go": [],
-        "refused_hosts": None,
-    }
+    run = _Run(checkout, scanned, tuple(v for v in withheld if v), clock)
+    record: dict[str, Any] = {"image": None, "refused_hosts": None}
+    problems: list[str] = []
+    tools: list[dict[str, str]] = []
+    chosen: dict[str, gotoolchain.Toolchain] = {}
     try:
         changed = changed_paths(checkout, built_on)
-    except SubjectError as error:
-        return Verified(_unknown(record, f"the changed paths can't be read: {error}", withheld))
-    started = clock()
-    try:
-        with disposable_tree(checkout) as tree, factory(withheld) as runner:
-            record["image"] = runner.image
+        with disposable_tree(checkout) as tree, factory(run.withheld) as runner:
+            record["image"] = runner.image or None
+            run.started = clock()
             planned, problems = plan(changed, tree, policy)
             chosen = toolchains(
                 checkout, tree, built_on, sorted({p.module for p in planned if p.module}), raises
             )
-            excerpts = 0
-            passed: set[str] = set()
-            for step in planned:
-                entry, settings = _entry(step), {}
+            passed: set[int] = set()
+            for index, step in enumerate(planned):
+                if step.check is not None:
+                    continue
+                settings: dict[str, str] = {}
                 if step.module is not None:
                     toolchain = chosen[step.module]
                     if toolchain.setting is None:
-                        record["commands"].append(entry | _not_run(toolchain.refused))
+                        run.not_run(step, toolchain.refused)
                         continue
                     settings = {"GOTOOLCHAIN": toolchain.setting}
                 if step.after is not None and step.after not in passed:
-                    record["commands"].append(entry | _not_run(f"{step.after} didn't pass"))
+                    run.not_run(step, f"{' '.join(planned[step.after].command)} didn't pass")
                     continue
-                left = TOTAL_SECONDS - (clock() - started)
-                if left <= 0:
-                    record["commands"].append(entry | _not_run("the verification's time ran out"))
+                entry = run.run(runner, tree, step, settings)
+                if entry is None or entry["state"] != "passed":
                     continue
+                passed.add(index)
+                if step.command == ("go", "version"):
+                    _go_version(run, step, entry, settings["GOTOOLCHAIN"])
+            for step in planned:
                 if step.check is not None:
-                    try:
-                        _take_from_scanned(checkout, scanned, tree, step.check)
-                    except (SandboxError, OSError) as error:
-                        reason = f"the scanned commit's files couldn't be put in place: {error}"
-                        record["commands"].append(entry | _not_run(reason))
-                        continue
-                began = clock()
-                try:
-                    ran = runner.run(
-                        tree,
-                        list(step.command),
-                        directory=step.directory,
-                        settings=settings,
-                        timeout=min(COMMAND_SECONDS, left),
-                    )
-                except SandboxError as error:
-                    record["commands"].append(
-                        entry
-                        | {"duration_s": _seconds(clock() - began)}
-                        | _not_run(clean(str(error), withheld))
-                    )
-                    continue
-                entry["duration_s"] = _seconds(clock() - began)
-                entry["exit_code"] = ran.returncode
-                if ran.returncode == 0:
-                    entry["state"] = "passed"
-                    passed.add(" ".join(step.command))
-                    if step.command == ("go", "version"):
-                        found = GO_VERSION_LINE.search(ran.stdout)
-                        if found:
-                            record["go"].append({"module": step.module, "version": found[1]})
-                else:
-                    entry["state"] = "failed"
-                    output = clean(ran.stdout + ran.stderr, withheld)[-EXCERPT:]
-                    output = output[len(output) - max(0, min(len(output), EXCERPTS - excerpts)) :]
-                    entry["excerpt"] = output
-                    excerpts += len(output)
-                record["commands"].append(entry)
+                    _declared(run, runner, step)
             try:
                 record["refused_hosts"] = runner.refused()
             except SandboxError as error:
                 problems.append(f"what the proxy refused is unknown: {error}")
-            tools = list(getattr(runner, "tools", lambda: [])())
+            tools = list(runner.tools())
     except (SandboxError, OSError, SubjectError) as error:
-        reason = f"verification couldn't run: {error}"
-        return Verified(_unknown(record, reason, withheld))
+        problems.append(f"verification couldn't run: {error}")
     for module, toolchain in sorted(chosen.items()):
         if toolchain.setting is None:
-            record["go"].append({"module": module, "refused": toolchain.refused})
-    states = {c["state"] for c in record["commands"]}
+            run.go.append({"module": module, "refused": run.reason(toolchain.refused)})
+    record |= {"commands": run.commands, "go": sorted(run.go, key=lambda g: g["module"])}
+    states = {c["state"] for c in run.commands}
     if "failed" in states:
+        # A command that failed decides, whatever else went wrong.
         record["result"] = "failed"
-    elif "unknown" in states or record["refused_hosts"] is None or problems:
+    elif (
+        "unknown" in states
+        or record["refused_hosts"] is None
+        or problems
+        or (any("refused" in g for g in run.go))
+    ):
         record["result"] = "unknown"
         if problems:
-            record["reason"] = clean("; ".join(problems), withheld)[:REASON]
+            record["reason"] = run.reason("; ".join(problems))
         elif record["refused_hosts"] is None:
             record["reason"] = "what the sandbox's proxy refused couldn't be read"
     else:
         record["result"] = "passed"
-    return Verified(record, tools)
+    order = ("result", "image", "commands", "go", "refused_hosts", "reason")
+    return Verified({k: record[k] for k in order if k in record}, tools)
+
+
+def _go_version(run: _Run, step: Planned, entry: dict[str, Any], setting: str) -> None:
+    """The Go a module ran with, from its `go version`: one that can't be read, or isn't the
+    release set, leaves the command unknown."""
+    found = GO_VERSION_LINE.search(entry["stdout"])
+    why = None
+    if not found:
+        why = "its output doesn't name a Go version"
+    elif setting != gotoolchain.LOCAL and found[1] != setting:
+        why = f"it ran {found[1]}, not {setting}"
+    if why is not None:
+        run.commands[-1] |= {"state": "unknown", "exit_code": None, "reason": run.reason(why)}
+        return
+    run.go.append({"module": step.module or ".", "version": found[1]})
+
+
+def _declared(run: _Run, runner: Box, step: Planned) -> None:
+    """A declared check, on a fresh copy of the change's tree with the scanned commit's files
+    its arguments name, and a fresh home: nothing an earlier command ran reaches it."""
+    if step.check is None:
+        return
+    recorded = len(run.commands)
+    try:
+        with disposable_tree(run.checkout) as fresh:
+            _take_from_scanned(run.checkout, run.scanned, fresh, step.check)
+            run.run(runner.fresh(), fresh, step, {})
+    except (SandboxError, OSError, SubjectError) as error:
+        why = f"the scanned commit's files couldn't be put in place: {error}"
+        if len(run.commands) == recorded:
+            run.not_run(step, why)
 
 
 def _entry(step: Planned) -> dict[str, Any]:
@@ -450,25 +575,17 @@ def _entry(step: Planned) -> dict[str, Any]:
     }
 
 
-def _not_run(reason: str | None) -> dict[str, Any]:
-    return {"state": "unknown", "exit_code": None, "reason": (reason or "not run")[:REASON]}
-
-
 def _seconds(value: float) -> float:
     return round(max(0.0, value), 1)
 
 
-def _unknown(record: dict[str, Any], reason: str, withheld: Sequence[str]) -> dict[str, Any]:
-    return record | {"result": "unknown", "reason": clean(reason, withheld)[:REASON]}
-
-
 class _SandboxBox:
     """The sandbox as verification uses it: no credential, a home volume shared by the
-    verification's commands, and each command in a container of its own."""
+    commands run through it, and each command in a container of its own."""
 
-    def __init__(self, box: sandbox.Sandbox, home: str) -> None:
+    def __init__(self, box: sandbox.Sandbox) -> None:
         self._box = box
-        self._home = home
+        self._home = box.volume()
         self.image = box.agent.pinned if box.agent else ""
 
     def run(
@@ -490,6 +607,9 @@ class _SandboxBox:
             home=self._home,
         )
 
+    def fresh(self) -> "_SandboxBox":
+        return _SandboxBox(self._box)
+
     def refused(self) -> list[str]:
         return self._box.refused_when_stopped()
 
@@ -502,4 +622,4 @@ def sandbox_box(withheld: Sequence[str]) -> Iterator[Box]:
     """A sandbox of its own for one verification."""
     with sandbox.Sandbox() as box:
         box.withhold(withheld)
-        yield _SandboxBox(box, box.volume())
+        yield _SandboxBox(box)

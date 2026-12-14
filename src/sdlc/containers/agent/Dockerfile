@@ -47,13 +47,14 @@ RUN apt-get update --snapshot "$UBUNTU_SNAPSHOT" \
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=claude /usr/local/bin/claude /usr/local/bin/claude
 
-# The home directory takes every cache and Claude Code's own state. The sandbox runs the
-# image as the calling user, with a read-only root and a fresh volume here, so anyone may
-# write to it.
+# The home directory takes every cache and Claude Code's own state. The sandbox runs the image
+# as the calling user, with a read-only root and a volume here, so anyone may write to it. Its
+# go/bin comes last on PATH, so nothing a build writes there stands in for a tool of the
+# image, such as python3.
 RUN mkdir -m 1777 /home/agent /work
 
 ENV HOME=/home/agent \
-    PATH=/usr/local/go/bin:/home/agent/go/bin:$PATH \
+    PATH=/usr/local/go/bin:$PATH:/home/agent/go/bin \
     GOPATH=/home/agent/go \
     GOTOOLCHAIN=local \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
