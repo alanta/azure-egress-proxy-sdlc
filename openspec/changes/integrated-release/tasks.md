@@ -40,7 +40,7 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 4. Derived toolchain targets and the check
 
-- [ ] 4.1 Write the derivation as one pure function (decision 5), from the accepted raises and a base inventory. In the applier, right after `go mod tidy`, edit each derived target's recorded line in the same step, and list the derived targets in the step. Stop as `no_applier_yet` for a derived declaration pinned by digest, and as `apply_failed` for raises to different lines. Verify with tests on a fixture copy of the subject:
+- [x] 4.1 Write the derivation as one pure function (decision 5), from the accepted raises and a base inventory. In the applier, right after `go mod tidy`, edit each derived target's recorded line in the same step, and list the derived targets in the step. Stop as `no_applier_yet` for a derived declaration pinned by digest, and as `apply_failed` for raises to different lines. Verify with tests on a fixture copy of the subject:
   - raising `x/net` so that tidy writes `go 1.26.0` moves `golang:1.25-alpine` and both `go-version: '1.25'` lines to 1.26, and nothing else;
   - a `1.24` declaration is left alone;
   - a digest-pinned image stops the unit;
@@ -92,7 +92,7 @@ Every task that changes logic gets a read-only review round after its implementa
 ## 6. Integration
 
 - [ ] 6.1 Write and read the integration branch (decision 3): the `Sdlc-Unit` trailer on every unit commit, groups, prefixes, and the reserved `integration` group. Define, with `Sdlc-Unit`, the trailers that carry the change's derived targets (each with its raise) and its "needs review" reasons, written by the host from its own check, so that a kept unit, which isn't checked again, still gives them to the record and the release PR's body. Verify with tests on a local git repository: a branch of two units with a repair reads back as two groups; a kept group reads back its derived targets and review reasons; a commit without trailers, a repeated unit, or a base that isn't an ancestor makes it unreadable; the prefixes are the groups' top commits.
-- [ ] 6.2 Build the integration in `prepare` (decisions 3 and 4): candidates in order, each applied, checked and verified on the state so far; one repair on a definite check or verification failure; a unit that fails left out with a marker on `sdlc/<unit>`, and the next built without it; unknown results left out without a marker. Verify with tests on local git repositories, a fake agent and a fake fork:
+- [ ] 6.2 Build the integration in `prepare` (decisions 3 and 4): candidates in order, each applied, checked and verified on the state so far, the applier given the Go toolchain declarations of the commit it builds on (with what earlier units moved), not the scan's; one repair on a definite check or verification failure; a unit that fails left out with a marker on `sdlc/<unit>`, and the next built without it; unknown results left out without a marker. Verify with tests on local git repositories, a fake agent and a fake fork:
   - two routine units give a branch of two groups in order;
   - a unit whose verification fails is repaired and joins with its repair;
   - a failed repair leaves a marker, the next unit builds on the state without it, and the next run records `already_attempted`;

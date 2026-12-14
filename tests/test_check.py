@@ -1448,6 +1448,7 @@ def test_the_appliers_real_refresh_is_checked(fixture_repo, update, failures, mo
         {"name": "unit", "reasons": ["batch"], "breaking": False, "targets": [update]},
         INVENTORY,
         base,
+        toolchains=[],
     )
     assert isinstance(applied, Applied), applied
     result = check(path, base, [update], POLICY.read_text())

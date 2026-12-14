@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.apply import APPLY_FAILED, NO_APPLIER_YET, Applied, Stopped, apply_unit, lines
+from sdlc import derive
+from sdlc.apply import APPLY_FAILED, NO_APPLIER_YET, Applied, Stopped, lines
+from sdlc.apply import apply_unit as apply_with
 from sdlc.branch import BranchError, _valid, parse
 from sdlc.subject import SubjectError
 
@@ -60,6 +62,12 @@ def entry(dep_id, file, line=None, *, ecosystem="docker", origin="declared", cur
     if origin == "locked":
         found["locked_because"] = "vulnerability"
     return found
+
+
+def apply_unit(checkout, unit, inventory, base, *, toolchains=()):
+    """The applier, by default with no Go toolchain declarations to derive targets for."""
+    listed = None if toolchains is None else list(toolchains)
+    return apply_with(checkout, unit, inventory, base, toolchains=listed)
 
 
 def target(dep_id, current, version, update_type="minor"):
@@ -466,3 +474,262 @@ def test_a_line_naming_a_similar_key_is_still_not_the_dependency(subject):
         result.stopped["detail"] == "line 108 of .github/workflows/ci.yml doesn't name dotnet-sdk"
     )
     assert untouched(path, base)
+
+
+# Derived toolchain targets: the declarations of the Go line a go directive raise leaves.
+CI_GO = "github-actions:.github/workflows/ci.yml:go"
+RELEASE_GO = "github-actions:.github/workflows/release.yml:go"
+LINT_GO = "github-actions:.github/workflows/lint.yml:go"
+PROXY_GO = "gomod:proxy/go.mod:go"
+TOOL = "gomod:tools/go.mod:example.com/tool"
+SETUP_GO = "      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7\n"
+X_NET_RAISE = target(X_NET, "v0.58.0", "v0.60.0")
+
+
+def workflow(version):
+    steps = f"{SETUP_GO}        with:\n          go-version: '{version}'\n"
+    return f"on: push\njobs:\n  go:\n    steps:\n{steps}"
+
+
+@pytest.fixture
+def toolchain(subject):
+    """The fixture subject with a second workflow on the 1.25 line and one on 1.24, and the
+    scan's inventory and Go toolchain declarations of it."""
+    path, _ = subject
+    (path / ".github/workflows/release.yml").write_text(workflow("1.25"))
+    (path / ".github/workflows/lint.yml").write_text(workflow("1.24"))
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "workflows")
+    found = [
+        *INVENTORY,
+        entry(CI_GO, ".github/workflows/ci.yml", 85, ecosystem="github-releases", current="1.25"),
+        entry(RELEASE_GO, ".github/workflows/release.yml", 7, ecosystem="github-releases"),
+        entry(LINT_GO, ".github/workflows/lint.yml", 7, ecosystem="github-releases"),
+        entry(PROXY_GO, "proxy/go.mod", 3, ecosystem="golang-version", current="1.25.14"),
+    ]
+    found[0] = found[0] | {"current": "1.25-alpine"}
+    found[-3] = found[-3] | {"current": "1.25"}
+    found[-2] = found[-2] | {"current": "1.24"}
+    scan = {
+        "inventory": found,
+        "consistency": [
+            {
+                "dependency": "Go toolchain",
+                "compared": [GOLANG_IMAGE, CI_GO, RELEASE_GO, LINT_GO, PROXY_GO],
+            }
+        ],
+    }
+    return path, git(path, "rev-parse", "HEAD").strip(), found, derive.record_declarations(scan)
+
+
+def fake_tidy(monkeypatch, **raised):
+    """go mod tidy that only writes the go directive it is given for each module."""
+    calls = []
+
+    def tidy(image, workdir, checkout, env, *command):
+        module = workdir.removeprefix("/src").strip("/") or "."
+        calls.append((module, command))
+        go_mod = checkout / module / "go.mod"
+        text = go_mod.read_text()
+        old = next(line for line in text.splitlines() if line.startswith("go "))
+        go_mod.write_text(text.replace(old, f"go {raised[module.replace('/', '_')]}", 1))
+        return ""
+
+    monkeypatch.setattr("sdlc.apply.container", tidy)
+    return calls
+
+
+def test_a_go_raise_moves_the_declarations_of_the_old_line_and_nothing_else(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    fake_tidy(monkeypatch, proxy="1.26.0")
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+
+    assert isinstance(result, Applied), result
+    raised = {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"}
+    assert result.derived == [
+        {"dependency": GOLANG_IMAGE, "current": "1.25-alpine", "version": "1.26-alpine"}
+        | {"raise": raised},
+        {"dependency": CI_GO, "current": "1.25", "version": "1.26", "raise": raised},
+        {"dependency": RELEASE_GO, "current": "1.25", "version": "1.26", "raise": raised},
+    ]
+    assert result.step["changed_files"] == [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "proxy/Dockerfile",
+        "proxy/go.mod",
+    ]
+    assert changed_lines(path, base) == [
+        "-          go-version: '1.25'",
+        "+          go-version: '1.26'",
+        "-          go-version: '1.25'",
+        "+          go-version: '1.26'",
+        "-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.25-alpine AS build",
+        "+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS build",
+        "-go 1.25.14",
+        "+go 1.26.0",
+        "-\tgolang.org/x/net v0.58.0 // indirect",
+        "+\tgolang.org/x/net v0.60.0 // indirect",
+    ]
+    # One applier step, whose targets are the unit's own; the comments are left alone.
+    trailers = parse(git(path, "log", "-1", "--format=%B"))
+    assert trailers["step"] == {"kind": "applier"}
+    assert [t["dependency"] for t in trailers["targets"]] == [X_NET]
+    assert "the 1.25 line" in (path / ".github/workflows/ci.yml").read_text()
+
+
+def test_no_raise_derives_nothing(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    fake_tidy(monkeypatch, proxy="1.25.14")
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert isinstance(result, Applied) and result.derived == []
+    assert result.step["changed_files"] == ["proxy/go.mod"]
+
+
+def test_a_target_that_moves_the_go_directive_derives_nothing(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    fake_tidy(monkeypatch, proxy="1.26.0")
+    result = apply_unit(
+        path, unit(target(PROXY_GO, "1.25.14", "1.26.0")), found, base, toolchains=toolchains
+    )
+    assert isinstance(result, Applied) and result.derived == []
+
+
+def test_a_derived_declaration_pinned_by_digest_stops_the_unit(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    pinned = "golang:1.25-alpine@sha256:" + "a" * 64
+    text = (path / "proxy/Dockerfile").read_text().replace("golang:1.25-alpine", pinned)
+    (path / "proxy/Dockerfile").write_text(text)
+    git(path, "commit", "--quiet", "-am", "pinned")
+    base = git(path, "rev-parse", "HEAD").strip()
+    fake_tidy(monkeypatch, proxy="1.26.0")
+
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert result == Stopped(
+        NO_APPLIER_YET,
+        {
+            "detail": "derived from the go directive raise in proxy/go.mod: "
+            f"{GOLANG_IMAGE} is pinned by digest on its line",
+            "dependency": X_NET,
+            "file": "proxy/Dockerfile",
+            "line": 5,
+        },
+    )
+    assert untouched(path, base)
+
+
+def test_raises_to_different_lines_stop_the_unit(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    (path / "tools").mkdir()
+    (path / "tools/go.mod").write_text(
+        "module example.com/tools\n\ngo 1.25.0\n\nrequire example.com/tool v1.0.0\n"
+    )
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "tools")
+    base = git(path, "rev-parse", "HEAD").strip()
+    found = [*found, entry(TOOL, "tools/go.mod", 5, ecosystem="go")]
+    calls = fake_tidy(monkeypatch, proxy="1.26.0", tools="1.27.0")
+
+    result = apply_unit(
+        path,
+        unit(X_NET_RAISE, target(TOOL, "v1.0.0", "v1.1.0")),
+        found,
+        base,
+        toolchains=toolchains,
+    )
+    assert [module for module, _ in calls] == ["proxy", "tools"]
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert result.stopped == {
+        "detail": "the derived targets of the go directive raise can't be decided: the go "
+        "directives are raised to different Go lines: proxy/go.mod to 1.26.0, tools/go.mod to "
+        "1.27.0",
+        "dependency": X_NET,
+        "file": "proxy/go.mod",
+    }
+    assert untouched(path, base)
+
+
+def test_a_derived_line_that_doesnt_hold_its_value_stops_the_unit(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    # The scan recorded release.yml's go-version on line 7; the line moved since.
+    (path / ".github/workflows/release.yml").write_text("# moved\n" + workflow("1.25"))
+    git(path, "commit", "--quiet", "-am", "moved")
+    base = git(path, "rev-parse", "HEAD").strip()
+    fake_tidy(monkeypatch, proxy="1.26.0")
+
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert result.stopped["detail"].startswith("derived from the go directive raise in proxy/")
+    assert result.stopped["file"] == ".github/workflows/release.yml"
+    assert result.stopped["dependency"] == X_NET  # the target whose module was raised
+    assert untouched(path, base)
+
+
+@containers
+def test_the_real_tidy_raise_moves_the_toolchain(toolchain):
+    path, base, found, toolchains = toolchain
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert isinstance(result, Applied), result
+    assert "go 1.26.0\n" in (path / "proxy/go.mod").read_text()
+    assert [(d["dependency"], d["version"]) for d in result.derived] == [
+        (GOLANG_IMAGE, "1.26-alpine"),
+        (CI_GO, "1.26"),
+        (RELEASE_GO, "1.26"),
+    ]
+    assert "go-version: '1.24'" in (path / ".github/workflows/lint.yml").read_text()
+
+
+def test_a_toolchain_target_written_before_go_doesnt_hide_the_go_raise(small, monkeypatch):
+    """Renovate names both version directives `go`: with toolchain written first, the target
+    `gomod:go.mod:go` is the toolchain, and tidy's go raise still derives targets."""
+    path, base = small(
+        {
+            "go.mod": b"module example.com/m\n\ntoolchain go1.25.1\ngo 1.25.0\n",
+            "Dockerfile": b"FROM golang:1.25-alpine\n",
+        }
+    )
+    found = [
+        entry("gomod:go.mod:go", "go.mod", 3, ecosystem="golang-version", current="go1.25.1"),
+        entry("dockerfile:Dockerfile:golang", "Dockerfile", 1, current="1.25-alpine"),
+    ]
+    toolchains = [derive.Declaration("dockerfile:Dockerfile:golang", "Dockerfile", "1.25-alpine")]
+    fake_tidy(monkeypatch, **{".": "1.26.0"})
+    result = apply_unit(
+        path,
+        unit(target("gomod:go.mod:go", "go1.25.1", "go1.25.2")),
+        found,
+        base,
+        toolchains=toolchains,
+    )
+    assert isinstance(result, Applied), result
+    assert [d["version"] for d in result.derived] == ["1.26-alpine"]
+    assert (path / "Dockerfile").read_text() == "FROM golang:1.26-alpine\n"
+
+
+def test_no_applier_wins_over_a_failing_derived_target(toolchain, monkeypatch):
+    path, base, found, toolchains = toolchain
+    # The image, which sorts first, is no longer on its recorded line, and release.yml's
+    # go-version, which sorts last, is pinned to a commit on its line.
+    dockerfile = path / "proxy/Dockerfile"
+    dockerfile.write_text("# moved\n" + dockerfile.read_text())
+    release = path / ".github/workflows/release.yml"
+    release.write_text(release.read_text().replace("'1.25'", "'1.25' # " + "b" * 40))
+    git(path, "commit", "--quiet", "-am", "moved and pinned")
+    base = git(path, "rev-parse", "HEAD").strip()
+    fake_tidy(monkeypatch, proxy="1.26.0")
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET, result
+    assert result.stopped["file"] == ".github/workflows/release.yml"
+    assert untouched(path, base)
+
+
+def test_a_go_raise_whose_toolchain_declarations_are_unknown_stops_the_unit(toolchain, monkeypatch):
+    path, base, found, _ = toolchain
+    fake_tidy(monkeypatch, proxy="1.26.0")
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=None)
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert "couldn't be read from the scan" in result.stopped["detail"]
+    assert result.stopped["dependency"] == X_NET
+    assert untouched(path, base)
+    # Without a raise, they aren't needed.
+    fake_tidy(monkeypatch, proxy="1.25.14")
+    assert isinstance(apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=None), Applied)

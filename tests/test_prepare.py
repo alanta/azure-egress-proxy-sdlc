@@ -602,10 +602,10 @@ def test_an_unexpected_error_before_a_push_stops_only_its_unit(repos, checked, m
     scan["selection"]["units"].append(other)
     real = prepare.apply_unit
 
-    def broken_once(checkout_path, unit, *args):
+    def broken_once(checkout_path, unit, *args, **kwargs):
         if unit["name"] == UNIT:
             raise RuntimeError("broken")
-        return real(checkout_path, unit, *args)
+        return real(checkout_path, unit, *args, **kwargs)
 
     monkeypatch.setattr(prepare, "apply_unit", broken_once)
     units = run_once(repo, fork_path, FakeGitHub(), scan)

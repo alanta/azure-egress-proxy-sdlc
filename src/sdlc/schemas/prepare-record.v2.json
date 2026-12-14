@@ -435,6 +435,11 @@
             },
             "changed_files": {
               "$ref": "#/$defs/paths"
+            },
+            "derived_targets": {
+              "$ref": "#/$defs/derived_targets",
+              "description": "The derived targets the applier moved in this step, as it worked them out from the declarations of the commit the change was built on. Only on a step this run took: a step read back from the branch's trailers doesn't list them, and its unit takes them from the trailers task 6.1 defines. The check doesn't take them from here: it works out its own. Absent when none moved.",
+              "minItems": 1
             }
           }
         },
@@ -842,56 +847,8 @@
           }
         },
         "derived_targets": {
-          "type": "array",
-          "description": "The declarations of the Go toolchain that a go directive raise in this change moves to the new line, as the check worked them out from its own base inventory and the raises it accepted.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "dependency",
-              "current",
-              "version",
-              "raise"
-            ],
-            "properties": {
-              "dependency": {
-                "type": "string",
-                "minLength": 1
-              },
-              "current": {
-                "type": "string",
-                "minLength": 1
-              },
-              "version": {
-                "type": "string",
-                "minLength": 1
-              },
-              "raise": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "file",
-                  "from",
-                  "to"
-                ],
-                "description": "The go directive raise it follows.",
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "from": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "to": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                }
-              }
-            }
-          }
+          "$ref": "#/$defs/derived_targets",
+          "description": "The declarations of the Go toolchain that a go directive raise in this change moves to the new line, as the check worked them out from its own base inventory and the raises it accepted."
         }
       },
       "allOf": [
@@ -3202,6 +3159,58 @@
           }
         }
       ]
+    },
+    "derived_targets": {
+      "type": "array",
+      "description": "Declarations of the Go toolchain that a go directive raise moves to the new line (integrated-release, design decision 5), each with the raise it follows.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dependency",
+          "current",
+          "version",
+          "raise"
+        ],
+        "properties": {
+          "dependency": {
+            "type": "string",
+            "minLength": 1
+          },
+          "current": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "raise": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file",
+              "from",
+              "to"
+            ],
+            "description": "The go directive raise it follows.",
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

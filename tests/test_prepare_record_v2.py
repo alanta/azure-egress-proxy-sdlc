@@ -910,3 +910,18 @@ def test_a_proxy_log_that_couldnt_be_read_makes_verification_unknown(record):
     """null is unknown, never "nothing refused": the verification is unknown, with its reason."""
     unknown_proxy_log(record)
     assert validate(record) == []
+
+
+def test_the_appliers_step_lists_the_derived_targets_it_moved(record):
+    """Decision 5: the step lists them; the check works out its own."""
+    derived = {
+        "dependency": "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+        "current": "1.25-alpine",
+        "version": "1.26-alpine",
+        "raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"},
+    }
+    step = unit(record, "gomod-minor-patch")["steps"][0]
+    step["derived_targets"] = [derived]
+    assert validate(record) == []
+    step["derived_targets"] = []
+    assert any("is not valid under any of the given schemas" in p for p in validate(record))

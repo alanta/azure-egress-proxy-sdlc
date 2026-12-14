@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sdlc import agent, branch, check, ci, closed, deliver, repair
+from sdlc import agent, branch, check, ci, closed, deliver, derive, repair
 from sdlc.apply import Stopped, apply_unit
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import (
@@ -380,7 +380,13 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 return _mark(checkout, run, failed | {"steps": [made.step]}, unit, existing)
             applied: Any = made
         else:
-            applied = apply_unit(checkout, unit, run.scan["inventory"], scanned)
+            applied = apply_unit(
+                checkout,
+                unit,
+                run.scan["inventory"],
+                scanned,
+                toolchains=derive.record_declarations(run.scan),
+            )
         if isinstance(applied, Stopped):
             return _kept(entry, kept) | {"outcome": applied.outcome, "stopped": applied.stopped}
         entry["steps"] = [applied.step]
