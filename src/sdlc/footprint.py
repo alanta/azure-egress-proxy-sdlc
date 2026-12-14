@@ -27,8 +27,9 @@ Protected paths are never in a footprint:
   that declares one of the targets or derived targets may still change there.
 
 Some files the footprint allows are held to the recorded lines of the targets and derived
-targets they declare (`held`): a file in a test directory but a lock file, a repository-wide
-MSBuild file and a Dockerfile. The copy-back refuses any other change to them.
+targets they declare (`held`): a file in a test directory but a lock file, an MSBuild file that
+projects import, a Dockerfile, and a test project by its content. The copy-back refuses any
+other change to them.
 
 Within a scope, another module's directory, a nested central package file's, and a Go scope's
 `vendor` directory are apart: none of their files is the scope's source or lock file.
@@ -206,18 +207,35 @@ def check_paths(policy: VerifyPolicy) -> set[str]:
 def held(path: str) -> bool:
     """Whether a file the footprint allows may change only on its targets' and derived targets'
     recorded lines, by their versions (`check.beyond_targets`): a file in a test directory but
-    a lock file, a repository-wide MSBuild file (`Directory.*.props`, `.targets` or `.rsp`,
-    which MSBuild imports by convention into every project below it) and a Dockerfile. Through
+    a lock file, an MSBuild file that other projects import (`.props`, `.targets`, `.rsp`, such
+    as `Directory.Packages.props`, which MSBuild imports by convention into every project below
+    it), and a Dockerfile or Containerfile by any of the names the scan reads as one. Through
     any other change to them, a project's tests or a build stage could be switched off without
-    a protected path changed (the coordinator's decision on Q2, design decision 15)."""
+    a protected path changed (the coordinator's decision on Q2, design decision 15). A test
+    project outside a test directory is held too, by its content (`agent`)."""
     name = posixpath.basename(path).lower()
     return (
         (is_test(path) and not _is_lock(path))
-        or (name.startswith("directory.") and name.endswith((".props", ".targets", ".rsp")))
-        or name in ("dockerfile", "containerfile")
-        or name.startswith(("dockerfile.", "dockerfile-", "containerfile."))
+        or name.endswith(IMPORTED_MSBUILD)
+        or name.startswith(("dockerfile", "containerfile"))
         or name.endswith((".dockerfile", ".containerfile"))
     )
+
+
+# MSBuild files that projects import, rather than build: the convention's and any other.
+IMPORTED_MSBUILD = (".props", ".targets", ".rsp")
+# What marks a project file as a test project, in any case: the test SDK, a test framework, or
+# the property itself.
+TEST_PROJECT_MARKS = ("microsoft.net.test.sdk", "istestproject", "xunit", "nunit", "mstest")
+PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
+
+
+def is_test_project(path: str, content: bytes) -> bool:
+    """Whether a project file is a test project by its content, wherever it is."""
+    if not posixpath.basename(path).lower().endswith(PROJECT_FILES):
+        return False
+    text = content.decode("utf-8", errors="replace").lower()
+    return any(mark in text for mark in TEST_PROJECT_MARKS)
 
 
 def is_test(path: str) -> bool:

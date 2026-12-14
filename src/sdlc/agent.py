@@ -713,7 +713,9 @@ def take_back(
             f"the agent changed {what} outside the unit's footprint: {_names(outside, tokens)}"
         )
     beyond_lines = [
-        p for p in changed if footprints.held(p) and _beyond_lines(checkout, p, held_lines or {})
+        p
+        for p in changed
+        if _held(checkout, p, base) and _beyond_lines(checkout, p, held_lines or {})
     ]
     if beyond_lines:
         what = "a file" if len(beyond_lines) == 1 else f"{len(beyond_lines)} files"
@@ -763,6 +765,17 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
     except UnicodeDecodeError as error:
         raise SubjectError("git check-ignore answered with text that isn't UTF-8") from error
     return said & set(asked)
+
+
+def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
+    """Whether a changed path is held to its targets' lines: by its name and place
+    (`footprint.held`), or, for a project file of the base, as a test project by its content."""
+    if footprints.held(path):
+        return True
+    if path not in base or base[path][0] not in ("100644", "100755"):
+        return False
+    content = _git_out(checkout, "cat-file", "blob", base[path][1]).encode()
+    return footprints.is_test_project(path, content)
 
 
 def _beyond_lines(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:

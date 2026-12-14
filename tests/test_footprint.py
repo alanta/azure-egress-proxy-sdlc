@@ -423,7 +423,18 @@ def test_a_repairs_derived_target_widens_its_footprint(subject):
         ("build/app.dockerfile", True),
         ("Containerfile", True),
         ("src/Portal/Portal.csproj", False),
-        ("src/Build.props", False),
+        ("src/Build.props", True),
+        ("eng/Versions.props", True),
+        ("Packages.props", True),
+        ("build/Common.targets", True),
+        ("DIRECTORY.BUILD.PROPS", True),
+        ("Dockerfile_prod", True),
+        ("Dockerfileprod", True),
+        ("Containerfile-dev", True),
+        ("Containerfile_dev", True),
+        ("DOCKERFILE", True),
+        ("src/Portal.Tests/Directory.Build.props", True),
+        ("src/App/App.csproj.user", False),
         ("proxy/go.mod", False),
         ("src/Portal.Tests/packages.lock.json", False),
         ("proxy/server.go", False),
@@ -498,12 +509,10 @@ def dotnet(tmp_path):
     return path
 
 
-def give_dotnet(path, edit):
-    from test_agent import TOKEN, Fake, git
-
+def dotnet_unit(inventory=HELD_INVENTORY):
     targets = [
         {"dependency": e["id"], "current": e["current"], "version": version}
-        for e, version in zip(HELD_INVENTORY, ("2.9.3", "4.20.1", "9.0.0"), strict=True)
+        for e, version in zip(inventory, ("2.9.3", "4.20.1", "9.0.0"), strict=True)
     ]
     unit = {
         "name": "nuget-root",
@@ -511,10 +520,16 @@ def give_dotnet(path, edit):
         "targets": targets,
         "scopes": [{"ecosystem": "nuget", "directory": "."}],
     }
-    found = footprint.of_units([unit], {"inventory": HELD_INVENTORY}, TRIAL)
+    return unit, footprint.of_units([unit], {"inventory": inventory}, TRIAL)
+
+
+def give_dotnet(path, edit, inventory=HELD_INVENTORY):
+    from test_agent import TOKEN, Fake, git
+
+    unit, found = dotnet_unit(inventory)
     base = git(path, "rev-parse", "HEAD")
     return agent.apply_unit(
-        path, unit, HELD_INVENTORY, base, token=TOKEN, footprint=found, runner=Fake(edit)
+        path, unit, inventory, base, token=TOKEN, footprint=found, runner=Fake(edit)
     )
 
 
@@ -573,3 +588,69 @@ def test_a_dockerfile_stage_dropped_refuses_the_unit(subject):
     made = give(subject, edit)
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"].endswith("beyond them: proxy/Dockerfile")
+
+
+def test_a_test_project_outside_a_test_directory_is_held_by_its_content(dotnet):
+    from test_agent import git
+
+    (dotnet / "src/App/App.csproj").write_text(
+        APP_CSPROJ.replace("</ItemGroup>", '  <PackageReference Include="xunit" />\n  </ItemGroup>')
+    )
+    git(dotnet, "commit", "--quiet", "-am", "a test project by its content")
+
+    def edit(work):
+        replace(
+            work / "src/App/App.csproj",
+            '"8.0.0" />',
+            '"9.0.0" />\n    <Compile Remove="**/*.cs" />',
+        )
+
+    made = give_dotnet(dotnet, edit)
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"].endswith("beyond them: src/App/App.csproj")
+
+    def target_only(work):
+        replace(work / "src/App/App.csproj", '"8.0.0"', '"9.0.0"')
+
+    assert isinstance(give_dotnet(dotnet, target_only), agent.Applied)
+
+
+def test_a_held_file_deleted_refuses_the_unit(dotnet):
+    def edit(work):
+        replace(work / "src/App/App.csproj", '"8.0.0"', '"9.0.0"')
+        (work / "Directory.Packages.props").unlink()
+
+    made = give_dotnet(dotnet, edit)
+    assert made.stopped.stopped["detail"].endswith("beyond them: Directory.Packages.props")
+
+
+@pytest.mark.parametrize("line", [None, 4], ids=["no line", "another line"])
+def test_a_held_target_without_its_line_refuses_even_its_own_change(dotnet, line):
+    entry = HELD_INVENTORY[0]
+    moved = [{**entry, "location": {"file": entry["location"]["file"], "line": line}}]
+    inventory = [*moved, *HELD_INVENTORY[1:]]
+
+    def edit(work):
+        replace(work / "Directory.Packages.props", '"2.9.2"', '"2.9.3"')
+
+    made = give_dotnet(dotnet, edit, inventory)
+    assert isinstance(made, agent.Refused)
+    assert made.stopped.stopped["detail"].endswith("beyond them: Directory.Packages.props")
+
+
+def test_a_repair_changing_a_held_file_beyond_its_lines_is_refused(dotnet):
+    from test_agent import FAILURE, TOKEN, Fake, git
+
+    base = git(dotnet, "rev-parse", "HEAD")
+    replace(dotnet / "Directory.Packages.props", '"2.9.2"', '"2.9.3"')
+    git(dotnet, "commit", "--quiet", "-am", "the delivered change")
+    unit, found = dotnet_unit()
+
+    def edit(work):
+        replace(work / "Directory.Packages.props", "</Project>", "  <!-- x -->\n</Project>")
+
+    made = agent.repair_unit(
+        dotnet, unit, HELD_INVENTORY, base, FAILURE, token=TOKEN, footprint=found, runner=Fake(edit)
+    )
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"].endswith("beyond them: Directory.Packages.props")
