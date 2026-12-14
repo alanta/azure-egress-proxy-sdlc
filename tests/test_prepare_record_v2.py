@@ -470,7 +470,30 @@ def a_permissions_escalation(r):
         (
             "a refusals_unknown unit whose agent step's proxy log was read",
             lambda r: unit(r, "lifecycle-golang-1.24")["steps"][0].update(refused_hosts=[]),
-            "what the sandbox's proxy refused is unknown, yet no agent step of this run says so",
+            "yet the last step of this run isn't an agent step that says so",
+        ),
+        (
+            "a refusals_unknown unit whose proxy refused a known host",
+            lambda r: unit(r, "lifecycle-golang-1.24")["steps"].insert(
+                0,
+                unit(r, "lifecycle-golang-1.24")["steps"][0] | {"refused_hosts": ["evil.example"]},
+            ),
+            "so it is held, not refusals_unknown",
+        ),
+        (
+            "a marked unit whose agent step's proxy log couldn't be read",
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].update(refused_hosts=None),
+            "what the sandbox's proxy refused is unknown, yet the unit is apply_failed",
+        ),
+        (
+            "a step after an agent step whose proxy log couldn't be read",
+            lambda r: (
+                unit(r, "gomod-minor-patch")["steps"][1].update(refused_hosts=None)
+                or unit(r, "gomod-minor-patch")["steps"].append(
+                    unit(r, "gomod-minor-patch")["steps"][1] | {"refused_hosts": []}
+                )
+            ),
+            "what the sandbox's proxy refused is unknown, yet the unit took another step",
         ),
         (
             "a verification passed though the proxy's log couldn't be read",
@@ -744,6 +767,24 @@ def nothing_may_be_pushed(r):
     for u in r["units"]:
         if u.get("marker", {}).get("state") == "pushed":
             u["marker"] = {**u["marker"], "state": "not_pushed", "detail": "Nothing is pushed."}
+
+
+def test_a_repair_whose_proxy_log_couldnt_be_read_passes(record):
+    """The repair is spent but not remembered: the next run tries the unit again."""
+    left = unit(record, "lifecycle-golang-1.24")
+    apply = left["steps"][0]
+    # The step's $0.90 split over the apply and its repair, so the run's spending is the same.
+    left["steps"] = [
+        apply | {"refused_hosts": [], "result": apply["result"] | {"cost_usd": 0.8}},
+        apply | {"role": "repair", "result": apply["result"] | {"cost_usd": 0.1}},
+    ]
+    left["repair"] = {
+        "state": "not_remembered",
+        "trigger": "verification",
+        "detail": "What the sandbox's proxy refused the repair is unknown.",
+        "before": unit(record, "gomod-minor-patch")["repair"]["before"],
+    }
+    assert validate(record) == []
 
 
 def test_a_run_that_may_push_nothing_passes(record):

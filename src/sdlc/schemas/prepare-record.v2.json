@@ -1435,7 +1435,7 @@
             "held",
             "not_run"
           ],
-          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
+          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is unknown. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
         },
         "trigger": {
           "enum": [
@@ -1882,9 +1882,6 @@
             }
           },
           "then": {
-            "required": [
-              "stopped"
-            ],
             "not": {
               "required": [
                 "marker"

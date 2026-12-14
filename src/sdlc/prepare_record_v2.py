@@ -142,13 +142,35 @@ def _unit_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) -> l
         if None in lists:
             problems.append(f"{path}: integrated, yet what the sandbox's proxy refused is unknown")
 
-    if outcome == "refusals_unknown" and not any(
-        s["kind"] == "agent" and s.get("refused_hosts", []) is None for s in this_run
-    ):
-        problems.append(
-            f"{path}: what the sandbox's proxy refused is unknown, yet no agent step of this run "
-            "says so"
-        )
+    # An agent step whose proxy log couldn't be read ends the unit's run as refusals_unknown,
+    # without a marker, whatever else failed: nothing shows the agent stayed within the
+    # allowlist, and a marker would stop the next run from finding out.
+    for j, step in enumerate(unit["steps"]):
+        if not (step["this_run"] and step["kind"] == "agent" and step["refused_hosts"] is None):
+            continue
+        if step is not this_run[-1]:
+            problems.append(
+                f"{path}.steps[{j}]: what the sandbox's proxy refused is unknown, yet the unit "
+                "took another step"
+            )
+        if outcome not in ("integrated", "refusals_unknown"):
+            problems.append(
+                f"{path}.steps[{j}]: what the sandbox's proxy refused is unknown, yet the unit "
+                f"is {outcome}"
+            )
+    if outcome == "refusals_unknown":
+        last = this_run[-1] if this_run else {}
+        if last.get("kind") != "agent" or last.get("refused_hosts", []) is not None:
+            problems.append(
+                f"{path}: what the sandbox's proxy refused is unknown, yet the last step of this "
+                "run isn't an agent step that says so"
+            )
+        for s in this_run:
+            if s["kind"] == "agent" and s["refused_hosts"]:
+                problems.append(
+                    f"{path}: the sandbox's proxy refused {s['refused_hosts'][0]!r}, so it is "
+                    "held, not refusals_unknown"
+                )
 
     if "check" in unit:
         problems += check_problems(unit, unit["check"], f"{path}.check")

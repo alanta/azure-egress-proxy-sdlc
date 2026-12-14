@@ -35,7 +35,7 @@ A unit SHALL be held, as a supply chain escalation, when its change adds a decla
 #### Scenario: The proxy's log can't be read
 
 - **WHEN** the sandbox proxy's log couldn't be read after a unit's agent step
-- **THEN** the hosts it refused are recorded as unknown, and the unit doesn't join the integration in this run, gets no marker, and is recorded as refused hosts unknown, with the reason, so that the next run tries it again
+- **THEN** the hosts it refused are recorded as unknown, the agent gets no further step for the unit, and the unit doesn't join the integration in this run, gets no marker and no escalation, even when the step's change was refused, and is recorded as refused hosts unknown, with the reason, so that the next run tries it again
 
 ### Requirement: Stop pushing on a permissions problem
 
