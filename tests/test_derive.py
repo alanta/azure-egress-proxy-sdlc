@@ -196,3 +196,10 @@ def test_a_scan_records_declarations_are_what_its_alias_compared():
     assert record_declarations(unresolved) is None
     empty = scan | {"consistency": [{"dependency": "Go toolchain", "compared": []}]}
     assert record_declarations(empty) == []
+    # A declaration the scan couldn't read might be on the old line; one that floats needn't.
+    reason = "Go toolchain: golang declares '${GO}-alpine', a variable the scan can't resolve, "
+    gap = {"kind": "unparseable_source", "subject": "x/Dockerfile", "reason": reason + "so ..."}
+    assert record_declarations(scan | {"gaps": [gap]}) is None
+    floats = gap | {"reason": "Go toolchain: go declares '1.x', which floats to the newest release"}
+    other = gap | {"reason": ".NET: dotnet-sdk declares 'latest', which isn't one version"}
+    assert len(record_declarations(scan | {"gaps": [floats, other]})) == 3

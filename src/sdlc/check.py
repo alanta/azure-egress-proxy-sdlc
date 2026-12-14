@@ -7,9 +7,10 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
 
 - every target of the unit is at its version, in the declaration the scan recorded;
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
-  as Direct, hashes included. One that appears or disappears is a change too, and so is a
-  second declaration of the same name in a file. A lock file's entry for a NuGet target may
-  follow it to its version, but not change how it is locked;
+  as Direct, hashes included. One that disappears is a change too, and so is a second
+  declaration of the same name in a file; one that appears fails as added (below). A lock
+  file's entry for a NuGet target may follow it to its version, but not change how it is
+  locked;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -22,15 +23,33 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   directive that gains one fails too. Each raise or removal is listed, and marks the change
   "needs review": CI, the Dockerfiles' Go images and developers' machines all need the newer
   Go;
-- no lock file locks a package older than the version declared for it, where the base didn't.
+- no lock file locks a package older than the version declared for it, where the base didn't;
+- every derived target is at its derived version. When an accepted raise moves a module's `go`
+  directive to another Go line, the other declarations of the Go toolchain on the old line must
+  follow it (`derive`). The check works them out itself, from its own base inventory and the
+  raises it accepts, and never takes the applier's list; each counts as one of the unit's own
+  declarations, so it isn't "another dependency" when it moves, and its line is a target line
+  for the diff policy. A raise that failed, such as the agent's, derives nothing.
+
+A declaration the change adds, which the commit it was built on doesn't have, fails as added,
+so that an escalation can hold it. The change is compared with the commit it was built on, not
+with the scanned commit, so that only its own commits count: the units below it on the
+integration branch are theirs. The integration's own repair has no targets, and passes only
+when no declared dependency changed, `// indirect` requirements included, and no go.mod
+directive moved.
+
+While the derived targets can't be decided, because who raised the go directive is unknown or
+the raise is one `derive` can't follow, a move of a Go toolchain declaration is unknown, not
+another dependency changed.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
 change: packages a lock file resolves as Transitive or CentralTransitive, go.sum's modules, and
-the requirements go.mod marks `// indirect`. The check lists each one it accepts. An entry is
-only transitive when it is on both sides of the change, and a go.mod requirement only when the
-file doesn't also require the module directly, so a direct dependency can't pass as one. Even a
-transitive entry may only move up, and at a version it already had, its hashes and the rest of
-what the lock file records must stay as they were. Whether a module go.sum gains is one the
+the requirements go.mod marks `// indirect`, and so may such an entry the change adds or drops.
+The check lists each one it accepts. An entry is only transitive when it is transitive on each
+side of the change it is on, and a go.mod requirement only when the file doesn't also require
+the module directly, so a direct dependency can't pass as one. Even a transitive entry may only
+move up, and at a version it already had, its hashes and the rest of what the lock file records
+must stay as they were. Whether a module go.sum gains is one the
 build needs would take the go command; the check doesn't ask it.
 
 Declarations are identified by the ids the scan gives them (`manager:file:name`, with `#n` for
@@ -64,7 +83,7 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import branch, gover, renovate
+from sdlc import branch, consistency, derive, gover, renovate
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -72,7 +91,9 @@ from sdlc.subject import SubjectError, _git
 PASSED = "passed"
 FAILED = "failed"
 TARGET_NOT_REACHED = "target_not_reached"
+DERIVED_NOT_REACHED = "derived_target_not_reached"
 OTHER_CHANGED = "other_dependency_changed"
+DECLARATION_ADDED = "declaration_added"
 LOCK_DRIFT = "lock_drift"
 UNKNOWN = "unknown"
 
@@ -221,21 +242,28 @@ def check(
     *,
     head: str = "HEAD",
     base_inventory: Inventory | None = None,
+    integration: bool = False,
 ) -> dict[str, Any]:
-    """Check the change at `head` in the checkout against `base`, the scanned commit it was
-    built on, for a unit with these targets. Returns the prepare record's `check`.
+    """Check the change at `head` in the checkout against `base`, the commit it was built on,
+    for a unit with these targets. Returns the prepare record's `check`.
 
     `policy` is the policy text the scan's inventory was made with (`Policy.baseline`), since
     it decides what Renovate reads. `base_inventory`, when given, is `inventory_at(checkout,
-    base, policy)` made once for every unit of a run. Raises SubjectError when git can't read
-    the two commits, since then not even the changed paths are known.
+    base, policy)`, made once for every change built on that commit. `integration` checks the
+    integration's repair, which has no targets: it passes only when no declared dependency
+    changed, `// indirect` requirements included, and no go.mod directive moved. Raises
+    SubjectError when git can't read the two commits, since then not even the changed paths are
+    known, and ValueError for an integration repair given targets.
     """
+    if integration and targets:
+        raise ValueError("the integration's repair has no targets, yet some were given")
     base_commit, head_commit = (_commit(checkout, ref) for ref in (base, head))
     paths = changed_paths(checkout, base_commit, head_commit)
     compared: list[str] = []
     raises: list[dict[str, Any]] = []
+    derived: list[dict[str, Any]] = []
     try:
-        if not targets:
+        if not targets and not integration:
             raise Unavailable("the unit has no targets to check")
         if not _ancestor(checkout, base_commit, head_commit):
             raise Unavailable(f"the change at {head_commit} isn't built on {base_commit}")
@@ -245,9 +273,19 @@ def check(
             else inventory_at(checkout, base_commit, policy)
         )
         after = inventory_at(checkout, head_commit, policy)
-        compared, failures, moved, raises = compare(before, after, targets)
-        target_lines = _target_lines(before, targets)
-        failures += raised_by_tooling(checkout, base_commit, head_commit, raises)
+        moving = directive_raises(before, after, targets)
+        if integration:
+            tooling = [_repair_raise(r) for r in moving]
+        else:
+            tooling = raised_by_tooling(checkout, base_commit, head_commit, moving)
+        derived, undecided = derived_targets(before, after, targets, tooling)
+        compared, failures, moved, raises = compare(
+            before, after, targets, derived, integration=integration
+        )
+        if undecided is not None:
+            failures = _toolchain_unknown(failures, before, targets) + undecided
+        failures += tooling
+        target_lines = _target_lines(before, [*targets, *derived])
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
         target_lines = {}
@@ -262,7 +300,92 @@ def check(
         "needs_review": bool(review or raises),
         "review_paths": review,
         "directive_raises": raises,
+        "derived_targets": derived,
     }
+
+
+def directive_raises(
+    base: Inventory, branch: Inventory, targets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The raises of go.mod's version directives in the change, as `compare` lists them."""
+    return _go_mods(base, branch, _moving(base, targets))[1]
+
+
+def derived_targets(
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    tooling: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """The derived targets of the change, worked out from the base inventory and the go
+    raises the check accepts, and None, or, when they can't be decided, the failures that say
+    why.
+
+    A raise is accepted when `raised_by_tooling` found nothing wrong with it (`tooling`, its
+    failures): a raise by the agent derives nothing. When who raised what is unknown, so are
+    the derived targets; `tooling` says why already, so that adds no failure."""
+    if any(f["kind"] == UNKNOWN for f in tooling):
+        return [], []
+    refused = {f.get("dependency") for f in tooling}
+    accepted = [
+        r
+        for r in directive_raises(base, branch, targets)
+        if f"gomod:{r['file']}:{r['directive']}" not in refused
+    ]
+    try:
+        derived = derive.derived_targets(
+            accepted,
+            toolchain_declarations(base),
+            targets=[t.get("dependency") for t in targets if isinstance(t, dict)],
+        )
+    except derive.Undecidable as error:
+        return [], [_unknown(f"the derived targets can't be decided: {error}")]
+    return derived, None
+
+
+def _toolchain_unknown(
+    failures: list[dict[str, Any]], base: Inventory, targets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The failures, with those of the Go toolchain's declarations as unknown: while the
+    derived targets can't be decided, whether a move of one follows a raise isn't known."""
+    own = {t.get("dependency") for t in targets if isinstance(t, dict)}
+    toolchain = {d.dependency for d in toolchain_declarations(base)} - own
+    return [
+        _unknown(
+            f"{f['detail']}; whether it follows the go directive isn't known",
+            dependency=f["dependency"],
+        )
+        if f["kind"] == OTHER_CHANGED and f.get("dependency") in toolchain
+        else f
+        for f in failures
+    ]
+
+
+def _repair_raise(raised: dict[str, Any]) -> dict[str, Any]:
+    """The failure of a go.mod directive the integration's repair moves: with no targets, no
+    raise is Go's tooling following one."""
+    directive, file = raised["directive"], raised["file"]
+    return _other(
+        f"gomod:{file}:{directive}",
+        f"the integration's repair moves the {directive} directive in {file}",
+    )
+
+
+def toolchain_declarations(inventory: Inventory) -> list[derive.Declaration]:
+    """The declarations of the consistency check's "Go toolchain" alias in an inventory of the
+    check: those it compares, as the scan's record lists them in its consistency section, and
+    those whose value it can't read, which derive finds undecidable. One whose value floats to
+    the newest release is left out."""
+    alias = next(a for a in consistency.ALIASES if a.name == derive.ALIAS)
+    found = []
+    for dep_id, entry in sorted(inventory.entries.items()):
+        if entry.origin != DECLARED:
+            continue
+        manager = dep_id.split(":", 1)[0]
+        value = consistency.declared_value(alias, manager, entry.facts)
+        if value is not None:
+            found.append(derive.Declaration(dep_id, entry.file, value))
+    return found
 
 
 def changed_paths(checkout: Path, base: str, head: str) -> list[str]:
@@ -702,12 +825,29 @@ def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
     return frozenset(found)
 
 
+def _moving(base: Inventory, targets: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The go.mod directives a target moves: its file and name."""
+    moving = set()
+    for target in targets:
+        entry = base.entries.get(target.get("dependency")) if isinstance(target, dict) else None
+        if entry is not None and entry.directive:
+            moving.add((entry.file, entry.directive))
+    return moving
+
+
 def compare(
-    base: Inventory, branch: Inventory, targets: list[dict[str, Any]]
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    derived: list[dict[str, Any]] = (),
+    *,
+    integration: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The ids compared, every failure of the change against its base, the transitive changes
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
-    make (raised_by_tooling)."""
+    make (raised_by_tooling). Each `derived` target must be at its derived version. For the
+    integration's repair, which has no targets, a go.mod requirement `// indirect` is a
+    declared dependency like any other: none may change."""
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     for problem in sorted(branch.problems - base.problems):
@@ -749,6 +889,7 @@ def compare(
 
     directive_failures, raises = _go_mods(base, branch, moving)
     failures += directive_failures
+    by_derived = {d["dependency"]: d for d in derived if d["dependency"] not in by_target}
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
@@ -757,6 +898,11 @@ def compare(
         if dep_id in by_target:
             if before is not None:
                 failures += _target(dep_id, by_target[dep_id]["version"], before, after)
+        elif dep_id in by_derived and before is not None:
+            failures += [
+                f | {"kind": DERIVED_NOT_REACHED}
+                for f in _target(dep_id, by_derived[dep_id]["version"], before, after)
+            ]
         elif before is not None and after is not None and before.facts == after.facts:
             continue
         elif any(e.directive for e in sides):
@@ -769,15 +915,20 @@ def compare(
         ):
             failures += _follow(dep_id, follows[after.name.casefold()], before, after)
         elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
+            # The file already declares the package: a change, not a new dependency.
             failures.append(
                 _other(dep_id, f"{after.file} declares {after.name} once more, at {after.shown}")
             )
-        elif all(e.transitive for e in sides):
+        elif all(e.transitive for e in sides) and not (
+            integration and any(e.origin == DECLARED for e in sides)
+        ):
             problem = _transitive_problem(before, after)
             if problem:
                 failures.append(_other(dep_id, problem))
             else:
                 moved.append(_moved(dep_id, before, after))
+        elif before is None and after is not None and after.origin == DECLARED:
+            failures.append(_added(dep_id, f"{after.file} declares {after.name}, at {after.shown}"))
         elif before is None and after is not None:
             failures.append(
                 _other(dep_id, f"{after.name} appears in {after.file}, at {after.shown}")
@@ -1125,8 +1276,14 @@ def _other(dep_id: str, detail: str) -> dict[str, Any]:
     return {"kind": OTHER_CHANGED, "dependency": dep_id, "detail": detail}
 
 
-def _unknown(detail: str) -> dict[str, Any]:
-    return {"kind": UNKNOWN, "detail": detail}
+def _added(dep_id: str, detail: str) -> dict[str, Any]:
+    """A declaration the commit the change was built on doesn't have (decision 11 holds it)."""
+    return {"kind": DECLARATION_ADDED, "dependency": dep_id, "detail": f"added: {detail}"}
+
+
+def _unknown(detail: str, *, dependency: str | None = None) -> dict[str, Any]:
+    failure = {"kind": UNKNOWN, "detail": detail}
+    return failure if dependency is None else failure | {"dependency": dependency}
 
 
 def _commit(checkout: Path, ref: str) -> str:

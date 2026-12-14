@@ -12,7 +12,9 @@ from jsonschema import Draft202012Validator
 from sdlc import branch, renovate
 from sdlc.apply import Applied, apply_unit
 from sdlc.check import (
+    DECLARATION_ADDED,
     DECLARED,
+    DERIVED_NOT_REACHED,
     LOCK_DETAILS,
     LOCK_DRIFT,
     LOCKED,
@@ -37,6 +39,7 @@ from sdlc.check import (
     review_paths,
     sum_entries,
 )
+from sdlc.derive import Declaration
 from sdlc.prepare_record import schema
 from sdlc.subject import SubjectError
 
@@ -590,8 +593,9 @@ def test_a_dependency_that_appears_or_disappears_is_a_change():
         inventory(*raised_http(), added),
         [target(HTTP, "10.0.12", "10.0.13")],
     )
-    assert kinds(failures) == [(OTHER_CHANGED, added[0])]
-    assert "appears" in failures[0]["detail"]
+    # Named as added, for an escalation to hold (decision 11).
+    assert kinds(failures) == [(DECLARATION_ADDED, added[0])]
+    assert failures[0]["detail"] == f"added: {PROPS} declares Serilog, at 4.0.0"
 
     gone = [(i, e) for i, e in raised_http() if i != ACTION]
     _, failures, _, _ = compare(
@@ -862,7 +866,8 @@ A_TARGET = [target(A, "1.0.0", "1.1.0")]
 
 
 def valid(result):
-    validator = Draft202012Validator({"$ref": "#/$defs/check", "$defs": schema()["$defs"]})
+    # The check is the version 2 record's; version 1's flow converts it (prepare._check).
+    validator = Draft202012Validator({"$ref": "#/$defs/check", "$defs": schema("2")["$defs"]})
     return [e.message for e in validator.iter_errors(result)]
 
 
@@ -1363,6 +1368,7 @@ def runtime_works() -> bool:
 containers = pytest.mark.skipif(not runtime_works(), reason="no container runtime available")
 
 GOLANG = "dockerfile:proxy/Dockerfile:docker.io/library/golang"
+CI_GO = "github-actions:.github/workflows/ci.yml:go"
 XUNIT = "nuget:Directory.Packages.props:xunit"
 FIXTURE_HTTP = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
 
@@ -1440,15 +1446,22 @@ def test_the_real_extract_checks_changes_to_the_fixture(fixture_repo):
     ],
 )
 def test_the_appliers_real_refresh_is_checked(fixture_repo, update, failures, moved):
-    from test_apply import INVENTORY
+    from test_apply import GOLANG_IMAGE, INVENTORY, entry
 
     path, base = fixture_repo
+    found = [
+        *INVENTORY,
+        entry(CI_GO, ".github/workflows/ci.yml", 85, ecosystem="github-releases", current="1.25"),
+    ]
     applied = apply_unit(
         path,
         {"name": "unit", "reasons": ["batch"], "breaking": False, "targets": [update]},
-        INVENTORY,
+        found,
         base,
-        toolchains=[],
+        toolchains=[
+            Declaration(GOLANG_IMAGE, "proxy/Dockerfile", "1.25-alpine"),
+            Declaration(CI_GO, ".github/workflows/ci.yml", "1.25"),
+        ],
     )
     assert isinstance(applied, Applied), applied
     result = check(path, base, [update], POLICY.read_text())
@@ -1458,12 +1471,23 @@ def test_the_appliers_real_refresh_is_checked(fixture_repo, update, failures, mo
     if "proxy/go.mod" in result["changed_paths"]:
         # The scratch repository's case: x/net v0.60.0 needs a newer Go, and go mod tidy, in
         # the applier's step, raises the go directive to the version it needs.
-        assert result["directive_raises"] == [
-            {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+        raised = {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+        assert result["directive_raises"] == [raised]
+        # The applier moved the toolchain with it, and the check worked out the same targets
+        # from its own inventory: the image's line is a target line, the workflow's needs
+        # review as any workflow change does.
+        cause = {k: raised[k] for k in ("file", "from", "to")}
+        assert result["derived_targets"] == [
+            {"dependency": GOLANG, "current": "1.25-alpine", "version": "1.26-alpine"}
+            | {"raise": cause},
+            {"dependency": CI_GO, "current": "1.25", "version": "1.26", "raise": cause},
         ]
-        assert result["needs_review"] is True and result["review_paths"] == []
+        assert [d["dependency"] for d in applied.derived] == [GOLANG, CI_GO]
+        assert result["needs_review"] is True
+        assert result["review_paths"] == [".github/workflows/ci.yml"]
     else:
         assert result["directive_raises"] == [] and result["needs_review"] is False
+        assert result["derived_targets"] == []
 
 
 def review_repo(tmp_path, **files):
@@ -1648,3 +1672,297 @@ def test_a_target_line_change_with_a_new_mode_is_beyond(tmp_path):
     (path / "Directory.Packages.props").write_text(PACKAGES.replace("1.0.0", "1.1.0"))
     (path / "Directory.Packages.props").chmod(0o755)
     assert review(path, base, lines) == ["Directory.Packages.props"]
+
+
+# Derived toolchain targets, the commit a change was built on, added declarations and the
+# integration's repair (task 4.2).
+GO_IMAGE_LINE = re.compile(r"^FROM (golang:(\S+))", re.MULTILINE)
+GO_VERSION_LINE = re.compile(r"go-version: '([^']*)'")
+GO_DOCKERFILE = "proxy/Dockerfile"
+WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/release.yml")
+GO_WORKFLOWS_FLOAT = ".github/workflows/nightly.yml"
+IMAGE_ID = f"dockerfile:{GO_DOCKERFILE}:golang"
+CI = f"github-actions:{WORKFLOWS[0]}:go"
+RELEASE = f"github-actions:{WORKFLOWS[1]}:go"
+
+
+def toolchain_extract(checkout, *, policy=None, token=None, mode="lookup"):
+    """fake_extract, also reading the golang image and setup-go's go-version as Renovate
+    reports them."""
+    report = fake_extract(checkout, policy=policy, token=token, mode=mode)
+    files = report["repositories"]["local"]["packageFiles"]
+    dockerfile = checkout / GO_DOCKERFILE
+    if dockerfile.exists():
+        deps = [
+            {"depName": "golang", "datasource": "docker", "currentValue": tag}
+            | {"replaceString": text}
+            for text, tag in GO_IMAGE_LINE.findall(dockerfile.read_text())
+        ]
+        files["dockerfile"] = [{"packageFile": GO_DOCKERFILE, "deps": deps}]
+    actions = []
+    for workflow in (*WORKFLOWS, GO_WORKFLOWS_FLOAT):
+        if (checkout / workflow).exists():
+            deps = [
+                {"depName": "go", "packageName": "actions/go-versions"}
+                | {"datasource": "github-releases", "currentValue": version}
+                for version in GO_VERSION_LINE.findall((checkout / workflow).read_text())
+            ]
+            actions.append({"packageFile": workflow, "deps": deps})
+    files["github-actions"] = actions
+    return report
+
+
+def setup(version):
+    return f"steps:\n  - uses: actions/setup-go@v6\n    with:\n      go-version: '{version}'\n"
+
+
+TOOLCHAIN_FILES = {
+    GO_DOCKERFILE: "FROM golang:1.25-alpine AS build\nRUN go build\n",
+    WORKFLOWS[0]: setup("1.25") + "# the 1.25 line\n",
+    WORKFLOWS[1]: setup("1.25"),
+}
+MOVED = {
+    GO_DOCKERFILE: "FROM golang:1.26-alpine AS build\nRUN go build\n",
+    WORKFLOWS[0]: setup("1.26") + "# the 1.25 line\n",
+    WORKFLOWS[1]: setup("1.26"),
+}
+RAISE_CAUSE = {"file": "go.mod", "from": "1.25.0", "to": "1.26.0"}
+
+
+@pytest.fixture
+def go_toolchain_repo(go_repo, monkeypatch):
+    """The Go repository with the golang image and two setup-go workflows on the 1.25 line."""
+    monkeypatch.setattr(renovate, "run", toolchain_extract)
+    path, _ = go_repo
+    (path / "proxy").mkdir()
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **TOOLCHAIN_FILES)
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    return path, git(path, "rev-parse", "HEAD").strip()
+
+
+def raised_with(**files):
+    """The applier's step: A raised, go.mod raised by tidy, and these toolchain files."""
+    return {**RAISED_A, "go.mod": RAISED_GO_MOD, **files}
+
+
+def test_the_derived_targets_of_an_applier_raise_pass_and_are_listed(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **raised_with(**MOVED))
+    result = check(path, base, A_TARGET, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["derived_targets"] == [
+        {"dependency": IMAGE_ID, "current": "1.25-alpine", "version": "1.26-alpine"}
+        | {"raise": RAISE_CAUSE},
+        {"dependency": CI, "current": "1.25", "version": "1.26", "raise": RAISE_CAUSE},
+        {"dependency": RELEASE, "current": "1.25", "version": "1.26", "raise": RAISE_CAUSE},
+    ]
+    assert {IMAGE_ID, CI, RELEASE} <= set(result["compared"])
+    # The image's line is a target line, so the Dockerfile doesn't need review; workflows do.
+    assert result["review_paths"] == list(WORKFLOWS)
+    assert valid(result) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "dependency", "detail"),
+    [
+        (
+            {**MOVED, GO_DOCKERFILE: "FROM golang:1.27-alpine AS build\nRUN go build\n"},
+            IMAGE_ID,
+            "golang in proxy/Dockerfile is at 1.27-alpine, not at 1.26-alpine",
+        ),
+        (
+            {**MOVED, WORKFLOWS[1]: setup("1.25")},
+            RELEASE,
+            "go in .github/workflows/release.yml is at 1.25, not at 1.26",
+        ),
+    ],
+)
+def test_a_derived_target_at_another_version_or_left_behind_fails(
+    go_toolchain_repo, files, dependency, detail
+):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **raised_with(**files))
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [(DERIVED_NOT_REACHED, dependency)]
+    assert result["failures"][0]["detail"] == detail
+    assert valid(result) == []
+
+
+def test_the_check_derives_its_own_targets_whatever_the_step_says(go_toolchain_repo):
+    """The step's list isn't read: without a raise, a moved image is another dependency."""
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **RAISED_A, **{GO_DOCKERFILE: MOVED[GO_DOCKERFILE]})
+    result = check(path, base, A_TARGET, None)
+    assert result["derived_targets"] == []
+    assert ids(result) == [(OTHER_CHANGED, IMAGE_ID)]
+
+
+def test_an_agents_raise_derives_nothing_and_still_fails(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **RAISED_A)
+    step_commit(path, base, AGENT | {"role": "repair"}, **{"go.mod": RAISED_GO_MOD, **MOVED})
+    result = check(path, base, A_TARGET, None)
+    assert result["derived_targets"] == []
+    assert ids(result) == [
+        (OTHER_CHANGED, IMAGE_ID),
+        (OTHER_CHANGED, CI),
+        (OTHER_CHANGED, RELEASE),
+        (OTHER_CHANGED, "gomod:go.mod:go"),
+    ]
+    assert "by the agent step of commit" in result["failures"][-1]["detail"]
+
+
+def test_a_raise_whose_targets_cant_be_decided_is_unknown(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    rc = GO_MOD_FILE.replace("go 1.25.0", "go 1.26rc1")
+    step_commit(path, base, APPLIER, **RAISED_A, **{"go.mod": rc})
+    result = check(path, base, A_TARGET, None)
+    assert result["derived_targets"] == []
+    assert ids(result) == [(UNKNOWN, None)]
+    assert "derived targets can't be decided" in result["failures"][0]["detail"]
+    assert "a pre-release" in result["failures"][0]["detail"]
+
+
+def test_a_unit_built_on_another_isnt_charged_with_its_targets_or_raises(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    # The unit below: A raised, with go.mod's raise and the toolchain it derives.
+    step_commit(path, base, APPLIER, **raised_with(**MOVED))
+    below = git(path, "rev-parse", "HEAD").strip()
+    # This unit, built on it: B raised.
+    b_target = [target(f"nuget:{PROPS}:B", "2.0.0", "2.1.0")]
+    (path / PROPS).write_text(props(A="1.1.0", B="2.1.0"))
+    git(path, "add", "--all")
+    message = branch.message("step", APPLIER, below, b_target, False, reasons=["batch"])
+    git(path, "commit", "--quiet", "-m", message)
+
+    result = check(path, below, b_target, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["directive_raises"] == [] and result["derived_targets"] == []
+    assert result["changed_paths"] == [PROPS]
+    assert result["needs_review"] is False
+    # Against the scanned commit, the unit below's change would be charged to it.
+    charged = check(path, base, b_target, None)
+    assert (OTHER_CHANGED, A) in ids(charged)
+
+
+def test_an_added_package_reference_fails_as_added(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **{**RAISED_A, PROPS: props(A="1.1.0", B="2.0.0", C="3.0")})
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [(DECLARATION_ADDED, f"nuget:{PROPS}:C")]
+    assert result["failures"][0]["detail"] == f"added: {PROPS} declares C, at 3.0"
+    assert valid(result) == []
+
+
+def test_the_integration_repair_passes_without_a_changed_dependency(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    repair = AGENT | {"role": "repair"}
+    step_commit(path, base, repair, **{"main.go": "package main\n"})
+    result = check(path, base, [], None, integration=True)
+    assert result["result"] == "passed", result["failures"]
+    assert result["compared"] and result["derived_targets"] == []
+    assert valid(result) == []
+
+
+def test_an_integration_repair_that_moves_a_dependency_fails(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, AGENT | {"role": "repair"}, **RAISED_A)
+    result = check(path, base, [], None, integration=True)
+    assert (OTHER_CHANGED, A) in ids(result)
+    assert result["result"] == "failed"
+
+
+def test_the_integration_repair_has_no_targets_and_a_unit_has_some(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **RAISED_A)
+    assert ids(check(path, base, [], None)) == [(UNKNOWN, None)]
+    with pytest.raises(ValueError, match="no targets"):
+        check(path, base, A_TARGET, None, integration=True)
+
+
+REPAIR = AGENT | {"role": "repair"}
+
+
+def test_an_integration_repair_may_not_move_or_add_an_indirect_requirement():
+    """A unit's change may move an indirect requirement, as tidy does; the integration's
+    repair has no target it could follow, so `// indirect` is declared like any other."""
+    moved = changed(go_entries(), X_SYS, go_entries(sys_version="v0.48.0")[2][1])
+    _, failures, _, _ = compare(inventory(*go_entries()), inventory(*moved), [], integration=True)
+    assert kinds(failures) == [(OTHER_CHANGED, X_SYS)]
+
+    text = declared(
+        GO_MOD, "golang.org/x/text", "v0.41.0", manager="gomod", datasource="go", depType="indirect"
+    )
+    _, failures, moved, _ = compare(
+        inventory(*go_entries()), inventory(*go_entries(), text), [], integration=True
+    )
+    assert kinds(failures) == [(DECLARATION_ADDED, text[0])] and moved == []
+    # In a unit's change, tidy may add one.
+    _, failures, moved, _ = compare(inventory(*go_entries()), inventory(*go_entries(), text), [])
+    assert failures == [] and [m["dependency"] for m in moved] == [text[0]]
+
+
+def test_an_integration_repair_may_not_add_a_declaration_or_raise_go(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, REPAIR, **{"go.mod": RAISED_GO_MOD})
+    step_commit(path, base, REPAIR, **{PROPS: props(A="1.0.0", B="2.0.0", C="3.0")})
+    result = check(path, base, [], None, integration=True)
+    assert ids(result) == [
+        (DECLARATION_ADDED, f"nuget:{PROPS}:C"),
+        (OTHER_CHANGED, "gomod:go.mod:go"),
+    ]
+    assert result["derived_targets"] == []
+    assert result["failures"][-1]["detail"] == (
+        "the integration's repair moves the go directive in go.mod"
+    )
+    assert valid(result) == []
+
+
+def test_a_toolchain_move_is_unknown_when_who_raised_go_is(go_toolchain_repo):
+    """A commit that isn't a step raises go: whether the moved toolchain follows a raise of the
+    applier's isn't known, so it isn't failed for certain either."""
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **RAISED_A)
+    commit(path, **{"go.mod": RAISED_GO_MOD, **MOVED})
+    result = check(path, base, A_TARGET, None)
+    assert result["derived_targets"] == []
+    assert ids(result) == [(UNKNOWN, IMAGE_ID), (UNKNOWN, CI), (UNKNOWN, RELEASE), (UNKNOWN, None)]
+    assert "whether it follows the go directive isn't known" in result["failures"][0]["detail"]
+    assert "isn't a step of the change" in result["failures"][-1]["detail"]
+    assert valid(result) == []
+
+
+def test_a_toolchain_declaration_it_cant_read_makes_a_raise_undecidable(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **{GO_DOCKERFILE: "ARG GO=1.25\nFROM golang:${GO}-alpine AS build\n"})
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    base = git(path, "rev-parse", "HEAD").strip()
+    step_commit(path, base, APPLIER, **raised_with(**{k: MOVED[k] for k in WORKFLOWS}))
+    result = check(path, base, A_TARGET, None)
+    assert result["derived_targets"] == []
+    assert ids(result) == [(UNKNOWN, CI), (UNKNOWN, RELEASE), (UNKNOWN, None)]
+    assert "'${GO}-alpine', which isn't a Go version" in result["failures"][-1]["detail"]
+
+
+def test_a_toolchain_declaration_that_floats_needn_t_move(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **{GO_WORKFLOWS_FLOAT: setup("1.x")})
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    base = git(path, "rev-parse", "HEAD").strip()
+    step_commit(path, base, APPLIER, **raised_with(**MOVED))
+    result = check(path, base, A_TARGET, None)
+    assert result["result"] == "passed", result["failures"]
+    assert len(result["derived_targets"]) == 3
+
+
+def test_a_derived_declaration_that_is_removed_fails(go_toolchain_repo):
+    path, base = go_toolchain_repo
+    step_commit(path, base, APPLIER, **raised_with(**{k: MOVED[k] for k in WORKFLOWS}))
+    git(path, "rm", "--quiet", GO_DOCKERFILE)
+    git(path, "commit", "--quiet", "--amend", "--no-edit")
+    result = check(path, base, A_TARGET, None)
+    assert ids(result) == [(DERIVED_NOT_REACHED, IMAGE_ID)]
+    assert valid(result) == []

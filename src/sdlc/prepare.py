@@ -152,7 +152,8 @@ class Run:
     given: int = 0
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
     _actions: deliver.DeliveryError | bool = field(default=False, repr=False)
-    _base_inventory: check.Inventory | None = field(default=None, repr=False)
+    # The inventory of each commit changes are built on, by commit, made once.
+    _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
     # The units an error nothing here expected stopped, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
     # Units whose fork branch may have been pushed to, or read for a check, when an error
@@ -217,17 +218,15 @@ class Run:
             raise self._actions
         return fork
 
-    def base_inventory(self, checkout: Path) -> check.Inventory | None:
-        """The scanned commit's inventory, made once; None makes each check try again and
-        record why it can't, if it still can't."""
-        if self._base_inventory is None:
+    def base_inventory(self, checkout: Path, commit: str) -> check.Inventory | None:
+        """The inventory of a commit changes are built on, made once; None makes each check try
+        again and record why it can't, if it still can't."""
+        if commit not in self._base_inventories:
             try:
-                self._base_inventory = check.inventory_at(
-                    checkout, self.scan["subject"]["commit"], self.policy
-                )
+                self._base_inventories[commit] = check.inventory_at(checkout, commit, self.policy)
             except check.Unavailable:
                 return None
-        return self._base_inventory
+        return self._base_inventories[commit]
 
 
 def prepare_units(
@@ -321,13 +320,13 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
                 "stopped": {"detail": ATTEMPTED.format(why=why)},
             }
         try:
-            checked = check.check(
+            checked = _check(
                 checkout,
                 scanned,
                 targets,
                 run.policy,
                 head=branch.FORK_REF + name,
-                base_inventory=run.base_inventory(checkout),
+                base_inventory=run.base_inventory(checkout, scanned),
             )
         except SubjectError as error:
             checked = _unknown_check(f"git couldn't read the fork's branch to check it: {error}")
@@ -390,8 +389,12 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any]) -> dict[str, An
         if isinstance(applied, Stopped):
             return _kept(entry, kept) | {"outcome": applied.outcome, "stopped": applied.stopped}
         entry["steps"] = [applied.step]
-        checked = check.check(
-            checkout, scanned, targets, run.policy, base_inventory=run.base_inventory(checkout)
+        checked = _check(
+            checkout,
+            scanned,
+            targets,
+            run.policy,
+            base_inventory=run.base_inventory(checkout, scanned),
         )
         head = _git("rev-parse", "HEAD", cwd=checkout).strip()
     except SubjectError as error:
@@ -571,12 +574,12 @@ def _repair(
 
     steps = [*entry["steps"], made.step]
     try:
-        checked = check.check(
+        checked = _check(
             checkout,
             scanned,
             entry["targets"],
             run.policy,
-            base_inventory=run.base_inventory(checkout),
+            base_inventory=run.base_inventory(checkout, scanned),
         )
         head = _git("rev-parse", "HEAD", cwd=checkout).strip()
     except SubjectError as error:
@@ -618,6 +621,28 @@ def _mark_repair(
         return entry | {"marker": {"state": "failed", "detail": detail}}
     subject = f"Record a failed repair of {entry['name']} (agent)"
     return _push_marker(checkout, run, entry, unit, fork, kept.commit, kept.commit, subject)
+
+
+# How a failure of the check reads in version 1 of the prepare record, which this flow still
+# writes, for the kinds it doesn't have. Both are definite failures of a declaration that isn't
+# one of the unit's targets, as "another dependency changed" is in version 1; their details say
+# what happened. Version 2 records them as they are, with the derived targets (task 6.2).
+VERSION_1_KINDS = {
+    check.DERIVED_NOT_REACHED: check.OTHER_CHANGED,
+    check.DECLARATION_ADDED: check.OTHER_CHANGED,
+}
+
+
+def _check(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """The check of a change, as version 1 of the prepare record holds it: without the derived
+    targets, which version 1 has no place for (the changed paths and the compared ids still
+    show each one), and with the failures it has no kind for as another dependency changed."""
+    checked = dict(check.check(*args, **kwargs))
+    checked.pop("derived_targets", None)
+    checked["failures"] = [
+        f | {"kind": VERSION_1_KINDS.get(f["kind"], f["kind"])} for f in checked["failures"]
+    ]
+    return checked
 
 
 def _definite(checked: dict[str, Any]) -> bool:

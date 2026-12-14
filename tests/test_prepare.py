@@ -11,10 +11,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
-from sdlc import branch, check, closing, deliver, prepare, subject
+from sdlc import branch, check, closing, deliver, prepare, prepare_record, subject
 from sdlc.dependabot import Response
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
@@ -1363,3 +1364,39 @@ def test_a_marker_whose_lease_is_refused_is_recorded_as_failed(repos, checked, m
     assert unit["outcome"] == "checks_failed"
     assert unit["branch"]["repair"] is False and unit["branch"]["state"] != "marked"
     assert on_fork(fork_path) == head
+
+
+def test_the_check_reads_as_version_1_of_the_record(monkeypatch):
+    """Version 1 has no derived targets and no kinds for them or for an added declaration:
+    both are another dependency changed there, with their details."""
+    image = "dockerfile:proxy/Dockerfile:golang"
+    derived = {"dependency": image, "current": "1.25", "version": "1.26"}
+    derived |= {"raise": {"file": "go.mod", "from": "1.25.0", "to": "1.26.0"}}
+    failures = [
+        {"kind": check.DERIVED_NOT_REACHED, "dependency": image, "detail": "at 1.27"},
+        {"kind": check.DECLARATION_ADDED, "dependency": "nuget:p:C", "detail": "added: C"},
+        {"kind": check.UNKNOWN, "dependency": image, "detail": "who raised go isn't known"},
+    ]
+    made = {
+        "result": "failed",
+        "compared": [image],
+        "failures": failures,
+        "transitive_changes": [],
+        "changed_paths": ["proxy/Dockerfile"],
+        "needs_review": False,
+        "review_paths": [],
+        "directive_raises": [],
+        "derived_targets": [derived],
+    }
+    monkeypatch.setattr(check, "check", lambda *args, **kwargs: made)
+    checked = prepare._check("checkout", "base", [], None)
+    assert "derived_targets" not in checked
+    assert [(f["kind"], f["detail"]) for f in checked["failures"]] == [
+        (check.OTHER_CHANGED, "at 1.27"),
+        (check.OTHER_CHANGED, "added: C"),
+        (check.UNKNOWN, "who raised go isn't known"),
+    ]
+    validator = Draft202012Validator(
+        {"$ref": "#/$defs/check", "$defs": prepare_record.schema("1")["$defs"]}
+    )
+    assert [e.message for e in validator.iter_errors(checked)] == []

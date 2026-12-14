@@ -446,3 +446,26 @@ def test_the_toolchain_directive_gets_its_own_line_when_go_has_the_same_value(tm
         "location": {"file": "go.mod", "line": 5},
         "version": "1.25.14",
     }
+
+
+GO_TOOLCHAIN = next(a for a in consistency.ALIASES if a.name == "Go toolchain")
+
+
+@pytest.mark.parametrize(
+    ("declaration", "value"),
+    [
+        (image("golang", "1.25-alpine"), "1.25-alpine"),
+        (setup_go("1.25.x"), "1.25.x"),
+        # What the check can't compare is still the toolchain's, for derive to refuse.
+        (image("golang", "${GO_VERSION}-alpine"), "${GO_VERSION}-alpine"),
+        (setup_go("^1.27"), "^1.27"),
+        (("dockerfile", "Dockerfile", {"depName": "golang", "datasource": "docker"}), ""),
+        # A value that floats pins no line; another image isn't the toolchain's.
+        (image("golang", "1-alpine"), None),
+        (setup_go("1.x"), None),
+        (image("alpine", "3.22"), None),
+    ],
+)
+def test_the_declared_value_of_an_alias(declaration, value):
+    manager, _, dep = declaration
+    assert consistency.declared_value(GO_TOOLCHAIN, manager, dep) == value

@@ -22,8 +22,10 @@ pre-release, or a language version such as `1.26` where a declaration names a pa
 that would move one declaration to different versions, or a declaration whose value this can't
 read, which might be on the old line. Each raises Undecidable, and the unit stops.
 
-Everything read is data. Versions are matched with ASCII digits only, and a value that isn't
-a version of two or more numbers, such as `${GO_VERSION}` or a range, is no declaration to move.
+Everything read is data. Versions are matched with ASCII digits only. A declaration whose value
+floats to the newest release, such as setup-go's `1.x`, isn't given: no line pins it down. Any
+other value that isn't a version of two or more numbers, such as `${GO_VERSION}-alpine`, a range
+or a digest alone, is undecidable.
 """
 
 import re
@@ -33,6 +35,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from sdlc import gover
+from sdlc.consistency import FLOATS
 
 # The alias of the consistency check whose declarations follow a go directive raise.
 ALIAS = "Go toolchain"
@@ -152,14 +155,25 @@ def _at_precision(raised: dict[str, Any], precision: int, declaration: Declarati
 def record_declarations(scan: dict[str, Any]) -> list[Declaration] | None:
     """The Go toolchain's declarations in a scan record: the ids its "Go toolchain" alias
     compared, as its inventory declares them, in the alias's order. Its consistency section
-    lists what the alias matched with a version it could read.
+    lists what the alias matched with a version it could read; the others are coverage gaps.
 
-    None when that can't be read: the record has no "Go toolchain" alias, or an id it compared
-    isn't a declaration of its inventory with a file and a value. Nothing is then known about
-    the toolchain, never that it has no declarations."""
+    None when that can't be read: the record has no "Go toolchain" alias, an id it compared
+    isn't a declaration of its inventory with a file and a value, or the scan skipped a
+    declaration of the alias whose value it couldn't read, which might be on the old line (one
+    that floats to the newest release needn't move). Nothing is then known about the
+    toolchain, never that it has no declarations."""
     aliases = [a for a in scan.get("consistency") or [] if a.get("dependency") == ALIAS]
     if len(aliases) != 1 or not isinstance(aliases[0].get("compared"), list):
         return None
+    for gap in scan.get("gaps") or []:
+        reason = gap.get("reason") if isinstance(gap, dict) else None
+        if (
+            gap.get("kind") == "unparseable_source"
+            and isinstance(reason, str)
+            and reason.startswith(f"{ALIAS}: ")
+            and FLOATS not in reason
+        ):
+            return None
     by_id = {entry.get("id"): entry for entry in scan.get("inventory") or []}
     found = []
     for dep_id in aliases[0]["compared"]:
