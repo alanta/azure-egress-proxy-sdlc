@@ -131,10 +131,16 @@ def _unit_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) -> l
         problems.append(f"{path}.built_on: the integration's tip, yet its change is on it")
 
     if outcome == "integrated":
-        refused = [h for s in this_run for h in s.get("refused_hosts") or []]
-        refused += (unit.get("verification", {}).get("refused_hosts")) or []
+        # An empty list says the proxy refused nothing; null says its log couldn't be read,
+        # which is unknown, never nothing.
+        lists = [s["refused_hosts"] for s in this_run if s["kind"] == "agent"]
+        if "verification" in unit:
+            lists.append(unit["verification"]["refused_hosts"])
+        refused = [h for hosts in lists for h in hosts or []]
         if refused:
             problems.append(f"{path}: integrated, yet the sandbox's proxy refused {refused[0]!r}")
+        if None in lists:
+            problems.append(f"{path}: integrated, yet what the sandbox's proxy refused is unknown")
 
     if "check" in unit:
         problems += check_problems(unit, unit["check"], f"{path}.check")
@@ -216,8 +222,9 @@ def verification_problems(verification: dict[str, Any], path: str) -> list[str]:
     states = {c["state"] for c in verification["commands"]}
     if "failed" in states:
         shown = "failed"
-    elif "unknown" in states or "reason" in verification:
-        # A verification that couldn't run at all has no command to show it, only its reason.
+    elif "unknown" in states or "reason" in verification or verification["refused_hosts"] is None:
+        # A verification that couldn't run at all has no command to show it, only its reason;
+        # one whose proxy log couldn't be read can't say it needed nothing the proxy refused.
         shown = "unknown"
     else:
         shown = "passed"
@@ -252,7 +259,7 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
     expected = {
         "passed": ("integrated",),
         "failed": ("apply_failed", "check_failed", "verify_failed"),
-        "not_remembered": ("apply_failed", "check_failed", "verify_failed"),
+        "not_remembered": ("apply_failed", "check_failed", "verify_failed", "verify_unknown"),
         "deferred": ("deferred",),
         "held": ("held",),
         "not_run": ("apply_failed", "check_failed", "verify_failed"),
@@ -306,8 +313,6 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
         problems.append(f"{path}: this run's marker, yet the unit is {outcome}")
     elif marker["outcome"] != outcome:
         problems.append(f"{path}.outcome: {marker['outcome']!r}, but the unit is {outcome}")
-    if outcome == "verify_failed" and unit["verification"]["result"] != "failed":
-        problems.append(f"{path}: an unknown verification leaves no marker")
     if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
         problems.append(f"{path}: only a unit held for supply chain keeps a marker")
     if marker["state"] == "pushed" and not _may_push(record):

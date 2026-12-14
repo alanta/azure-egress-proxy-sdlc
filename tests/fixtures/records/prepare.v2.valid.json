@@ -602,6 +602,71 @@
           }
         ]
       }
+    },
+    {
+      "name": "docker-minor-patch",
+      "position": 12,
+      "reasons": [
+        "batch"
+      ],
+      "breaking": false,
+      "targets": [
+        {
+          "dependency": "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+          "current": "10.0.1",
+          "version": "10.0.2"
+        }
+      ],
+      "scopes": [],
+      "outcome": "verify_unknown",
+      "built_on": "5555555555555555555555555555555555555555",
+      "steps": [
+        {
+          "kind": "applier",
+          "this_run": true,
+          "changed_files": [
+            "src/ControlPlane/Dockerfile"
+          ]
+        }
+      ],
+      "check": {
+        "result": "passed",
+        "compared": [
+          "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet"
+        ],
+        "failures": [],
+        "changed_paths": [
+          "src/ControlPlane/Dockerfile"
+        ],
+        "transitive_changes": [],
+        "needs_review": false,
+        "review_paths": [],
+        "directive_raises": [],
+        "derived_targets": []
+      },
+      "verification": {
+        "result": "unknown",
+        "image": "ghcr.io/alanta/sdlc-agent@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "commands": [
+          {
+            "name": "check-go-toolchain",
+            "command": [
+              "python3",
+              "scripts/ci/check-go-toolchain.py"
+            ],
+            "directory": ".",
+            "state": "unknown",
+            "exit_code": null,
+            "duration_s": 600.0,
+            "reason": "The command reached its 10-minute time limit."
+          }
+        ],
+        "go": [],
+        "refused_hosts": []
+      },
+      "stopped": {
+        "detail": "Its verification couldn't establish a result; the next run tries again."
+      }
     }
   ],
   "integration": {

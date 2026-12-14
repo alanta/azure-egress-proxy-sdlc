@@ -58,21 +58,26 @@ Verification SHALL also run each check that the subject's verification policy de
 
 ### Requirement: Report verification as passed, failed or unknown
 
-Each verification command SHALL be recorded with its name, command, exit code, duration and state: passed, failed (a non-zero exit) or unknown (the container didn't run, the time limit was reached, or the runtime failed). A failed command SHALL keep a bounded, cleaned and redacted excerpt of its output, which SHALL NOT appear in a PR. Verification SHALL be failed when a command failed, unknown when none failed but one is unknown, and passed only otherwise.
+Each verification command SHALL be recorded with its name, command, exit code, duration and state: passed, failed (a non-zero exit) or unknown (the container didn't run, the time limit was reached, or the runtime failed). A failed command SHALL keep a bounded, cleaned and redacted excerpt of its output, which SHALL NOT appear in a PR. The hosts the sandbox proxy refused during verification SHALL be recorded as a list, empty when the proxy's log was read and it refused nothing, or as unknown when the log couldn't be read, never as an empty list. Verification SHALL be failed when a command failed, unknown when none failed but one is unknown or the refused hosts are unknown, and passed only otherwise.
 
 #### Scenario: A build that times out
 
 - **WHEN** `dotnet build` reaches its time limit
 - **THEN** that command is unknown, and verification is unknown unless another command failed
 
+#### Scenario: The proxy's log can't be read
+
+- **WHEN** every verification command passed, but the sandbox proxy's log couldn't be read
+- **THEN** the refused hosts are recorded as unknown, not as none, and verification is unknown
+
 ### Requirement: Keep a change that isn't verified out of the integration
 
-A change whose verification isn't passed SHALL NOT join the integration branch. When verification is unknown, the unit SHALL be left out of this run without a marker, and the next run SHALL try again. A change whose verification failed SHALL get its one repair, as "Repair a failed unit once" in `update-application` says, and SHALL be left out when that doesn't pass.
+A change whose verification isn't passed SHALL NOT join the integration branch. When verification is unknown, the unit SHALL be left out of this run without a marker and without a repair, SHALL be recorded as verification unknown, with the reason, and never as verification failed, and the next run SHALL try again. A change whose verification failed SHALL get its one repair, as "Repair a failed unit once" in `update-application` says, and SHALL be left out when that doesn't pass.
 
 #### Scenario: Verification is unknown
 
 - **WHEN** the verification container couldn't start
-- **THEN** the unit doesn't join the branch, no marker is pushed, and the unit is recorded as verification failed, with verification unknown and the reason
+- **THEN** the unit doesn't join the branch, no marker is pushed, and the unit is recorded as verification unknown, with the reason, not as verification failed
 
 ### Requirement: Give the agent the same checks
 

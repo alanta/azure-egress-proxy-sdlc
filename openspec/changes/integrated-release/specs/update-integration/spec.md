@@ -44,7 +44,7 @@ A unit whose apply, check or verification fails after its one repair, or that ca
 #### Scenario: Verification is unknown
 
 - **WHEN** a unit's verification times out
-- **THEN** the unit is left out of this run without a marker, and the next run attempts it again
+- **THEN** the unit is left out of this run without a marker, recorded as verification unknown, and the next run attempts it again
 
 ### Requirement: Keep or carry what still holds
 

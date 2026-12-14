@@ -524,7 +524,7 @@
               ]
             },
             "refused_hosts": {
-              "description": "What the sandbox's proxy refused the agent, read once the proxy had stopped: host names, or a placeholder for a refusal that names none; null when the proxy's log couldn't be read. Only for a step this run took: the branch's trailers don't hold it, and neither does a PR body.",
+              "description": "What the sandbox's proxy refused the agent, read once the proxy had stopped: host names, or a placeholder for a refusal that names none. An empty list: the log was read and the proxy refused nothing. null: the proxy's log couldn't be read, so what it refused is unknown, never taken as nothing; such a unit doesn't join the integration. Only for a step this run took: the branch's trailers don't hold it, and neither does a PR body.",
               "oneOf": [
                 {
                   "type": "array",
@@ -1270,7 +1270,7 @@
             "failed",
             "unknown"
           ],
-          "description": "failed when a command failed, unknown when none failed but one is unknown, passed otherwise."
+          "description": "failed when a command failed, unknown when none failed but one is unknown or what the proxy refused couldn't be read, passed otherwise."
         },
         "image": {
           "type": "string",
@@ -1308,7 +1308,7 @@
           }
         },
         "refused_hosts": {
-          "description": "What the sandbox's proxy refused during verification; null when its log couldn't be read.",
+          "description": "What the sandbox's proxy refused during verification. An empty list: the log was read and the proxy refused nothing. null: its log couldn't be read, so what it refused is unknown, never taken as nothing, and the verification is unknown unless a command failed.",
           "oneOf": [
             {
               "type": "array",
@@ -1328,7 +1328,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
-          "description": "Why verification couldn't run, such as a container that didn't start."
+          "description": "Why verification couldn't run or establish a result, such as a container that didn't start, or a proxy log that couldn't be read."
         }
       }
     },
@@ -1473,7 +1473,7 @@
             "held",
             "not_run"
           ],
-          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
+          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, and the unit's marker remembers it. not_remembered: it failed in a way that may be transient, or the repaired change's verification is unknown. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
         },
         "trigger": {
           "enum": [
@@ -1670,6 +1670,7 @@
             "apply_failed",
             "check_failed",
             "verify_failed",
+            "verify_unknown",
             "ci_failed",
             "no_applier_yet",
             "already_attempted",
@@ -1677,7 +1678,7 @@
             "held",
             "closed_by_maintainer"
           ],
-          "description": "integrated: its change is on the integration branch. apply_failed, check_failed, verify_failed: left out after its one repair, or a failure no repair may address. ci_failed: the search found it breaks CI. no_applier_yet, already_attempted (an earlier marker for the same scanned commit, targets and reasons), deferred (not given to the agent this run), held (an escalation holds it) and closed_by_maintainer (its targets were declined) are left out without an attempt this run."
+          "description": "integrated: its change is on the integration branch. apply_failed, check_failed, verify_failed: left out after its one repair, or a failure no repair may address. verify_unknown: its change passed its check, but its verification couldn't establish a result; left out of this run without a marker, so a later run tries again. ci_failed: the search found it breaks CI. no_applier_yet, already_attempted (an earlier marker for the same scanned commit, targets and reasons), deferred (not given to the agent this run), held (an escalation holds it) and closed_by_maintainer (its targets were declined) are left out without an attempt this run."
         },
         "joined": {
           "enum": [
@@ -1863,13 +1864,48 @@
               "verification": {
                 "properties": {
                   "result": {
-                    "enum": [
-                      "failed",
-                      "unknown"
-                    ]
+                    "const": "failed"
                   }
                 }
               }
+            }
+          }
+        },
+        {
+          "description": "Unknown is reported as unknown: a verification without a result leaves the unit out of this run, without a marker, and never as verify_failed.",
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "verify_unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification",
+              "built_on"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              },
+              "verification": {
+                "properties": {
+                  "result": {
+                    "const": "unknown"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "marker"
+              ]
             }
           }
         },

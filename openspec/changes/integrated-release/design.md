@@ -99,7 +99,7 @@ When only a pseudo-version reaches the fix, it is still the target. The target t
 3. verify, on the whole tree (decision 6);
 4. when the check or verification definitely failed: the unit's one repair (decision 4).
 
-A unit that passes joins the branch, and the next candidate builds on it. A unit that doesn't is left out (decision 4), and the next candidate builds on the state without it. A unit whose verification is unknown is left out of this run without a marker, so the next run tries again.
+A unit that passes joins the branch, and the next candidate builds on it. A unit that doesn't is left out (decision 4), and the next candidate builds on the state without it. A unit whose verification is unknown is left out of this run without a marker, so the next run tries again, and recorded as `verify_unknown` (decision 4).
 
 **Trailers.** Every commit of a unit's change carries `Sdlc-Unit: <name>` with the existing trailers. The reader walks the branch from its tip down to the `Sdlc-Base` commit and splits it into *groups*: consecutive commits with the same `Sdlc-Unit`. Each group is one unit's change, judged by the existing rules for steps, repairs and who made them. A commit without the trailers, a group that repeats a unit, or a base that isn't an ancestor makes the branch unreadable, and it is rebuilt from the scanned commit. The name `integration` is reserved for the integration repair (decision 9); selection never gives it to a unit.
 
@@ -125,7 +125,7 @@ A unit's change gets at most one repair, before it joins the branch.
 
 A failure that may be transient (the container didn't start, a time limit, an unreadable result) leaves no marker, as today. A change that adds a declaration its base doesn't have, or that met a refused host, isn't left out but held (decision 11).
 
-**Deferred and unknown.** When the run can't give the agent the repair, the unit is left out of this run as deferred, without a marker. When verification is unknown, the same.
+**Deferred and unknown.** When the run can't give the agent the repair, the unit is left out of this run as `deferred`, without a marker. When verification is unknown, the unit is left out of this run without a marker too, and starts no repair, since nothing definitely failed. Unknown is reported as unknown (ADR-0002): the unit is recorded as `verify_unknown`, with its verification's state `unknown` and the reason, never as `verify_failed`. The next run tries it again. A repaired change whose verification is unknown is recorded the same way, its repair not remembered.
 
 For a breaking unit, the agent's apply and its repair count as two of the run's agent units.
 
@@ -168,7 +168,9 @@ Commands run as argument lists, never through a shell, at the checkout's root un
 
 **The verification policy** is a JSON5 file with `checks`, a list of `name`, `run` (an argument list), `paths` (globs, required) and, optionally, `directory`. An unknown key or a wrong type fails the run before anything is applied. It is read from the subject at the scanned commit, as `.github/update-verify.json5`, never from the branch, so a change can't rewrite its own checks. `--trial-verify <file>` stands in for it, as `--trial-policy` does. The trial, `policies/azure-egress-proxy.verify.json5`, declares `python3 scripts/ci/check-go-toolchain.py` for `proxy/go.mod`, `**/Dockerfile*` and `.github/workflows/**`.
 
-**The result** of each command is its name, command, exit code, duration and state: passed (exit 0), failed (another exit code) or unknown (the container didn't run, a time limit, the runtime failed). A failed command keeps an excerpt: escape and control characters stripped, token values redacted, the last 8,000 characters and 32,000 for all together. It goes to the record and a repair prompt, never to a PR. Verification is failed when a command failed, unknown when none failed but one is unknown, and passed otherwise.
+**The result** of each command is its name, command, exit code, duration and state: passed (exit 0), failed (another exit code) or unknown (the container didn't run, a time limit, the runtime failed). A failed command keeps an excerpt: escape and control characters stripped, token values redacted, the last 8,000 characters and 32,000 for all together. It goes to the record and a repair prompt, never to a PR. Verification is failed when a command failed, unknown when none failed but one is unknown or the proxy's log couldn't be read, and passed otherwise.
+
+**What the proxy refused** is read from its log, for each agent step and each verification. An empty list means the log was read and the proxy refused nothing; `null` means the log couldn't be read, so what it refused is unknown, never taken as nothing. A unit with an unknown list doesn't join the integration in this run, and gets no marker: a verification with it is unknown, unless a command failed.
 
 **The Go toolchain** (maintainer's decision 2 below). Each Go command runs with `GOTOOLCHAIN` set by the code: `local` when the module asks for a Go the image has, else the exact release the module asks for (its `toolchain` directive, else its `go` directive, as the smallest release at or above it), which the check accepted for this change or its base. The go command fetches that release as the `golang.org/toolchain` module through `proxy.golang.org`, verified against `sum.golang.org`, both on the allowlist already. `auto`, which would follow whatever a `go.mod` says, is never set. The record names the `go version` each module was verified with. The agent's sandbox gets the same setting for its unit.
 
@@ -281,7 +283,7 @@ The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` n
 | `review` | a unit or change with a "needs review" reason (decision 10) | nothing: listed on the release PR |
 | `spending` | this run's agent spending has reached the cap, or can't be worked out | the unit that needs the agent, for this run |
 
-A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
+A refused host is known only when the proxy's log was read: a log that couldn't be read leaves the refused hosts unknown (decision 6), and the unit doesn't join in this run, without a marker or an escalation. A unit held for `supply_chain` leaves a marker with `held` and the category, like a failed attempt, so later runs with the same scanned commit, targets and reasons don't redo the work and keep listing it. A unit held for `spending` leaves no marker, since the next run has a fresh cap. The release goes on without either.
 
 **Where the list goes.** The prepare record and its report carry it, in a "Needs the maintainer" section, and the release PR's body names the held units. The status issue that `factory-visibility` designs is the channel to the maintainer: its "What needs you" list reads this one. This change designs no notification.
 
@@ -306,13 +308,13 @@ The five NuGet security fixes on the subject, Aspire.\*, MessagePack and Microso
 **`scan-record.v4`** adds each unit's scopes, `pseudo_version` on targets, and the order.
 
 **The next prepare record version** (`prepare-record.v2`, or `v3` when `factory-visibility`'s v2 lands first) has:
-- per unit: its position, its outcome (`integrated`, `apply_failed`, `check_failed`, `verify_failed`, `ci_failed`, `no_applier_yet`, `already_attempted`, `deferred`, `held` or `closed_by_maintainer`), how it joined (`kept`, `carried` or `built`), the commit it was built on, its check with derived targets, its verification, its repair, and its marker;
+- per unit: its position, its outcome (`integrated`, `apply_failed`, `check_failed`, `verify_failed`, `verify_unknown`, `ci_failed`, `no_applier_yet`, `already_attempted`, `deferred`, `held` or `closed_by_maintainer`), how it joined (`kept`, `carried` or `built`), the commit it was built on, its check with derived targets, its verification, its repair, and its marker;
 - the integration: scanned commit, tip, groups, its CI with each failed check's class and readability, the integration repair, the search (each tested prefix and its result, the culprit), the dry run and the outputs it built, and whether it is releasable with the reasons when it isn't;
 - the release PR: its number and what the run did (opened, updated, kept, closed, or none, with the reason);
 - the escalations;
 - the run's agent spending, the cap, the step budget and the minimum.
 
-The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a verification, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
+The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a failed verification, a `verify_unknown` unit with a marker, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
 
 **Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used.
 

@@ -15,6 +15,7 @@ OUTCOMES = [
     "apply_failed",
     "check_failed",
     "verify_failed",
+    "verify_unknown",
     "ci_failed",
     "no_applier_yet",
     "already_attempted",
@@ -118,8 +119,12 @@ def test_version_1_stays_readable_and_the_versions_refuse_each_other(record):
 
 
 def test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record):
+    """Unknown is reported as unknown: the unit is left out without a marker, never as
+    verify_failed, and its repair isn't remembered."""
     gomod = unit(record, "gomod-minor-patch")
+    del gomod["steps"][1]["failed"]
     gomod.update(
+        outcome="verify_unknown",
         verification={
             "result": "unknown",
             "image": gomod["verification"]["image"],
@@ -351,6 +356,14 @@ def unknown_verification(r):
     verification["result"] = "unknown"
 
 
+def unknown_proxy_log(r):
+    verification = unit(r, "docker-minor-patch")["verification"]
+    verification.update(refused_hosts=None, reason="The proxy's log couldn't be read.")
+    command = verification["commands"][0]
+    del command["reason"]
+    command.update(state="passed", exit_code=0, duration_s=1.5)
+
+
 def guard_failed_but_pushed(r):
     r["integration"]["guard"] = {
         "state": "failed",
@@ -376,7 +389,7 @@ def a_permissions_escalation(r):
         (
             "positions out of order",
             lambda r: r["units"].reverse(),
-            "$.units[0].position: 11, but it is unit 1 in order",
+            "$.units[0].position: 12, but it is unit 1 in order",
         ),
         (
             "groups that aren't the integrated units",
@@ -418,13 +431,34 @@ def a_permissions_escalation(r):
             "$.units[5].marker.repair: disagrees with the steps",
         ),
         (
-            "a marker for an unknown verification",
+            "a verify_failed unit whose verification is unknown",
             unknown_verification,
-            "an unknown verification leaves no marker",
+            "'failed' was expected",
+        ),
+        (
+            "a verify_unknown unit with a marker",
+            lambda r: unit(r, "docker-minor-patch").update(
+                marker={"state": "pushed", "outcome": "verify_failed", "repair": False}
+            ),
+            "should not be valid",
+        ),
+        (
+            "a verify_unknown unit whose verification failed",
+            lambda r: unit(r, "docker-minor-patch").update(
+                verification=unit(r, "gomod-minor-patch")["verification"]
+            ),
+            "'unknown' was expected",
+        ),
+        (
+            "a verification passed though the proxy's log couldn't be read",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(refused_hosts=None),
+            "'passed', but its commands show 'unknown'",
         ),
         (
             "a verification whose result isn't its commands'",
-            lambda r: unit(r, "gomod-minor-patch")["verification"].update(result="unknown"),
+            lambda r: unit(r, "gomod-minor-patch")["repair"]["before"]["verification"].update(
+                result="unknown"
+            ),
             "'unknown', but its commands show 'failed'",
         ),
         (
@@ -793,6 +827,21 @@ def first_built_then_kept(r):
             "integrated, yet the sandbox's proxy refused 'dl.example.org'",
         ),
         (
+            "an integrated unit whose verification's proxy log couldn't be read",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(refused_hosts=None),
+            "integrated, yet what the sandbox's proxy refused is unknown",
+        ),
+        (
+            "an integrated unit whose agent step's proxy log couldn't be read",
+            lambda r: (
+                unit(carried(r), "go-proxy")["steps"][0].update(
+                    this_run=True, refused_hosts=None, budget_usd=1.5
+                ),
+                unit(r, "go-proxy").update(joined="built"),
+            ),
+            "integrated, yet what the sandbox's proxy refused is unknown",
+        ),
+        (
             "a releasable tip whose release PR's CI failed readably",
             lambda r: releasable(r)["release_pr"].update(
                 ci={
@@ -850,3 +899,9 @@ def test_consistency_rejects_after_review(record, description, change, expected)
 def test_a_passed_dry_run_names_its_run(record):
     releasable(record)["integration"]["dry_run"].pop("run")
     assert any("'run' is a required property" in p for p in validate(record))
+
+
+def test_a_proxy_log_that_couldnt_be_read_makes_verification_unknown(record):
+    """null is unknown, never "nothing refused": the verification is unknown, with its reason."""
+    unknown_proxy_log(record)
+    assert validate(record) == []

@@ -20,7 +20,7 @@ Each run SHALL derive its escalations from the prepare record alone, each with i
 
 ### Requirement: Hold new tools and supply chain changes
 
-A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it.
+A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it. When the sandbox proxy's log can't be read, the hosts it refused SHALL be unknown, never taken as none: the unit SHALL NOT join the integration in this run, and SHALL get no marker, so that a later run tries again.
 
 #### Scenario: The agent adds a package
 
@@ -31,6 +31,11 @@ A unit SHALL be held, as a supply chain escalation, when its change adds a decla
 
 - **WHEN** the sandbox proxy refused `dl.example.org` during a unit's verification
 - **THEN** the unit is held as supply chain, naming the host
+
+#### Scenario: The proxy's log can't be read
+
+- **WHEN** the sandbox proxy's log couldn't be read after a unit's agent step
+- **THEN** the hosts it refused are recorded as unknown, and the unit doesn't join the integration in this run and gets no marker
 
 ### Requirement: Stop pushing on a permissions problem
 
