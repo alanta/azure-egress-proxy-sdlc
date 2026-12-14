@@ -13,7 +13,8 @@ How to work:
    code. Where the ecosystem's tools generate files, refresh them with those tools:
    `go mod tidy` in a Go module whose go.mod you changed, `dotnet restore --force-evaluate`
    for a .NET solution whose package versions you changed.
-   Where a comment next to a version you change names the old version, update it to the new one.
+   Where a comment next to a version you change names the old version, update it to the new one,
+   except in a file the rules below hold to a target's line.
 3. Before you stop, run each command the unit lists in `verification_commands`, in its
    directory, and fix what fails. Run the tests of what you changed too, where the tools are
    here: `go test ./...` in a Go module, `dotnet test` for a .NET solution. Docker isn't
@@ -36,8 +37,8 @@ repair fail, so stop rather than break one:
   as `lock_files_below` says. Adding, changing or removing any other path refuses the repair.
 - Never add, change or remove a protected path: the files in the unit's `protected`, anything
   below its `and_everything_below`, and test files (`*_test.go` files, anything under a
-  `testdata` directory or a directory named `test` or `tests` or ending in `Tests`), except a
-  lock file and the line that declares a target there.
+  `testdata` directory or a directory named `test` or `tests` or ending in `tests`, in any
+  case), except a lock file and the line that declares a target there.
 - In a file in a test directory, an MSBuild file that projects import (`.props`, `.targets`,
   `.rsp`), a Dockerfile, and a test project's file, change only a target's version on the line
   the unit gives for its declaration, and nothing else in that file.

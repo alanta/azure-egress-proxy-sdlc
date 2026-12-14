@@ -93,6 +93,7 @@ from jsonschema import Draft202012Validator
 from sdlc import check, gotoolchain, gover, sandbox, verify
 from sdlc import footprint as footprints
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped
+from sdlc.apply import _directive as apply_directive
 from sdlc.branch import BranchError, commit_step
 from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
@@ -402,6 +403,7 @@ def apply_unit(
     footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
+    raises: Iterable[dict[str, Any]] = (),
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
@@ -425,6 +427,7 @@ def apply_unit(
         footprint,
         tuple(derived),
         policy,
+        tuple(raises),
     )
 
 
@@ -439,6 +442,7 @@ def repair_unit(
     footprint: Footprint,
     known_tokens: Iterable[str] = (),
     derived: Iterable[dict[str, Any]] = (),
+    raises: Iterable[dict[str, Any]] = (),
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
@@ -447,7 +451,8 @@ def repair_unit(
     branch at the delivered change, built on the scanned commit `base`. What the agent left is
     taken back against the delivered change, exactly as for an apply, and committed as the
     agent's repair step, with `Sdlc-Repair: true`. `derived` are the derived targets of the
-    delivered change, as its check worked them out: a comment may follow them too."""
+    delivered change, as its check worked them out: a comment may follow them too. `raises`
+    are the `go` and `toolchain` raises its check accepted: the agent's Go may follow them."""
     return _attempt(
         checkout,
         unit,
@@ -461,6 +466,7 @@ def repair_unit(
         footprint,
         tuple(derived),
         policy,
+        tuple(raises),
     )
 
 
@@ -477,6 +483,7 @@ def _attempt(
     footprint: Footprint,
     derived: tuple[dict[str, Any], ...] = (),
     policy: VerifyPolicy = NO_POLICY,
+    raises: tuple[dict[str, Any], ...] = (),
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
@@ -493,7 +500,9 @@ def _attempt(
             file := (by_id.get(d.get("dependency")) or {}).get("location", {}).get("file"), str
         )
     )
-    guidance, settings = _guidance(checkout, base, unit, footprint, policy)
+    guidance, settings = _guidance(
+        checkout, base, [*unit["targets"], *derived], inventory, footprint, policy, raises
+    )
     try:
         text = prompt(role, unit, inventory, failure, guidance)
     except PromptError as error:
@@ -799,9 +808,11 @@ def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
 def _guidance(
     checkout: Path,
     base: str,
-    unit: dict[str, Any],
+    targets: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
     footprint: Footprint,
     policy: VerifyPolicy,
+    raises: tuple[dict[str, Any], ...] = (),
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """What the prompt tells the agent beyond the unit, worked out by the code, and the
     settings of its sandbox: the verification commands that would run for the unit's files
@@ -813,7 +824,7 @@ def _guidance(
         shown = {"command": list(step.command), "directory": step.directory}
         if shown not in commands:
             commands.append(shown)
-    setting = _agent_toolchain(checkout, base, unit, footprint)
+    setting = _agent_toolchain(checkout, base, targets, inventory, footprint, raises)
     guidance = {
         "verification_commands": commands,
         "may_change": {
@@ -839,34 +850,58 @@ def _guidance(
 def _agent_toolchain(
     checkout: Path,
     base: str,
-    unit: dict[str, Any],
+    targets: Iterable[dict[str, Any]],
+    inventory: list[dict[str, Any]],
     footprint: Footprint,
+    raises: Iterable[dict[str, Any]] = (),
 ) -> str:
-    """The GOTOOLCHAIN of the agent's sandbox: the highest release among the unit's Go
-    modules, each asking for its target `go` and `toolchain` versions where the unit moves them,
-    else what its go.mod has; a release is set only when the commit the change was built on
-    or a target holds it (`gotoolchain.toolchain`), else the module counts as `local`, and its
-    commands fail rather than fetch. Never `auto`."""
+    """The GOTOOLCHAIN of the agent's sandbox: the highest release any of the unit's Go
+    modules would get with the targets applied, else `local`. Never `auto`.
+
+    Each module asks for what its go.mod at HEAD has (the scanned commit for an apply, the
+    delivered change for a repair), with the `go` or `toolchain` line a target declares on set
+    to the target's version. A release is accepted as verification accepts one
+    (`verify.toolchains`): a `go` or `toolchain` value of the commit the change was built on,
+    a raise the check accepted for the delivered change (`raises`), or a target's version on
+    its line. A module asking for any other release counts as `local`, and its commands fail
+    rather than fetch it."""
+    targets = list(targets)
+    raises = list(raises)
+    by_id = {entry["id"]: entry for entry in inventory}
     files = sorted(f for f in footprint.files if PurePosixPath(f).name == "go.mod")
     files += sorted(
         f"{where}/go.mod" if where != "." else "go.mod"
         for where, ending, _ in footprint.under
         if ending == ".go"
     )
-    targets = {t["dependency"]: t for t in unit["targets"]}
     highest = gotoolchain.LOCAL
     for file in dict.fromkeys(files):
         now = _directives_at(checkout, "HEAD", file)
-        before = _directives_at(checkout, base, file)
-        if now is None:
-            continue
-        accepted = {(d, v) for d, v in (before or {}).items()}
-        asked = dict(now)
-        for directive in ("go", "toolchain"):
-            target = targets.get(f"gomod:{file}:{directive}")
-            if target is not None and isinstance(target.get("version"), str):
-                asked[directive] = target["version"]
-                accepted.add((directive, target["version"]))
+        if now is None or any(len(values) > 1 for values in now.values()):
+            continue  # verification names such a module; the agent gets nothing for it
+        before_text = _text_at(checkout, base, file)
+        before = _directives_in(before_text, file) if before_text is not None else None
+        accepted = {(d, v) for d, values in (before or {}).items() for v in values}
+        accepted |= {
+            (r["directive"], r["to"])
+            for r in raises
+            if r.get("file") == file and isinstance(r.get("to"), str)
+        }
+        asked = {d: values[0] for d, values in now.items()}
+        for target in targets:
+            location = by_id.get(target.get("dependency"), {}).get("location") or {}
+            line, version = location.get("line"), target.get("version")
+            if location.get("file") != file or before_text is None or not _plain(version):
+                continue
+            if not isinstance(line, int) or isinstance(line, bool):
+                continue
+            # Renovate names both lines `go`; the scanned line's first word tells them apart,
+            # and a `toolchain` line's value carries the `go` the version doesn't.
+            directive = apply_directive(before_text, line)
+            if directive in ("go", "toolchain"):
+                value = version if directive == "go" else f"go{version}"
+                asked[directive] = value
+                accepted.add((directive, value))
         found = gotoolchain.toolchain(asked.get("go"), asked.get("toolchain"), accepted)
         if (
             found.setting is not None
@@ -880,20 +915,32 @@ def _agent_toolchain(
     return highest
 
 
-def _directives_at(checkout: Path, commit: str, file: str) -> dict[str, str] | None:
-    """A go.mod's `go` and `toolchain` values at a commit, or None when it can't be read."""
+def _text_at(checkout: Path, commit: str, file: str) -> str | None:
+    """A file's text at a commit, or None when it can't be read."""
     try:
-        text = _git_out(checkout, "cat-file", "blob", f"{commit}:{file}")
-        parsed = check.parse_go_mod_text(text, file)
-    except (SubjectError, _Refusal, check.Unavailable):
+        return _git_out(checkout, "cat-file", "blob", f"{commit}:{file}")
+    except (SubjectError, _Refusal):
         return None
-    found: dict[str, str] = {}
+
+
+def _directives_in(text: str, file: str) -> dict[str, list[str]] | None:
+    """A go.mod's `go` and `toolchain` values, each as often as it gives them, or None when it
+    can't be parsed."""
+    try:
+        parsed = check.parse_go_mod_text(text, file)
+    except check.Unavailable:
+        return None
+    found: dict[str, list[str]] = {}
     for keyword, value in parsed.directives:
         if keyword in ("go", "toolchain"):
-            if keyword in found:
-                return None
-            found[keyword] = value
+            found.setdefault(keyword, []).append(value)
     return found
+
+
+def _directives_at(checkout: Path, commit: str, file: str) -> dict[str, list[str]] | None:
+    """A go.mod's `go` and `toolchain` values at a commit, or None when it can't be read."""
+    text = _text_at(checkout, commit, file)
+    return _directives_in(text, file) if text is not None else None
 
 
 def _beyond_lines(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:

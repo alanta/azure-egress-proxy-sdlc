@@ -564,6 +564,7 @@ def _repair(
         {"failed_checks": checks, "output": output, "diff": diff},
         token=run.claude_token,
         footprint=footprint.of_units([unit], run.scan, run.verification_policy),
+        raises=(entry.get("check") or {}).get("directive_raises") or (),
         policy=run.verification_policy,
         known_tokens=run.tokens(),
         runner=run.counted_runner,

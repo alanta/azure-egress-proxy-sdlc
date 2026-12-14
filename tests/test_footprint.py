@@ -177,7 +177,7 @@ def subject(tmp_path):
     return path
 
 
-def give(subject, edit, found=GO_FOOTPRINT, runner=None, unit=GO_PROXY, base=None):
+def give(subject, edit, found=GO_FOOTPRINT, runner=None, unit=GO_PROXY, base=None, entries=()):
     """The go-proxy unit given to a fake agent that edits the workspace, in the copy of the
     subject: its workflow target on the line the fixture has it on."""
     from test_agent import TOKEN, Fake, git
@@ -186,6 +186,7 @@ def give(subject, edit, found=GO_FOOTPRINT, runner=None, unit=GO_PROXY, base=Non
     for entry in inventory:
         if entry["id"] == "github-actions:.github/workflows/ci.yml:go":
             entry["location"]["line"] = 85
+    inventory += entries
     base = base or git(subject, "rev-parse", "HEAD")
     return agent.apply_unit(
         subject,
@@ -730,6 +731,109 @@ def test_a_release_no_target_or_base_holds_isnt_set_for_the_agent(subject):
     fake = Fake(lambda work: (work / "proxy/server.go").write_text("package main\n// x\n"))
     give(subject, None, runner=fake, unit=unit, base=scanned)
     assert fake.settings == {"GOTOOLCHAIN": "local"}
+
+
+WITHOUT_GO = {
+    **GO_PROXY,
+    "targets": [t for t in GO_PROXY["targets"] if t["dependency"] != "gomod:proxy/go.mod:go"],
+}
+
+
+def test_a_toolchain_directive_target_sets_the_agents_go(subject):
+    """Renovate names the toolchain line `go` too (`go#2`), with a version without `go`: the
+    scanned line's first word says it is the toolchain line."""
+    from test_agent import Fake, git
+
+    replace(subject / "proxy/go.mod", "go 1.25.14\n", "go 1.25.14\ntoolchain go1.25.14\n")
+    git(subject, "commit", "--quiet", "-am", "a toolchain line")
+    scanned = git(subject, "rev-parse", "HEAD")
+    line = {"dependency": "gomod:proxy/go.mod:go#2", "current": "1.25.14", "version": "1.27.5"}
+    entry = {"id": line["dependency"], "location": {"file": "proxy/go.mod", "line": 4}}
+    unit = {**WITHOUT_GO, "targets": [*WITHOUT_GO["targets"], line]}
+    fake = Fake(lambda work: replace(work / "proxy/go.mod", "go1.25.14", "go1.27.5"))
+    give(subject, None, runner=fake, unit=unit, entries=[entry])
+    assert fake.settings == {"GOTOOLCHAIN": "go1.27.5"}
+    # Without the target, the module asks for its own go1.25.14, which the image's Go covers.
+    git(subject, "reset", "--quiet", "--hard", scanned)
+    fake = Fake(lambda work: (work / "proxy/server.go").write_text("package main\n// x\n"))
+    give(subject, None, runner=fake, unit=WITHOUT_GO, entries=[entry])
+    assert fake.settings == {"GOTOOLCHAIN": "local"}
+
+
+@pytest.mark.parametrize(
+    ("raises", "setting"),
+    [
+        (
+            [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.29.0"}],
+            "go1.29.0",
+        ),
+        ([{"file": "go.mod", "directive": "go", "from": "1.25.14", "to": "1.29.0"}], "local"),
+        ([], "local"),
+    ],
+)
+def test_a_repair_gets_the_go_its_delivered_changes_check_accepted(subject, raises, setting):
+    """A delivered go.mod whose go line `go mod tidy` raised, as its check accepted."""
+    from test_agent import FAILURE, TOKEN, Fake, git
+
+    scanned = git(subject, "rev-parse", "HEAD")
+    replace(subject / "proxy/go.mod", "go 1.25.14", "go 1.29.0")
+    git(subject, "commit", "--quiet", "-am", "the delivered change")
+    fake = Fake(lambda work: (work / "proxy/server.go").write_text("package main\n// x\n"))
+    agent.repair_unit(
+        subject,
+        WITHOUT_GO,
+        SCAN["inventory"],
+        scanned,
+        FAILURE,
+        token=TOKEN,
+        footprint=GO_FOOTPRINT,
+        raises=raises,
+        policy=TRIAL,
+        runner=fake,
+    )
+    assert fake.settings == {"GOTOOLCHAIN": setting}
+    data, text = given(fake)
+    assert data["go_toolchain"] == setting
+    assert {"command": ["go", "build", "./..."], "directory": "proxy"} in data[
+        "verification_commands"
+    ]
+    assert "proxy/go.mod" in data["may_change"]["files"]
+    assert ".github/update-verify.json5" in data["protected"]["files"]
+    assert "<failure>" in text or "failed_checks" in text
+
+
+def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
+    seen = {}
+
+    class Box:
+        agent = type("Image", (), {"pinned": "agent@sha256:" + "0" * 64})()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def run(self, workspace, command, **kwargs):
+            seen.update(kwargs)
+
+        def refused_when_stopped(self):
+            return []
+
+    monkeypatch.setattr(agent.sandbox, "Sandbox", Box)
+    agent.run_in_sandbox(tmp_path, ["claude"], "t", {"GOTOOLCHAIN": "go1.27.5"})
+    assert seen["settings"] == {"GOTOOLCHAIN": "go1.27.5"}
+
+
+def test_the_counted_runner_passes_the_settings_on():
+    from types import SimpleNamespace
+
+    from sdlc import prepare
+
+    seen = []
+    run = SimpleNamespace(given=0, agent_runner=lambda *args: seen.append(args))
+    prepare.Run.counted_runner(run, Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})
+    assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})] and run.given == 1
 
 
 @pytest.mark.parametrize("name", ["apply", "repair"])
