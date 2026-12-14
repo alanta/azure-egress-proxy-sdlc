@@ -596,6 +596,98 @@ def test_a_workflow_without_a_target_is_refused_even_with_another_workflows_targ
     assert isinstance(made, agent.Refused) and unchanged(checkout, base)
 
 
+COMMENT = "      # Go: the 1.25 line, not 11.25 or 1.250\n"
+
+
+def commented(checkout, comment=COMMENT, name="ci.yml", text=WORKFLOW):
+    """Commit a workflow with a comment line after its last line, so line 7 stays the target's."""
+    (checkout / ".github" / "workflows" / name).write_text(text + comment)
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a comment")
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "      # Go: the 1.27 line, not 11.25 or 1.250\n",
+        "      # Go: the 1.25 line, not 11.25 or 1.250\n",  # the target's line alone
+    ],
+    ids=["the comment follows", "the comment stays"],
+)
+def test_a_comment_follows_a_targets_version(checkout, attempt, now):
+    commented(checkout)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + now)
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Applied), made
+    assert now in git(checkout, "show", "HEAD:.github/workflows/ci.yml") + "\n"
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "      # Go: the 1.27 line, not 11.27 or 1.250\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.270\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.250 (checked)\n",
+        "      # Go: the 1.26 line, not 11.25 or 1.250\n",
+        "      - run: echo 1.27 # Go: the 1.27 line, not 11.25 or 1.250\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.250\n      # and another\n",
+        "",
+    ],
+    ids=["a part", "a longer version", "more words", "else", "not a comment", "added", "removed"],
+)
+def test_any_other_change_to_a_comment_refuses_the_unit(checkout, attempt, now):
+    commented(checkout)
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + now)
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert "beyond the targets' versions" in made.stopped.stopped["detail"]
+    if attempt is run:
+        assert unchanged(checkout, base)
+
+
+def test_a_comment_in_a_workflow_without_targets_may_follow_any_target(checkout, attempt):
+    """UNIT's target is python 3.12-alpine, declared in the Dockerfile."""
+    commented(checkout, "# python:3.12-alpine is the base\n", "other.yml", "on: push\n")
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".github" / "workflows" / "other.yml").write_text(
+            "on: push\n# python:4.0-alpine is the base\n"
+        )
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied), made
+    assert ".github/workflows/other.yml" in made.step["changed_files"]
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["derived given", "not given"])
+def test_a_repair_comment_may_follow_a_derived_target(checkout, given):
+    commented(checkout)
+    base = delivered(checkout)
+    now = WORKFLOW + "      # Go: the 1.26 line, not 11.25 or 1.250\n"
+    derived = [{"dependency": WORKFLOW_DEP, "current": "1.25", "version": "1.26"}]
+    made = agent.repair_unit(
+        checkout,
+        UNIT,
+        INVENTORY,
+        base,
+        FAILURE,
+        token=TOKEN,
+        derived=derived if given else (),
+        runner=Fake(lambda w: workflow(w, now)),
+    )
+    assert isinstance(made, agent.Applied if given else agent.Refused), made
+
+
 def test_a_composite_action_is_taken_back_and_needs_review(checkout):
     from sdlc.prepare_record import is_review_path
 
@@ -906,7 +998,8 @@ def test_a_workflow_changed_beyond_its_targets_is_named(checkout, attempt):
 
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"].endswith(
-        "beyond the targets' versions on their recorded lines: .github/workflows/new.yml"
+        "beyond the targets' versions on their recorded lines and in comments: "
+        ".github/workflows/new.yml"
     )
 
 

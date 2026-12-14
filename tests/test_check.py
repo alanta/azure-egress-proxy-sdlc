@@ -10,6 +10,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sdlc import branch, renovate
+from sdlc import check as checking
 from sdlc.apply import Applied, apply_unit
 from sdlc.check import (
     DECLARATION_ADDED,
@@ -1966,3 +1967,52 @@ def test_a_derived_declaration_that_is_removed_fails(go_toolchain_repo):
     result = check(path, base, A_TARGET, None)
     assert ids(result) == [(DERIVED_NOT_REACHED, IMAGE_ID)]
     assert valid(result) == []
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "allowed"),
+    [
+        ("# the 1.25 line", "# the 1.27 line", True),
+        ("  #the 1.25 line", "  #the 1.27 line", True),
+        ("# 1.25 or 1.25", "# 1.27 or 1.25", True),
+        ("# 1.25 or 1.25", "# 1.27 or 1.27", True),
+        ("# v1.25.", "# v1.27.", True),
+        ("# 1.25-alpine", "# 1.27-alpine", True),
+        ("# 11.25", "# 11.27", False),
+        ("# 1.250", "# 1.270", False),
+        ("# 1.1.25", "# 1.1.27", False),
+        ("# 1.25.3", "# 1.27.3", False),
+        ("# the 1.25 line", "# the 1.26 line", False),
+        ("# the 1.25 line", "# the 1.27 line!", False),
+        ("# the 1.25 line", "the 1.27 line", False),
+        ("go: 1.25 # the 1.25 line", "go: 1.25 # the 1.27 line", False),
+        ("# the line", "# the 1.27 line", False),
+        ("# the 3.12-alpine base", "# the 4.0-alpine base", True),
+        ("# x.y", "# x.y", True),
+    ],
+)
+def test_a_comment_line_may_change_by_whole_versions_only(was, now, allowed):
+    versions = [("1.25", "1.27"), ("3.12-alpine", "4.0-alpine")]
+    assert checking.comment_replaced(was, now, versions) is allowed
+
+
+def test_an_old_version_with_two_new_ones_allows_nothing():
+    versions = [("1.25", "1.27"), ("1.25", "1.26")]
+    assert not checking.comment_replaced("# 1.25", "# 1.27", versions)
+    assert checking.comment_replaced("# 3.12 here", "# 3.13 here", [*versions, ("3.12", "3.13")])
+
+
+def test_the_longest_old_version_counts_at_a_place():
+    versions = [("1.25", "1.27"), ("1.25-alpine", "1.26-alpine")]
+    assert checking.comment_replaced("# 1.25-alpine", "# 1.26-alpine", versions)
+    assert not checking.comment_replaced("# 1.25-alpine", "# 1.27-alpine", versions)
+
+
+def test_comments_dont_widen_a_target_line_or_allow_added_lines():
+    diff = "@@ -3 +3 @@\n-# the 1.25 line\n+# the 1.27 line\n"
+    assert not checking.beyond_targets(diff, None, [("1.25", "1.27")])
+    assert checking.beyond_targets(diff, None, [])
+    added = "@@ -3,0 +4 @@\n+# the 1.27 line\n"
+    assert checking.beyond_targets(added, None, [("1.25", "1.27")])
+    removed = "@@ -3 +2,0 @@\n-# the 1.25 line\n"
+    assert checking.beyond_targets(removed, None, [("1.25", "1.27")])

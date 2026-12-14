@@ -42,8 +42,11 @@ Everything the agent leaves behind is untrusted:
   executable.
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
-  line with the old version replaced by the new (`check.beyond_targets`). Any other change to
-  a workflow, an added or removed one included, refuses the unit.
+  line with the old version replaced by the new (`check.beyond_targets`). A comment line, in
+  any workflow, may also change by whole versions replaced: a current version of any of the
+  unit's targets, derived targets included, by that target's version
+  (`check.comment_replaced`, decision 12). Any other change to a workflow, an added or removed
+  line or file included, refuses the unit.
 
 Nothing git or the agent wrote reaches the record: what stops a unit is said in the system's own
 words, naming at most a count, a path that is plainly a path, or the plain leading directories
@@ -376,6 +379,7 @@ def apply_unit(
     *,
     token: str,
     known_tokens: Iterable[str] = (),
+    derived: Iterable[dict[str, Any]] = (),
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
     """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
@@ -386,7 +390,16 @@ def apply_unit(
     that couldn't be started, which refuses the unit without a step. A run that ended in an
     error other than the agent's own stop refuses it with a step without `failed`."""
     return _attempt(
-        checkout, unit, inventory, base, APPLY, None, token, tuple(known_tokens), runner
+        checkout,
+        unit,
+        inventory,
+        base,
+        APPLY,
+        None,
+        token,
+        tuple(known_tokens),
+        runner,
+        tuple(derived),
     )
 
 
@@ -399,15 +412,26 @@ def repair_unit(
     *,
     token: str,
     known_tokens: Iterable[str] = (),
+    derived: Iterable[dict[str, Any]] = (),
     runner: Runner = run_in_sandbox,
 ) -> Applied | Refused:
     """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
     holds `failure` (the diff and the failed checks' output). The checkout is on the unit's
     branch at the delivered change, built on the scanned commit `base`. What the agent left is
     taken back against the delivered change, exactly as for an apply, and committed as the
-    agent's repair step, with `Sdlc-Repair: true`."""
+    agent's repair step, with `Sdlc-Repair: true`. `derived` are the derived targets of the
+    delivered change, as its check worked them out: a comment may follow them too."""
     return _attempt(
-        checkout, unit, inventory, base, REPAIR, failure, token, tuple(known_tokens), runner
+        checkout,
+        unit,
+        inventory,
+        base,
+        REPAIR,
+        failure,
+        token,
+        tuple(known_tokens),
+        runner,
+        tuple(derived),
     )
 
 
@@ -421,6 +445,7 @@ def _attempt(
     token: str,
     known_tokens: tuple[str, ...],
     runner: Runner,
+    derived: tuple[dict[str, Any], ...] = (),
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
@@ -435,6 +460,7 @@ def _attempt(
     session = str(uuid.uuid4())
     tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
     workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
+    comments = versions([*unit["targets"], *derived])
     try:
         with sandbox.workspace(checkout) as work:
             ran = runner(work, command(text, session), token)
@@ -460,7 +486,7 @@ def _attempt(
                 detail += f"; {NOT_REMEMBERED}"
                 return Refused(_stopped(detail, first), step | seen | {"this_run": True})
             try:
-                changed = take_back(work, checkout, tokens, workflow_lines)
+                changed = take_back(work, checkout, tokens, workflow_lines, comments)
             except (SandboxError, OSError) as error:
                 _reset(checkout)
                 detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
@@ -528,6 +554,15 @@ def target_lines(
     return found
 
 
+def versions(targets: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Each target's current version and its version, as a comment may replace them."""
+    return [
+        (t["current"], t["version"])
+        for t in targets
+        if isinstance(t.get("current"), str) and isinstance(t.get("version"), str)
+    ]
+
+
 def _listed(refused: list[str] | None) -> list[str] | None:
     """The refusals as the record holds them: at most REFUSALS_LISTED, each at most
     HOST_LENGTH long, with a last entry saying how many more there were."""
@@ -549,6 +584,7 @@ def take_back(
     checkout: Path,
     tokens: list[str],
     workflow_lines: dict[str, check.Replacements] | None = None,
+    comments: Iterable[tuple[str, str]] = (),
 ) -> list[str]:
     """Make the checkout's working tree what the agent left in the workspace, as far as it can
     be vouched for, and stage it; return the paths that changed. A file the base's ignore rules
@@ -556,9 +592,9 @@ def take_back(
     be reset, when it can't: a token in a file or a name, a name that isn't valid UTF-8, too
     many files or bytes, a file that isn't regular and isn't as the base has it, a file that
     steers git changed, added or removed, a change under .github/workflows/ beyond the targets'
-    versions on `workflow_lines`, or a submodule in the base, which the copy-back doesn't
-    handle. Each refusal for a file names it (`_name`). Raises SubjectError when git fails on
-    the host's checkout."""
+    versions on `workflow_lines` and the versions `comments` lets a comment line change, or a
+    submodule in the base, which the copy-back doesn't handle. Each refusal for a file names it
+    (`_name`). Raises SubjectError when git fails on the host's checkout."""
     allowed, rejected = sandbox.regular_files(work)
     for path in (*allowed, *rejected):
         name = path.as_posix()
@@ -629,12 +665,13 @@ def take_back(
     out = _git_out(checkout, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
     changed = [p for p in out.split("\0") if p]
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
-    beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {})]
+    comments = list(comments)
+    beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {}, comments)]
     if beyond:
         changes = "a workflow" if len(beyond) == 1 else f"{len(beyond)} workflows"
         raise _Refusal(
             f"the agent changed {changes} under {WORKFLOWS} beyond the targets' versions on "
-            f"their recorded lines: {_names(beyond, tokens)}"
+            f"their recorded lines and in comments: {_names(beyond, tokens)}"
         )
     steering = [p for p in changed if _steers(p)]
     if steering:
@@ -671,15 +708,21 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
     return said & set(asked)
 
 
-def _workflow_beyond(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
-    """Whether a staged workflow changed beyond its targets' versions on their lines."""
+def _workflow_beyond(
+    checkout: Path,
+    path: str,
+    lines: dict[str, check.Replacements],
+    comments: list[tuple[str, str]],
+) -> bool:
+    """Whether a staged workflow changed beyond its targets' versions on their lines and the
+    versions replaced in its comment lines."""
     allowed = lines.get(path)
-    if not allowed:
+    if not allowed and not comments:
         return True
     diff = _git_out(
         checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
     )
-    return check.beyond_targets(diff, allowed)
+    return check.beyond_targets(diff, allowed, comments)
 
 
 def _utf8(name: str) -> bool:

@@ -76,7 +76,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -460,13 +460,19 @@ NOT_A_LINE_CHANGE = (
 )
 
 
-def beyond_targets(diff: str, allowed: Replacements | None) -> bool:
+def beyond_targets(
+    diff: str, allowed: Replacements | None, comments: Iterable[tuple[str, str]] = ()
+) -> bool:
     """Whether a `git diff` of one file (with DIFF_OPTIONS) changes it in any way but the
     targets' versions replaced on `allowed` lines (base line numbers). Every changed line
     must equal its base line with, for each target on that line, its old version, found
-    exactly once, replaced by the new. A change of mode, an added or removed file, a binary
-    change, or anything else git shows no hunk for counts as beyond."""
-    if not allowed:
+    exactly once, replaced by the new; or, given `comments` (old and new versions), be a
+    comment line before and after that `comment_replaced` allows. Lines are never added or
+    removed. A change of mode, an added or removed file, a binary change, or anything else git
+    shows no hunk for counts as beyond."""
+    comments = list(comments)
+    allowed = allowed or {}
+    if not allowed and not comments:
         return True
     lines = diff.split("\n")
     seen = False
@@ -492,9 +498,58 @@ def beyond_targets(diff: str, allowed: Replacements | None) -> bool:
         if old_count == 0 or old_count != new_count or len(removed) != len(added):
             return True
         for offset, (was, now) in enumerate(zip(removed, added, strict=True)):
-            if _replaced(was, allowed.get(start + offset)) != now:
+            if _replaced(was, allowed.get(start + offset)) != now and not comment_replaced(
+                was, now, comments
+            ):
                 return True
     return not seen
+
+
+DIGITS = "0123456789"
+
+
+def comment_replaced(was: str, now: str, versions: Iterable[tuple[str, str]]) -> bool:
+    """Whether a comment line (its first non-blank character `#`, before and after) changed
+    only by versions replaced: `now` is `was` with any of the whole occurrences of an old
+    version replaced by its new one (decision 12). A whole occurrence isn't preceded or
+    followed by a digit, or by a `.` and a digit, so `1.25` isn't in `11.25` or `1.250`. At
+    each place the longest old version that occurs whole counts. An old version given with two
+    different new ones, occurring in the line, allows nothing."""
+    if not (was.lstrip().startswith("#") and now.lstrip().startswith("#")):
+        return False
+    news: dict[str, set[str]] = {}
+    for old, new in versions:
+        if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
+            news.setdefault(old, set()).add(new)
+    olds = sorted(news, key=lambda old: (-len(old), old))
+    pattern: list[str] = []
+    at = i = 0
+    while i < len(was):
+        old = next((o for o in olds if was.startswith(o, i) and _whole(was, i, len(o))), None)
+        if old is None:
+            i += 1
+            continue
+        if len(news[old]) > 1:
+            return False
+        [new] = news[old]
+        pattern += [re.escape(was[at:i]), f"(?:{re.escape(old)}|{re.escape(new)})"]
+        i = at = i + len(old)
+    pattern.append(re.escape(was[at:]))
+    return re.fullmatch("".join(pattern), now) is not None
+
+
+def _whole(line: str, start: int, length: int) -> bool:
+    """Whether the text at `start` is a whole version: no digit, nor a digit and a `.`, before
+    it, and no digit, nor a `.` and a digit, after it."""
+    end = start + length
+    before = line[max(0, start - 2) : start]
+    after = line[end : end + 2]
+    return not (
+        before[-1:] in tuple(DIGITS)
+        or (before[-1:] == "." and before[:1] in tuple(DIGITS))
+        or after[:1] in tuple(DIGITS)
+        or (after[:1] == "." and after[1:2] in tuple(DIGITS))
+    )
 
 
 def _replaced(line: str, replacements: list[tuple[str, str]] | None) -> str | None:
