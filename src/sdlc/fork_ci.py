@@ -13,6 +13,7 @@ that fails is unknown, with the reason, never passed. Only GET requests are made
 
 import re
 import urllib.parse
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -157,6 +158,19 @@ def outputs(repository: str, run: WorkflowRun, token: str, *, get: ci.Get) -> li
             built.add("images")
     ci.complete(totals, ids, "jobs")
     return sorted(built)
+
+
+def base_runs(subject: str, commit: str, token: str, *, get: ci.Get) -> list[dict[str, Any]]:
+    """The scanned commit's CI on the subject, to classify the integration's failed checks
+    against (design decision 9): the latest check run of each name, read with the read-only
+    token. Raises Unavailable."""
+    if not token:
+        raise Unavailable("No read-only token; reading check runs needs one.")
+    runs = ci._read_runs(subject, commit, token, get)
+    names = Counter(r["name"] for r in runs)
+    if any(r["id"] is None and names[r["name"]] > 1 for r in runs):
+        raise Unavailable("A check name has several runs, one without an id.")
+    return ci.latest_per_name(runs)
 
 
 def classify(

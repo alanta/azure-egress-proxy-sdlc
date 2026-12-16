@@ -439,11 +439,17 @@ def render_integration(record: dict[str, Any]) -> str:
     lines += ["", "## Integration", ""]
     lines += _integration(integration)
     lines += ["", "## Needs the maintainer", ""]
+    blocking = [
+        f"- main fails a check the factory can't fix: {text(c['name'])} failed on the scanned "
+        "commit too, and blocks the release"
+        for c in integration.get("ci", {}).get("failed_checks", [])
+        if c["base"] == "pre_existing"
+    ]
     lines += [
         f"- {e['category']}, {text(_concerns(e))}: {text(e['reason'])}"
         + "".join(f"\n  - {text(x)}" for x in e["evidence"])
         for e in record["escalations"]
-    ] or ["Nothing."]
+    ] + blocking or ["Nothing."]
     lines += ["", "## Units", ""]
     if not units:
         lines += ["No units were selected.", ""]
@@ -510,6 +516,7 @@ def _integration(integration: dict[str, Any]) -> list[str]:
         lines.append(f"- PR inside the fork: {_fork_pr(integration['fork_pr'])}")
     if "ci" in integration:
         lines += _ci(integration["ci"])
+        lines += _failed_checks(integration["ci"])
     dry = integration["dry_run"]
     reason = f": {text(dry['reason'])}" if "reason" in dry else ""
     run = f" ({text(dry['run'])})" if "run" in dry else ""
@@ -519,6 +526,28 @@ def _integration(integration: dict[str, Any]) -> list[str]:
     releasable = integration["releasable"]
     lines.append(f"- Releasable: {'yes' if releasable['value'] else 'no'}")
     lines += [f"  - waits for: {text(w)}" for w in releasable["waits_for"]]
+    return lines
+
+
+# The failed checks of the integration's CI, in the report's groups (decision 9).
+CHECK_GROUPS = (
+    ("new or base unknown", lambda c: c["readable"] and c["base"] != "pre_existing"),
+    ("pre-existing on the scanned commit", lambda c: c["base"] == "pre_existing"),
+    ("unreadable", lambda c: not c["readable"] and c["base"] != "pre_existing"),
+)
+
+
+def _failed_checks(ci: dict[str, Any]) -> list[str]:
+    checks = ci["failed_checks"]
+    if not checks:
+        return []
+    base = ci.get("base", {})
+    said = "read" if base.get("state") == "read" else f"unknown: {text(base.get('reason', ''))}"
+    lines = [f"- Failed checks, against the scanned commit's CI ({said}):"]
+    for title, belongs in CHECK_GROUPS:
+        names = [f"{text(c['name'])} ({c['base'].replace('_', ' ')})" for c in checks if belongs(c)]
+        if names:
+            lines.append(f"  - {title}: {', '.join(names)}")
     return lines
 
 

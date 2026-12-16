@@ -183,7 +183,11 @@ INTEGRATION_MOVED = (
     "sdlc/integration on the fork isn't at the tip any more, so a dispatch would build another "
     "commit; it isn't dispatched"
 )
-BASE_NOT_READ = "the classes of the failed checks come with the scanned commit's CI (task 6.6)"
+PRE_EXISTING = (
+    "main fails a check the factory can't fix: {check!r} failed on the scanned commit too, and "
+    "blocks the release"
+)
+BASE_UNREAD = "the scanned commit's CI on the subject couldn't be read: {error}"
 RELEASE_WORKFLOW = "release.yml"
 
 UNIT_KEYS = ("name", "position", "reasons", "breaking", "targets", "scopes")
@@ -515,14 +519,22 @@ def prepare_units(
     if base_branch is not None:
         integration["base_branch"] = base_branch
     integration |= _on_fork(checkout, run, tip, groups, push, base_branch)
-    integration["releasable"] = {"value": False, "waits_for": _waits_for(groups)}
+    integration["releasable"] = {"value": False, "waits_for": _waits_for(integration)}
     return integration
 
 
-def _waits_for(groups: list[dict[str, Any]]) -> list[str]:
-    if not any(g["unit"] != integration_branch.NAME for g in groups):
+def _waits_for(integration: dict[str, Any]) -> list[str]:
+    if not any(g["unit"] != integration_branch.NAME for g in integration["groups"]):
         return ["A unit on the integration: none joined it this run."]
-    return ["The subject's CI and the release dry run on the integration's tip on the fork."]
+    blocking = [
+        PRE_EXISTING.format(check=c["name"])
+        for c in integration.get("ci", {}).get("failed_checks", [])
+        if c["base"] == "pre_existing"
+    ]
+    return [
+        *blocking,
+        "The subject's CI and the release dry run on the integration's tip on the fork.",
+    ]
 
 
 def _found(
@@ -642,9 +654,23 @@ def _on_fork(
         return {"fork_pr": _fork_pr(run, renew=True), "dry_run": _not_started(BASE_MOVED)}
     found: dict[str, Any] = {"fork_pr": _fork_pr(run)}
     read, _, runs = fork_ci.read_ci(run.fork.repository, tip, run.read_token, get=run.get)
-    found["ci"] = fork_ci.classify(read, None, BASE_NOT_READ)
+    found["ci"] = _classified(run, read)
     found["dry_run"] = _dry_run(checkout, run, tip, found["ci"], runs)
     return found
+
+
+def _classified(run: Run, read: dict[str, Any]) -> dict[str, Any]:
+    """The tip's CI with each failed check classified against the scanned commit's CI on the
+    subject (decision 9), which is read only when a check failed. A base that can't be read
+    makes every failed check base unknown."""
+    if not any(r["conclusion"] in fork_ci.FAILED for r in read["check_runs"]):
+        return fork_ci.classify(read, [])
+    scanned = run.scan["subject"]["commit"]
+    try:
+        base = fork_ci.base_runs(run.fork.subject, scanned, run.read_token, get=run.get)
+    except Unavailable as error:
+        return fork_ci.classify(read, None, _detail(BASE_UNREAD.format(error=error), run))
+    return fork_ci.classify(read, base)
 
 
 def _fork_pr(run: Run, *, renew: bool = False) -> dict[str, Any]:

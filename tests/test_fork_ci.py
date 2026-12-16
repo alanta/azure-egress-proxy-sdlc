@@ -3,6 +3,11 @@
 tip's CI read with the read-only token, and the dry run dispatched once CI passed, over local
 repositories and a fake GitHub API."""
 
+import copy
+import json
+from collections import Counter
+from pathlib import Path
+
 import pytest
 from test_deliver import ACCOUNT, FORK, SUBJECT, TOKEN, FakeGitHub, git, ok
 from test_prepare import (
@@ -539,3 +544,128 @@ def test_ci_without_a_suite_while_a_dispatch_ran_is_unknown(repos, checked, veri
     record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
     assert record["integration"]["ci"]["state"] == "unknown"
     assert "can't be told" in record["integration"]["ci"]["reason"]
+
+
+# The scanned commit e93d706's CI on the subject, as GitHub answered for it (trimmed to the
+# fields read): the weekly runs, each with govulncheck ("Scan proxy module for reachable
+# vulnerabilities") and "CI result" failed and the path-gated jobs skipped, several per name.
+E93D706 = json.loads((Path(__file__).parent / "fixtures" / "ci" / "e93d706-main.json").read_text())
+GOVULNCHECK = "Scan proxy module for reachable vulnerabilities"
+
+
+def test_the_recorded_base_has_several_runs_per_name():
+    names = Counter(r["name"] for r in E93D706["check_runs"])
+    assert names[GOVULNCHECK] > 1 and names["CI result"] > 1 and names["Proxy image"] > 1
+
+
+def failing_tip(repo, fork_path, github, verifier, *failed):
+    tip = first_tip(repo, fork_path, github, verifier)
+    github.check_runs[(FORK, tip)] = [
+        check_run(name, "failure", number=i + 1) for i, name in enumerate(failed)
+    ] + [check_run("Lint workflows", number=99)]
+    return tip
+
+
+def test_failed_checks_are_classified_against_the_scanned_commits_ci(repos, checked, verifier):
+    repo, fork_path = repos
+    scanned = git(repo, "rev-parse", "HEAD")
+    github = FakeGitHub()
+    base = copy.deepcopy(E93D706["check_runs"])
+    # A newer run of a name counts over the older ones: this check passed there at last.
+    base.insert(0, check_run("Validate Bicep files", number=150733114840, suite=1))
+    github.check_runs[(SUBJECT, scanned)] = base
+    tip = failing_tip(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        GOVULNCHECK,
+        "CI result",
+        "Proxy image",
+        "Validate Bicep files",
+        "Aikido Security",
+    )
+    github.check_runs[(FORK, tip)][4]["app"] = {"slug": "aikido-pr-checks"}
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = record["integration"]["ci"]
+    assert found["state"] == "failed" and found["base"] == {"state": "read"}
+    assert {c["name"]: (c["base"], c["readable"]) for c in found["failed_checks"]} == {
+        GOVULNCHECK: ("pre_existing", True),
+        "CI result": ("pre_existing", True),
+        "Proxy image": ("base_unknown", True),  # skipped on the base
+        "Validate Bicep files": ("new", True),
+        "Aikido Security": ("base_unknown", False),  # not on the base, and another app's
+    }
+    # A failure main already has blocks the release and needs the maintainer.
+    waits = record["integration"]["releasable"]["waits_for"]
+    assert any(GOVULNCHECK in w and "can't fix" in w for w in waits)
+    assert record["integration"]["releasable"]["value"] is False
+    shown = prepare_report.render(record)
+    assert "  - pre-existing on the scanned commit: Scan proxy module" in shown
+    assert (
+        "  - new or base unknown: Proxy image (base unknown), Validate Bicep files (new)" in shown
+    )
+    assert "  - unreadable: Aikido Security (base unknown)" in shown
+    needs = shown.split("## Needs the maintainer")[1].split("## Units")[0]
+    assert "main fails a check the factory can't fix: Scan proxy module" in needs
+
+
+def test_only_pre_existing_failures_start_no_repair_and_no_search(repos, checked, verifier):
+    repo, fork_path = repos
+    scanned = git(repo, "rev-parse", "HEAD")
+    github = FakeGitHub()
+    github.check_runs[(SUBJECT, scanned)] = E93D706["check_runs"]
+    failing_tip(repo, fork_path, github, verifier, GOVULNCHECK, "CI result")
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    integration = record["integration"]
+    assert {c["base"] for c in integration["ci"]["failed_checks"]} == {"pre_existing"}
+    assert "repair" not in integration and "search" not in integration
+    assert integration["dry_run"]["state"] == "not_started"
+    assert all(u["outcome"] == "integrated" for u in record["units"])
+
+
+def test_an_unreadable_base_makes_every_failure_base_unknown(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    failing_tip(repo, fork_path, github, verifier, GOVULNCHECK, "Proxy image")
+    github.read_fail[f"/repos/{SUBJECT}/commits/"] = Response(403, {}, b'{"message": "no"}')
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = record["integration"]["ci"]
+    assert found["base"]["state"] == "unknown"
+    assert "scanned commit's CI on the subject couldn't be read" in found["base"]["reason"]
+    assert {c["base"] for c in found["failed_checks"]} == {"base_unknown"}
+
+
+def test_aikido_alone_failing_on_the_release_pr_is_unreadable():
+    release_pr_ci = {
+        "state": "failed",
+        "head": "a" * 40,
+        "check_runs": [
+            {
+                "name": "Aikido Security",
+                "status": "completed",
+                "conclusion": "failure",
+                "app": "aikido-pr-checks",
+            },
+            {
+                "name": "CI result",
+                "status": "completed",
+                "conclusion": "success",
+                "app": "github-actions",
+            },
+        ],
+    }
+    found = fork_ci.classify(release_pr_ci, [])
+    assert found["failed_checks"] == [
+        {
+            "name": "Aikido Security",
+            "conclusion": "failure",
+            "base": "base_unknown",
+            "readable": False,
+        }
+    ]
+
+
+def test_passed_ci_reads_no_base():
+    found = fork_ci.classify({"state": "passed", "head": "a" * 40, "check_runs": []}, [])
+    assert found["failed_checks"] == [] and "base" not in found
