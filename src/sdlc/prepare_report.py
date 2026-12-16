@@ -502,13 +502,33 @@ def _integration(integration: dict[str, Any]) -> list[str]:
         repaired = ", with its repair" if g["repair"] else ""
         commits = count(g["commits"], "commit")
         lines.append(f"  - {text(g['unit'])}: {commits}{repaired}, top {g['top']}")
+    if "base_branch" in integration:
+        base = integration["base_branch"]
+        error = f": {text(base['error'])}" if "error" in base else ""
+        lines.append(f"- sdlc/base at the scanned commit: {base['state'].replace('_', ' ')}{error}")
+    if "fork_pr" in integration:
+        lines.append(f"- PR inside the fork: {_fork_pr(integration['fork_pr'])}")
+    if "ci" in integration:
+        lines += _ci(integration["ci"])
     dry = integration["dry_run"]
     reason = f": {text(dry['reason'])}" if "reason" in dry else ""
-    lines.append(f"- Dry run: {dry['state'].replace('_', ' ')}{reason}")
+    run = f" ({text(dry['run'])})" if "run" in dry else ""
+    dispatched = ", dispatched this run" if dry["dispatched"] else ""
+    built = f", built {', '.join(dry['outputs'])}" if dry["outputs"] else ""
+    lines.append(f"- Dry run: {dry['state'].replace('_', ' ')}{dispatched}{built}{run}{reason}")
     releasable = integration["releasable"]
     lines.append(f"- Releasable: {'yes' if releasable['value'] else 'no'}")
     lines += [f"  - waits for: {text(w)}" for w in releasable["waits_for"]]
     return lines
+
+
+def _fork_pr(state: dict[str, Any]) -> str:
+    said = state["state"].replace("_", " ")
+    if "pr" in state:
+        said += f", #{state['pr']['number']} ({text(state['pr']['url'])})"
+    if "error" in state:
+        said += f": {text(state['error'])}"
+    return said
 
 
 def _unit_v2(unit: dict[str, Any]) -> list[str]:

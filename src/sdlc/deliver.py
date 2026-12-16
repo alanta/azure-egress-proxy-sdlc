@@ -577,3 +577,100 @@ def _not_ours(pr: Any, fork: Fork, branch: str, base: str, head: str) -> str | N
     if _at(pr, "head", "sha") != head:
         return "its head moved since this run read it"
     return None
+
+
+# The PRs inside the fork, from sdlc/integration or sdlc/trial into sdlc/base, through which
+# the subject's own CI runs on a commit with its paths compared against the scanned commit
+# (integrated-release, design decision 8). They never leave the fork.
+FORK_BASE = "sdlc/base"
+FORK_PR_HEADS = ("sdlc/integration", "sdlc/trial")
+FORK_PR_TITLE = "sdlc: CI of {branch}"
+FORK_PR_BODY = (
+    "The factory's PR inside its fork, so that the subject's CI runs on `{branch}`, compared "
+    "with the scanned commit on `sdlc/base`. It is never merged; nothing here reaches the "
+    "subject."
+)
+
+
+def fork_pr_link(fork: Fork, number: int) -> dict[str, Any]:
+    return {"number": number, "url": f"https://github.com/{fork.repository}/pull/{number}"}
+
+
+def ensure_fork_pr(
+    fork: Fork, head_branch: str, token: str, *, send: Send = send
+) -> tuple[dict[str, Any], str]:
+    """The open PR inside the fork from `head_branch` into `sdlc/base`, opened if there is
+    none, and what was done: opened or unchanged. Only the factory's branches take part, and
+    the PR is opened on the fork, never on the subject. Raises DeliveryError."""
+    if head_branch not in FORK_PR_HEADS:
+        raise DeliveryError(f"{head_branch!r} has no PR inside the fork")
+    if fork.repository.casefold() == fork.subject.casefold():
+        raise DeliveryError("a PR inside the fork asked for on the subject itself")
+    query = urllib.parse.urlencode(
+        {
+            "head": f"{fork.account}:{head_branch}",
+            "base": FORK_BASE,
+            "state": "open",
+            "per_page": 100,
+        }
+    )
+    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    if not isinstance(found, list):
+        raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
+    ours = [pr for pr in found if _inside(pr, fork, head_branch)]
+    if len(ours) > 1:
+        numbers = ", ".join(f"#{_number(pr)}" for pr in ours)
+        raise DeliveryError(
+            f"{fork.repository} has more than one open PR from {head_branch}: {numbers}."
+        )
+    if ours:
+        return fork_pr_link(fork, _number(ours[0])), "unchanged"
+    payload = {
+        "title": FORK_PR_TITLE.format(branch=head_branch),
+        "body": FORK_PR_BODY.format(branch=head_branch),
+        "head": head_branch,
+        "base": FORK_BASE,
+    }
+    url = f"{API}/repos/{fork.repository}/pulls"
+    created = _call(send, "POST", url, token, payload, ok=(201,))
+    if not isinstance(created, dict) or not _inside(created, fork, head_branch):
+        raise DeliveryError(f"GitHub's answer to opening the PR from {head_branch} isn't it.")
+    return fork_pr_link(fork, _number(created)), "opened"
+
+
+def _inside(pr: Any, fork: Fork, head_branch: str) -> bool:
+    """Whether an answer's PR is from the fork's `head_branch` into the fork's `sdlc/base`."""
+    head_repo = _at(pr, "head", "repo", "full_name")
+    base_repo = _at(pr, "base", "repo", "full_name")
+    return (
+        isinstance(pr, dict)
+        and _at(pr, "head", "ref") == head_branch
+        and _at(pr, "base", "ref") == FORK_BASE
+        and isinstance(head_repo, str)
+        and head_repo.casefold() == fork.repository.casefold()
+        and isinstance(base_repo, str)
+        and base_repo.casefold() == fork.repository.casefold()
+    )
+
+
+def dispatch(
+    fork: Fork, workflow: str, ref: str, inputs: dict[str, str], token: str, *, send: Send = send
+) -> None:
+    """Dispatch a workflow of the fork on one of the factory's branches. GitHub answers 204,
+    or 200 where it gives the run's details. Raises DeliveryError."""
+    if ref not in FACTORY_BRANCHES or ref == fork.default_branch:
+        raise DeliveryError(f"a dispatch on {ref!r}, which isn't one of the factory's branches")
+    if fork.repository.casefold() == fork.subject.casefold():
+        raise DeliveryError("a dispatch asked for on the subject itself")
+    name = urllib.parse.quote(workflow, safe="")
+    url = f"{API}/repos/{fork.repository}/actions/workflows/{name}/dispatches"
+    where = f"POST /repos/{fork.repository}/actions/workflows/{name}/dispatches"
+    try:
+        response = send("POST", url, token, {"ref": ref, "inputs": inputs})
+    except OSError as error:
+        reason = getattr(error, "reason", None) or error
+        raise DeliveryError(f"GitHub's API couldn't be reached for {where}: {reason}.") from error
+    except http.client.HTTPException as error:
+        raise DeliveryError(f"GitHub's answer to {where} broke off: {error!r}.") from error
+    if response.status not in (200, 204):
+        raise DeliveryError(f"GitHub answered {response.status} to {where}{_said(response)}.")

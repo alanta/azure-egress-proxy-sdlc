@@ -131,16 +131,30 @@ def read_ci(repository: str, head: str, token: str | None, *, get: Get = http_ge
 
 
 def read(
-    repository: str, head: str, token: str | None, *, get: Get = http_get
+    repository: str,
+    head: str,
+    token: str | None,
+    *,
+    get: Get = http_get,
+    apart: frozenset[int] = frozenset(),
+    latest: bool = False,
 ) -> tuple[dict, list[dict[str, Any]]]:
     """The record's `ci` object for a head commit, and its check runs as read, each with its
-    id (an int, or None when GitHub gave none) and its app's slug (None when not given)
-    besides its name, status and conclusion. A
-    check suite that awaits approval sets `awaiting_approval`, with the reason."""
+    id (an int, or None when GitHub gave none), its app's slug (None when not given) and its
+    check suite's id (None when not given) besides its name, status and conclusion. A
+    check suite that awaits approval sets `awaiting_approval`, with the reason.
+
+    The runs of the check suites in `apart` are left out: those of a workflow run that isn't
+    CI, such as a dispatched release dry run. With `latest`, only the latest run of each name
+    counts (`latest_per_name`), as the integration's CI is read (integrated-release, design
+    decision 8); without it, runs of the same name from different suites are all kept."""
     try:
         found = _read_runs(repository, head, token, get)
     except Unavailable as error:
         return _unknown(head, [], f"The check runs couldn't be read: {error}"), []
+    found = [r for r in found if r["suite"] is None or r["suite"] not in apart]
+    if latest:
+        found = latest_per_name(found)
     try:
         awaiting = _awaiting_approval(repository, head, token, get)
     except Unavailable as error:
@@ -161,6 +175,19 @@ def read(
     if reasons:
         ci["reason"] = " ".join(reasons)
     return ci, found
+
+
+def latest_per_name(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The latest run of each check name, in the order the names first appear: the one GitHub
+    gave the highest id, as it numbers runs in the order it makes them. A run without an id
+    counts as the earliest, and of two without one the first read counts."""
+    kept: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        found = kept.get(run["name"])
+        if found is None or (run["id"] or 0) > (found["id"] or 0):
+            kept[run["name"]] = run
+    order = list(dict.fromkeys(r["name"] for r in runs))
+    return [kept[name] for name in order]
 
 
 def _unknown(head: str, runs: list[dict[str, Any]], reason: str) -> dict:
@@ -224,8 +251,19 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
         number = run.get("id")
         if not isinstance(number, int) or isinstance(number, bool) or number < 1:
             number = None
+        found_suite = run.get("check_suite")
+        suite = found_suite.get("id") if isinstance(found_suite, dict) else None
+        if not isinstance(suite, int) or isinstance(suite, bool) or suite < 1:
+            suite = None
         runs.append(
-            {"name": name, "status": status, "conclusion": conclusion, "id": number, "app": slug}
+            {
+                "name": name,
+                "status": status,
+                "conclusion": conclusion,
+                "id": number,
+                "app": slug,
+                "suite": suite,
+            }
         )
     if len(runs) < max(totals, default=0):
         raise Unavailable(f"Only {len(runs)} of {max(totals)} check runs were read.")

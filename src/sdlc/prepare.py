@@ -32,8 +32,12 @@ commit. For each selected unit, in the selection's order:
   host the sandbox's proxy refused during the unit's agent steps or verification holds the
   unit for the maintainer, with a marker (decision 11).
 
-The branch is then pushed to the fork when it differs from the fork's. An integration repair
-found on the fork isn't kept or carried yet (task 6.7): the branch is rebuilt without it.
+The branch is then pushed to the fork when it differs from the fork's, with `sdlc/base` moved
+to the scanned commit first. When the fork has the tip, the PR inside the fork from
+`sdlc/integration` into `sdlc/base` runs the subject's CI on it; the tip's CI is read with the
+read-only token, and once it passed, the release dry run is read, or dispatched when none exists
+for the tip (decision 8). An integration repair found on the fork isn't kept or carried yet
+(task 6.7): the branch is rebuilt without it.
 Nothing is pushed until the fork's guard is met (`Run.guard`). Every unit ends with an outcome,
 and an error nothing here expected is recorded for its unit, by its type only, and the run goes
 on with the next unit, on the state without it.
@@ -53,6 +57,7 @@ from sdlc import (
     deliver,
     derive,
     footprint,
+    fork_ci,
     fork_guard,
     integration_branch,
     marker,
@@ -62,6 +67,7 @@ from sdlc import (
 from sdlc import repair as repairing
 from sdlc.apply import Stopped, apply_unit
 from sdlc.branch import _changed, _message, _ok, branch_name, canonical_reasons
+from sdlc.dependabot import Unavailable
 from sdlc.dependabot import get as http_get
 from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS, canonical_targets
 from sdlc.subject import SubjectError, _git, github_url
@@ -151,6 +157,24 @@ HELD_BACK = (
     "may pass; it is left for the next run to keep or carry"
 )
 
+NO_UNIT = "no unit is on the integration, so there is nothing for CI or a dry run to judge"
+TIP_NOT_ON_FORK = (
+    "the integration's tip isn't on the fork ({push}), so the subject's CI doesn't run on it"
+)
+CI_NOT_PASSED = "the subject's CI on the integration's tip hasn't passed: it is {state}"
+DEFAULT_BRANCH = (
+    "the fork's default branch is {default!r}, not {base!r}, so release.yml isn't dispatched "
+    "from it"
+)
+RELEASE_INACTIVE = "release.yml isn't active on the fork ({state}), so it isn't dispatched"
+DRY_RUN_UNREAD = "the dry run on the tip couldn't be read: {error}"
+DRY_RUN_UNDISPATCHED = "release.yml couldn't be dispatched on the tip: {error}"
+DRY_RUN_CONCLUDED = "the dry run concluded {conclusion!r}, which says neither passed nor failed"
+OUTPUTS_UNREAD = "the dry run passed, but what it built couldn't be read: {error}"
+BASE_NOT_KEPT = "sdlc/base couldn't be kept at the scanned commit, so the integration isn't pushed"
+BASE_NOT_READ = "the classes of the failed checks come with the scanned commit's CI (task 6.6)"
+RELEASE_WORKFLOW = "release.yml"
+
 UNIT_KEYS = ("name", "position", "reasons", "breaking", "targets", "scopes")
 
 
@@ -191,6 +215,8 @@ class Run:
     unexpected: list[str] = field(default_factory=list)
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
     _guard: dict[str, Any] | None = field(default=None, repr=False)
+    # The state of each workflow the fork lists, by path, as the guard last read it whole.
+    _workflows: dict[str, Any] | None = field(default=None, repr=False)
     # The inventory of each commit changes are built on, by commit, made once.
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
 
@@ -281,6 +307,7 @@ class Run:
                 problems = fork_guard.check(
                     self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
                 )
+                self._workflows = dict(workflows) if not problems else None
                 if problems or checkout is None or commit is None:
                     return problems
                 return fork_guard.pushed(checkout, commit, workflows)
@@ -305,6 +332,7 @@ class Run:
             problems = fork_guard.check(
                 self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
             )
+            self._workflows = dict(workflows) if not problems else None
             # The tip's workflows are judged by the fork's listing, once it was read whole.
             return problems or fork_guard.pushed(checkout, tip, workflows)
 
@@ -338,6 +366,44 @@ class Run:
             raise deliver.PushRefused("the fork's guard isn't met")
         fork = self.verified_fork()
         deliver.push_branch(checkout, fork, branch, head, lease, self.machine_token)
+
+    def open_fork_pr(self, branch: str) -> tuple[dict[str, Any], str]:
+        """The PR inside the fork from one of the factory's branches into `sdlc/base`
+        (`deliver.ensure_fork_pr`), opened only while the guard is met. Raises DeliveryError,
+        and PushRefused when the guard isn't met."""
+        if not self.may_push():
+            raise deliver.PushRefused("the fork's guard isn't met")
+        fork = self.verified_fork()
+        return deliver.ensure_fork_pr(fork, branch, self.machine_token, send=self.send)
+
+    def dispatch_dry_run(self) -> None:
+        """Dispatch release.yml on `sdlc/integration` as a snapshot, without a tag, only while
+        the guard is met. Raises DeliveryError, and PushRefused when the guard isn't met."""
+        if not self.may_push():
+            raise deliver.PushRefused("the fork's guard isn't met")
+        deliver.dispatch(
+            self.verified_fork(),
+            RELEASE_WORKFLOW,
+            integration_branch.BRANCH,
+            {"snapshot": "true"},
+            self.machine_token,
+            send=self.send,
+        )
+
+    def release_unready(self) -> str | None:
+        """Why release.yml can't be dispatched on the fork, or None when it can: GitHub runs a
+        dispatched workflow only once it is registered from the default branch, which must be
+        the subject's base branch, and the guard's listing must show release.yml active."""
+        try:
+            default = self.verified_fork().default_branch
+        except deliver.DeliveryError as error:
+            return _detail(f"the fork couldn't be confirmed: {error}", self)
+        if default != self.base:
+            return DEFAULT_BRANCH.format(default=default, base=self.base)
+        state = (self._workflows or {}).get(fork_ci.RELEASE)
+        if state != "active":
+            return RELEASE_INACTIVE.format(state=state or "not listed")
+        return None
 
     def base_inventory(self, checkout: Path, commit: str) -> check.Inventory | None:
         """The inventory of a commit changes are built on, made once; None makes each check try
@@ -422,22 +488,21 @@ def prepare_units(
         if not isinstance(built, integration_branch.Integration):
             raise RuntimeError(f"the integration this run built can't be read: {built.why}")
         groups = [g.record() for g in built.groups]
-    return {
+    push, base_branch = _push(checkout, run, tip, found[:2], _held_back(entries, state))
+    integration: dict[str, Any] = {
         "branch": integration_branch.BRANCH,
         "scanned": scanned,
         "found": found[0],
         "tip": tip,
         "groups": groups,
         "guard": run.guard(),
-        "push": _push(checkout, run, tip, found[:2], _held_back(entries, state)),
-        "dry_run": {
-            "state": "not_started",
-            "dispatched": False,
-            "outputs": [],
-            "reason": "This run doesn't run the subject's CI on the fork, so no dry run starts.",
-        },
-        "releasable": {"value": False, "waits_for": _waits_for(groups)},
+        "push": push,
     }
+    if base_branch is not None:
+        integration["base_branch"] = base_branch
+    integration |= _on_fork(run, tip, groups, push)
+    integration["releasable"] = {"value": False, "waits_for": _waits_for(groups)}
+    return integration
 
 
 def _waits_for(groups: list[dict[str, Any]]) -> list[str]:
@@ -473,29 +538,41 @@ def _push(
     tip: str,
     found: tuple[dict[str, Any], str | None],
     held_back: list[str],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Push the integration's tip to the fork in place of what the run found there, unless
-    the fork has it already or the guard isn't met. The fork's branch is left as it is when
-    nothing joined, and when it holds the group of a unit this run left out for a reason that
-    may pass, so that the next run keeps or carries that group rather than building it again
-    (`_held_back`)."""
+    the fork has it already or the guard isn't met; and `sdlc/base` with it, at the scanned
+    commit, first, so that the PR inside the fork compares the tip with the scanned commit
+    (decision 8). The fork's branch is left as it is when nothing joined, and when it holds
+    the group of a unit this run left out for a reason that may pass, so that the next run
+    keeps or carries that group rather than building it again (`_held_back`). Returns the
+    integration's push and sdlc/base's, None when the run has no tip to judge on the fork."""
     if not run.may_push():
-        return {"state": "not_attempted"}
+        return {"state": "not_attempted"}, None
     state, fork_tip = found[0]["state"], found[1]
     nothing = tip == run.scan["subject"]["commit"]
-    if fork_tip == tip or (state == "absent" and nothing):
-        return {"state": "not_needed"}  # the fork has it, or has nothing to replace
+    if state == "absent" and nothing:
+        return {"state": "not_needed"}, None  # the fork has nothing to replace
+    if fork_tip == tip:
+        return {"state": "not_needed"}, None if nothing else _base_branch(checkout, run)
     if state == "unknown" and nothing:
         # What the fork has isn't known, and there is nothing of this run's to push.
-        return {"state": "not_attempted"}
+        return {"state": "not_attempted"}, None
     if held_back:
-        return {"state": "left", "reason": HELD_BACK.format(units=", ".join(held_back))}
+        return {"state": "left", "reason": HELD_BACK.format(units=", ".join(held_back))}, None
     if nothing:
-        return {"state": "left", "reason": NOTHING_JOINED}
+        return {"state": "left", "reason": NOTHING_JOINED}, None
     if not run.recheck(checkout, tip):
-        return {"state": "not_attempted"}
+        return {"state": "not_attempted"}, None
+    base = _base_branch(checkout, run)
+    if base["state"] not in ("pushed", "not_needed"):
+        return {"state": "failed", "error": BASE_NOT_KEPT}, base
+    return _pushed(checkout, run, integration_branch.BRANCH, tip, fork_tip), base
+
+
+def _pushed(checkout: Path, run: Run, ref: str, head: str, lease: str | None) -> dict[str, Any]:
+    """Push one of the factory's branches, and the record's push."""
     try:
-        run.push(checkout, integration_branch.BRANCH, tip, fork_tip)
+        run.push(checkout, ref, head, lease)
     except deliver.PushRefused as error:
         run.unexpected.append(integration_branch.NAME)  # the guard refused the system's own push
         return {"state": "failed", "error": _detail(str(error), run)}
@@ -504,6 +581,99 @@ def _push(
     except deliver.DeliveryError as error:
         return {"state": "failed", "error": _detail(str(error), run)}
     return {"state": "pushed"}
+
+
+def _base_branch(checkout: Path, run: Run) -> dict[str, Any]:
+    """Keep `sdlc/base` on the fork at the scanned commit: the base of the PRs inside the fork,
+    against which the subject's CI filters its paths (decision 8)."""
+    scanned = run.scan["subject"]["commit"]
+    try:
+        head = fork_head(checkout, run.fork.url, deliver.FORK_BASE)
+    except SubjectError as error:
+        return {"state": "failed", "error": _detail(f"sdlc/base couldn't be read: {error}", run)}
+    if head == scanned:
+        return {"state": "not_needed"}
+    return _pushed(checkout, run, deliver.FORK_BASE, scanned, head)
+
+
+def fork_head(checkout: Path, fork_url: str, ref: str) -> str | None:
+    """The head of a branch on the fork, None when it has no such branch. Raises
+    SubjectError when the fork can't be read."""
+    wanted = f"refs/heads/{ref}"
+    listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
+    # ls-remote matches the pattern's tail, so refs/heads/x/sdlc/base would match too.
+    heads = [line.split("\t")[0] for line in listing.splitlines() if line.endswith(f"\t{wanted}")]
+    return heads[0] if heads else None
+
+
+def _on_fork(run: Run, tip: str, groups: list[dict[str, Any]], push: dict[str, Any]):
+    """The subject's CI and the release dry run on the integration's tip on the fork
+    (decision 8): the PR inside the fork from `sdlc/integration` into `sdlc/base`, the tip's
+    CI read with the read-only token, and, once CI passed, the dry run: read when one exists
+    for the tip, else dispatched. Nothing here is judged on what an agent wrote (decision 15)."""
+    if not any(g["unit"] != integration_branch.NAME for g in groups):
+        return {"dry_run": _not_started(NO_UNIT)}
+    if push["state"] not in ("pushed", "not_needed"):
+        why = TIP_NOT_ON_FORK.format(push=push["state"].replace("_", " "))
+        return {"dry_run": _not_started(why)}
+    found: dict[str, Any] = {"fork_pr": _fork_pr(run, integration_branch.BRANCH)}
+    read, _ = fork_ci.read_ci(run.fork.repository, tip, run.read_token, get=run.get)
+    found["ci"] = fork_ci.classify(read, None, BASE_NOT_READ)
+    found["dry_run"] = _dry_run(run, tip, found["ci"])
+    return found
+
+
+def _fork_pr(run: Run, ref: str) -> dict[str, Any]:
+    try:
+        link, action = run.open_fork_pr(ref)
+    except deliver.PushRefused:
+        return {"state": "not_attempted"}
+    except deliver.DeliveryError as error:
+        return {"state": "failed", "error": _detail(str(error), run)}
+    return {"state": action, "pr": link}
+
+
+def _not_started(reason: str) -> dict[str, Any]:
+    return {"state": "not_started", "dispatched": False, "outputs": [], "reason": reason}
+
+
+def _dry_run(run: Run, tip: str, ci_record: dict[str, Any]) -> dict[str, Any]:
+    """The release dry run on the tip: not started while CI hasn't passed on it; the latest
+    dispatched release.yml run for it, with what it built when it passed; else dispatched now,
+    once, as a snapshot without a tag."""
+    if ci_record["state"] != "passed":
+        return _not_started(CI_NOT_PASSED.format(state=ci_record["state"]))
+    unknown = {"state": "unknown", "head": tip, "dispatched": False, "outputs": []}
+    try:
+        runs = fork_ci.dispatched(run.fork.repository, tip, run.read_token, get=run.get)
+    except Unavailable as error:
+        return unknown | {"reason": _detail(DRY_RUN_UNREAD.format(error=error), run)}
+    found = fork_ci.release_run(runs)
+    if found is None:
+        why = run.release_unready()
+        if why is not None:
+            return unknown | {"reason": why[:DETAIL_LENGTH]}
+        try:
+            run.dispatch_dry_run()
+        except deliver.DeliveryError as error:
+            return unknown | {"reason": _detail(DRY_RUN_UNDISPATCHED.format(error=error), run)}
+        return {"state": "pending", "head": tip, "dispatched": True, "outputs": []}
+    state = fork_ci.state_of(found)
+    dry = {"state": state, "head": tip, "dispatched": False, "run": found.url, "outputs": []}
+    if state == "unknown":
+        conclusion = found.conclusion or found.status
+        return dry | {"reason": _detail(DRY_RUN_CONCLUDED.format(conclusion=conclusion), run)}
+    if state == "passed":
+        try:
+            built = fork_ci.outputs(run.fork.repository, found, run.read_token, get=run.get)
+        except Unavailable as error:
+            reason = _detail(OUTPUTS_UNREAD.format(error=error), run)
+            return dry | {"state": "unknown", "reason": reason}
+        if not built:
+            reason = OUTPUTS_UNREAD.format(error="no build or image job succeeded")
+            return dry | {"state": "unknown", "reason": reason}
+        dry["outputs"] = built
+    return dry
 
 
 def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:

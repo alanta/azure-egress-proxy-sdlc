@@ -385,6 +385,15 @@ class FakeGitHub:
         self.events: dict[int, list[dict]] = {}
         # Answers the scan's token gets instead, by a part of the URL's path.
         self.read_fail: dict[str, Response] = {}
+        # The PRs inside the fork, by number, as GitHub shows them.
+        self.fork_prs: dict[int, dict] = {}
+        # Check runs by repository and commit, as GitHub lists them; workflow runs on the fork
+        # (each with head_sha, event, path, status, conclusion and id), and each run's jobs.
+        self.check_runs: dict[tuple[str, str], list[dict]] = {}
+        self.workflow_runs: list[dict] = []
+        self.jobs: dict[int, list[dict]] = {}
+        # The dispatches the machine account made: (workflow, ref, inputs).
+        self.dispatches: list[tuple[str, str, dict]] = []
 
     def add(
         self,
@@ -461,6 +470,27 @@ class FakeGitHub:
                 if part in path:
                     return answer
             number = path.split("/")[-2] if "/issues/" in path else None
+            found = re.fullmatch(
+                r"/repos/([^/]+/[^/]+)/commits/([0-9a-f]{40})/check-(runs|suites)", path
+            )
+            if found:
+                repository, sha, kind = found.groups()
+                if kind == "suites":
+                    return ok({"total_count": 0, "check_suites": []})
+                runs = self.check_runs.get((repository, sha), [])
+                return ok({"total_count": len(runs), "check_runs": runs})
+            if path == f"/repos/{FORK}/actions/runs":
+                query = parse_qs(parts.query)
+                runs = [
+                    self.workflow_run(r)
+                    for r in self.workflow_runs
+                    if r["head_sha"] == query["head_sha"][0] and r["event"] == query["event"][0]
+                ]
+                return ok({"total_count": len(runs), "workflow_runs": runs})
+            found = re.fullmatch(f"/repos/{FORK}/actions/runs/([0-9]+)/jobs", path)
+            if found:
+                jobs = self.jobs.get(int(found.group(1)), [])
+                return ok({"total_count": len(jobs), "jobs": jobs})
             if path == f"/repos/{SUBJECT}/issues/{number}/events":
                 return self.paged(parts, self.events.get(int(number), []))
             if path == f"/repos/{SUBJECT}/issues/{number}/comments":
@@ -482,6 +512,21 @@ class FakeGitHub:
 
         return get
 
+    def workflow_run(self, run):
+        """A workflow run as GitHub lists it."""
+        number = run["id"]
+        return {
+            "check_suite_id": 9000 + number,
+            "html_url": f"https://github.com/{FORK}/actions/runs/{number}",
+            "conclusion": None,
+        } | run
+
+    def fork_pr_view(self, pr):
+        return pr | {
+            "head": {"ref": pr["head"], "repo": {"full_name": FORK}},
+            "base": {"ref": pr["base"], "repo": {"full_name": FORK}},
+        }
+
     def __call__(self, method, url, token, payload=None):
         assert token == TOKEN
         self.calls.append((method, url, payload))
@@ -489,6 +534,34 @@ class FakeGitHub:
             return self.fail[method]
         parts = urlsplit(url)
         path = parts.path
+        if path == f"/repos/{FORK}/pulls" and method == "GET":
+            query = parse_qs(parts.query)
+            owner, head = query["head"][0].split(":")
+            assert owner == ACCOUNT
+            return ok(
+                [
+                    self.fork_pr_view(pr)
+                    for pr in self.fork_prs.values()
+                    if pr["state"] == query["state"][0]
+                    and pr["head"] == head
+                    and pr["base"] == query["base"][0]
+                ]
+            )
+        if path == f"/repos/{FORK}/pulls" and method == "POST":
+            number = max(self.fork_prs, default=0) + 1
+            self.fork_prs[number] = {
+                "number": number,
+                "state": "open",
+                "title": payload["title"],
+                "body": payload["body"],
+                "head": payload["head"],
+                "base": payload["base"],
+            }
+            return Response(201, {}, json.dumps(self.fork_pr_view(self.fork_prs[number])).encode())
+        found = re.fullmatch(f"/repos/{FORK}/actions/workflows/([^/]+)/dispatches", path)
+        if found and method == "POST":
+            self.dispatches.append((found.group(1), payload["ref"], payload["inputs"]))
+            return Response(204, {}, b"")
         if method == "GET" and path == f"/repos/{FORK}":
             return ok(self.fork)
         if method == "GET" and path == f"/repos/{FORK}/actions/permissions":
