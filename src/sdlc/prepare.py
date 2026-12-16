@@ -84,7 +84,13 @@ from sdlc.apply import Stopped, apply_unit
 from sdlc.branch import _changed, _message, _ok, branch_name, canonical_reasons
 from sdlc.dependabot import Unavailable
 from sdlc.dependabot import get as http_get
-from sdlc.prepare_record import DETAIL_LENGTH, FAILED_ATTEMPTS, TARGET_FIELDS, canonical_targets
+from sdlc.prepare_record import (
+    ACTIONS_APP,
+    DETAIL_LENGTH,
+    FAILED_ATTEMPTS,
+    TARGET_FIELDS,
+    canonical_targets,
+)
 from sdlc.subject import SubjectError, _git, github_url
 
 INTEGRATED = "integrated"
@@ -235,6 +241,10 @@ CI_BLAMED = (
 TRIAL = "sdlc/trial"
 TRIAL_UNREAD = "sdlc/trial couldn't be read, so whether a search is under way isn't known: {error}"
 PREFIX_UNREAD = "a prefix's CI between the passing and the failing one couldn't be read"
+SCAN_UNREAD = (
+    "the scanned commit's CI on the subject couldn't be read, so whether it passes the failing "
+    "checks isn't known"
+)
 TRIAL_NOT_MOVED = "sdlc/trial couldn't be moved to the prefix to test: {error}"
 REPAIR_SEARCH = "{detail}; the search for the unit that breaks CI starts with the next run"
 UNEXPECTED_REPAIR = (
@@ -516,6 +526,12 @@ class _State:
             return None
         return group
 
+    def blamable(self, name: str, targets: list[dict], reasons: list[str]) -> bool:
+        """Whether the found group the search blamed is the unit's, with the same targets and
+        reasons: a marker remembers what was blamed, never a change that wasn't built."""
+        groups = self.found.groups if self.found is not None else []
+        return any(_same(g, name, targets, reasons) for g in groups)
+
     def carriable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit carries onto the new scanned commit: the unit's, with the
         same targets and reasons, on a branch found for an earlier scanned commit."""
@@ -777,21 +793,30 @@ def _search_plan(
             for u, c, r in zip(units, tops, results, strict=True)
         ]
 
+    repaired = units[-1] == integration_branch.NAME
+    due = repaired or not fork_ci.repairable(ci_record)
+    unread = [search.UNKNOWN] * (len(tops) - 1) + [search.FAILS]
     try:
         trial = branch.fork_head(checkout, run.fork.url, TRIAL)
     except SubjectError as error:
-        results = [search.UNTESTED] * (len(tops) - 1) + [search.FAILS]
-        reason = _detail(TRIAL_UNREAD.format(error=error), run)
-        return _Plan(
-            found.tip, failing, prefixes(results), search.Step(search.UNKNOWN), None, reason
-        )
-    repaired = units[-1] == integration_branch.NAME
-    if not (repaired or trial in tops or not fork_ci.repairable(ci_record)):
+        if due:
+            trial = None
+        else:  # whether a search is under way, which stops the repair, isn't known
+            reason = _detail(TRIAL_UNREAD.format(error=error), run)
+            unknown = search.Step(search.UNKNOWN)
+            return _Plan(found.tip, failing, prefixes(unread), unknown, None, reason)
+    if not (due or trial in tops):
         return None
+    if ci_record.get("base", {}).get("state") == "unknown":
+        # The scanned commit counts as passing the failing checks only as far as its CI says
+        # they aren't pre-existing: unread, nothing below the first prefix is known.
+        unknown = search.Step(search.UNKNOWN)
+        return _Plan(found.tip, failing, prefixes(unread), unknown, trial, SCAN_UNREAD)
+    actions = {r["name"] for r in ci_record["check_runs"] if r.get("app") == ACTIONS_APP}
     results = []
     for top in tops[:-1]:
         prefix, _, _ = fork_ci.read_ci(run.fork.repository, top, run.read_token, get=run.get)
-        results.append(search.result(prefix, failing))
+        results.append(search.result(prefix, failing, actions))
     results.append(search.FAILS)  # the tip, which failed them
     step = search.next_step(results, tops.index(trial) if trial in tops else None)
     reason = PREFIX_UNREAD if step.state == search.UNKNOWN else None
@@ -872,6 +897,10 @@ def _searched(
         return {"search": record | {"reason": plan.reason or PREFIX_UNREAD}}
     record["testing"] = plan.prefixes[plan.step.index]
     if plan.step.state == search.PENDING:
+        if record["testing"]["result"] == search.UNTESTED:
+            # Moved there, and no CI yet: its PR inside the fork may never have been opened.
+            opened = _fork_pr_of(run, TRIAL)
+            return {"search": record | {"trial_pr": opened}}
         return {"search": record}
     why = _move_trial(checkout, run, record["testing"]["commit"], plan.trial, test=True)
     if isinstance(why, str):
@@ -899,7 +928,7 @@ def _move_trial(
     try:
         if not test:
             deliver.close_fork_pr(run.verified_fork(), TRIAL, run.machine_token, send=run.send)
-        elif not run.recheck(checkout, to):
+        if to != run.scan["subject"]["commit"] and not run.recheck(checkout, to):
             return TRIAL_NOT_MOVED.format(error="the fork's guard isn't met for its workflows")
         if to != lease:
             run.push(checkout, TRIAL, to, lease)
@@ -1198,8 +1227,13 @@ def _classified(run: Run, read: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fork_pr(run: Run, *, renew: bool = False) -> dict[str, Any]:
+    return _fork_pr_of(run, integration_branch.BRANCH, renew=renew)
+
+
+def _fork_pr_of(run: Run, ref: str, *, renew: bool = False) -> dict[str, Any]:
+    """The PR inside the fork from `ref` into sdlc/base, opened when there is none."""
     try:
-        link, action = run.open_fork_pr(integration_branch.BRANCH, renew=renew)
+        link, action = run.open_fork_pr(ref, renew=renew)
     except deliver.PushRefused:
         return {"state": "not_attempted"}
     except deliver.DeliveryError as error:
@@ -1277,7 +1311,7 @@ def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:
     for entry in entries:
         outcome = entry["outcome"]
         passing = outcome in (DEFERRED, VERIFY_UNKNOWN, REFUSALS_UNKNOWN) or (
-            outcome in (APPLY_FAILED, CHECK_FAILED, VERIFY_FAILED, HELD)
+            outcome in (APPLY_FAILED, CHECK_FAILED, VERIFY_FAILED, CI_FAILED, HELD)
             and (entry.get("marker") or {}).get("state") != "pushed"
         )
         targets = _targets(entry)
@@ -1366,7 +1400,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
             "marker": earlier.record(),
         }
 
-    if name == state.culprit:
+    if name == state.culprit and state.blamable(name, targets, unit["reasons"]):
         return _blamed(checkout, run, entry, unit, lease, state)
     group = state.keepable(name, targets, unit["reasons"])
     if group is not None:

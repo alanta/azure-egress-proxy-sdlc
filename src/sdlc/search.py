@@ -36,9 +36,14 @@ def failing_set(ci_record: dict[str, Any]) -> list[str]:
     return [c["name"] for c in ci_record.get("failed_checks", []) if c["base"] != "pre_existing"]
 
 
-def result(read: dict[str, Any], failing: list[str]) -> str:
+def result(
+    read: dict[str, Any], failing: list[str], actions: set[str] | frozenset = frozenset()
+) -> str:
     """A prefix's result against the failing set, from its commit's CI as `ci.read` gives it
-    (the latest run of each name)."""
+    (the latest run of each name). `actions` are the failing checks the tip ran as GitHub
+    Actions jobs: one of those absent from a CI that completed didn't run, as a path-gated job,
+    and passes; another app's check may report later, so its absence leaves the prefix
+    untested."""
     runs = read["check_runs"]
     if read["state"] == "unknown" and not runs and ci.NO_RUNS not in read.get("reason", ""):
         return UNKNOWN  # its CI couldn't be read
@@ -51,7 +56,7 @@ def result(read: dict[str, Any], failing: list[str]) -> str:
         or any(r["status"] != "completed" for r in named.values())
     ):
         return PENDING
-    if not runs:
+    if not runs or any(n not in named and n not in actions for n in failing):
         return UNTESTED
     return PASSES
 

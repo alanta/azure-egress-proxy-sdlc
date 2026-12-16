@@ -12,7 +12,7 @@ from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 
-from sdlc import ci, prepare, prepare_report, search
+from sdlc import ci, deliver, prepare, prepare_report, search
 from sdlc.search import FAILS, PASSES, PENDING, UNKNOWN, UNTESTED
 
 
@@ -48,7 +48,12 @@ AIKIDO = "Aikido Security"
     ],
 )
 def test_a_prefix_is_judged_against_the_failing_checks(read, result):
-    assert search.result(read, FAILING) == result
+    assert search.result(read, FAILING, set(FAILING)) == result
+
+
+def test_another_apps_check_absent_from_a_prefix_leaves_it_untested():
+    # It may report after the Actions runs completed.
+    assert search.result(ci_of(("Lint workflows", "completed", "success")), [AIKIDO]) == UNTESTED
 
 
 def test_four_units_with_the_second_breaking_take_two_rounds_and_blame_the_second():
@@ -150,7 +155,10 @@ def test_a_search_tests_a_prefix_then_blames_the_unit_that_breaks_ci(
     assert on_fork(fork_path, "sdlc/trial") == tops[0]
     # Its result decides.
     conclusion = "failure" if breaking == UNIT else "success"
-    github.check_runs[(FORK, tops[0])] = [check_run(BUILD, conclusion, number=71)]
+    github.check_runs[(FORK, tops[0])] = [
+        check_run(BUILD, conclusion, number=71),
+        check_run(AIKIDO, "success", number=72, app={"slug": "aikido"}),
+    ]
     record = run_whole(repo, fork_path, github, scan, verifier=verifier, runner=fake)
     found = record["integration"]["search"]
     assert found["state"] == "found" and found["culprit"] == breaking
@@ -239,3 +247,75 @@ def test_nothing_is_searched_for_a_branch_of_an_earlier_scanned_commit(repos, ch
     assert "search" not in record["integration"]
     assert [u["joined"] for u in record["units"]] == ["carried"]
     assert prepare.CI_FAILED not in [u["outcome"] for u in record["units"]]
+
+
+def aikido_alone(repo, fork_path, github, verifier, scan=None):
+    """A first run's tip, whose CI then failed on Aikido's check alone, which no repair can
+    read: the search starts at once."""
+    record = run_whole(repo, fork_path, github, scan or scan_of(repo), verifier=verifier)
+    tip = record["integration"]["tip"]
+    github.check_runs[(FORK, tip)] = [
+        check_run(AIKIDO, "failure", number=50, app={"slug": "aikido"})
+    ]
+    return tip
+
+
+def test_an_unread_scanned_commit_blames_nothing(repos, checked, verifier):
+    from sdlc.dependabot import Response
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    aikido_alone(repo, fork_path, github, verifier)
+    github.read_fail[f"/repos/{SUBJECT}/commits"] = Response(500, {}, b"{}")
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = record["integration"]["search"]
+    assert found["state"] == "unknown" and found["reason"] == prepare.SCAN_UNREAD
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and "marker" not in unit
+
+
+def test_a_culprit_whose_targets_changed_isnt_blamed(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    aikido_alone(repo, fork_path, github, verifier)
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo, version="3.14-alpine"), verifier=verifier
+    )
+    assert "search" not in record["integration"]
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and unit["joined"] == "built"
+
+
+def test_a_culprit_whose_marker_wasnt_pushed_leaves_the_forks_branch(
+    repos, checked, verifier, monkeypatch
+):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = aikido_alone(repo, fork_path, github, verifier)
+    real = prepare.Run.push
+
+    def refusing(self, checkout, branch, head, lease):
+        if branch == f"sdlc/{UNIT}":
+            raise deliver.LeaseRefused("the branch moved")
+        return real(self, checkout, branch, head, lease)
+
+    monkeypatch.setattr(prepare.Run, "push", refusing)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    [unit] = record["units"]
+    assert unit["outcome"] == "ci_failed" and unit["marker"]["state"] == "failed"
+    assert record["integration"]["push"]["state"] == "left"
+    assert on_fork(fork_path, "sdlc/integration") == tip
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_prefix_under_test_gets_its_pr_inside_the_fork_while_it_waits(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan, tops = two_units_failing(repo, fork_path, github, verifier)
+    run_whole(repo, fork_path, github, scan, verifier=verifier)
+    [trial_pr] = [pr for pr in github.fork_prs.values() if pr["head"] == "sdlc/trial"]
+    trial_pr["state"] = "closed"  # someone closed it, or it failed to open
+    record = run_whole(repo, fork_path, github, scan, verifier=verifier)
+    found = record["integration"]["search"]
+    assert found["state"] == "pending" and found["trial_pr"]["state"] == "opened"
+    assert on_fork(fork_path, "sdlc/trial") == tops[0]
