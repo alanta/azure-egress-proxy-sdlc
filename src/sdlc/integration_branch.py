@@ -9,7 +9,11 @@ scanned commit; `Sdlc-Targets`; `Sdlc-Reasons`; `Sdlc-Repair`; `Sdlc-Step`):
 - `Sdlc-Derived`: the derived targets of the unit's change as it stands after the commit, each
   with the go directive raise it follows, as the host's check worked them out;
 - `Sdlc-Review`: every reason the change, as it stands after the commit, needs review, as the
-  host worked them out from the unit, its steps and its check.
+  host worked them out from the unit, its steps and its check;
+- `Sdlc-Rules`: the version of the gate rules the commit was judged by (`RULES`): the
+  copy-back's, the check's and the footprint's. A group whose commits name another version, or
+  none, as a branch written before the trailer, is neither kept nor carried, but built again,
+  so that a rule made stricter judges it too (design decision 15).
 
 Only the host writes them, after its own check of the change (`stamp`), so a kept group, which
 isn't checked again (decision 7), still gives the record and the release PR its derived
@@ -54,7 +58,13 @@ FORK_REF = f"{branch.FORK_REF}{NAME}"
 UNIT = "Sdlc-Unit"
 DERIVED_KEY = "Sdlc-Derived"
 REVIEW = "Sdlc-Review"
-KEYS = (UNIT, *branch.KEYS, DERIVED_KEY, REVIEW)
+RULES_KEY = "Sdlc-Rules"
+KEYS = (UNIT, *branch.KEYS, DERIVED_KEY, REVIEW, RULES_KEY)
+# The version of the gate rules: bump it whenever a rule of the copy-back (`agent`), the check
+# (`check`) or the footprint (`footprint`) changes, so that no kept or carried group escapes
+# it. A commit without `Sdlc-Rules` was judged by version 1.
+RULES = 2
+UNVERSIONED = 1
 
 # Step fields no trailer holds: whether this run took it and the files it changed, which come
 # from the commit; what the sandbox's proxy refused, which stays in the run's record; the
@@ -81,6 +91,7 @@ class Group:
     steps: list[dict[str, Any]]  # oldest first, as record steps with this_run false
     derived: list[dict[str, Any]]  # of the change as it stands at the group's top
     review: list[dict[str, Any]]  # of the change as it stands at the group's top
+    rules: int | None = None  # the gate rules' version all its commits name, else None
 
     @property
     def top(self) -> str:
@@ -189,6 +200,7 @@ def message(
         f"{branch.STEP}: {_line(recorded)}",
         f"{DERIVED_KEY}: {_line(canonical_derived(derived))}",
         f"{REVIEW}: {_line(canonical_review(review))}",
+        f"{RULES_KEY}: {RULES}",
     ]
     first = next((line.strip() for line in subject.splitlines() if line.strip()), f"sdlc {unit}")
     return f"{first}\n\n" + "\n".join(trailers)
@@ -211,11 +223,16 @@ def parse(text: str) -> dict[str, Any]:
         if value != value.strip() or not value:
             raise ValueError(f"{key} isn't in canonical form")
         values[key] = value
-    missing = [k for k in KEYS if k not in values]
+    # A commit written before `Sdlc-Rules` has every other trailer.
+    expected = [k for k in KEYS if k != RULES_KEY or RULES_KEY in values]
+    missing = [k for k in expected if k not in values]
     if missing:
         raise ValueError(f"missing {', '.join(missing)}")
-    if [line.partition(": ")[0] for line in lines] != list(KEYS):
+    if [line.partition(": ")[0] for line in lines] != expected:
         raise ValueError("the trailers aren't in their order")
+    rules = values.get(RULES_KEY, str(UNVERSIONED))
+    if not rules.isascii() or not rules.isdigit() or str(int(rules)) != rules or int(rules) < 1:
+        raise ValueError(f"{RULES_KEY} isn't a version of the gate rules")
 
     unit = values[UNIT]
     if unit != NAME and not _valid(unit, "unit_name"):
@@ -277,6 +294,7 @@ def parse(text: str) -> dict[str, Any]:
         "step": step,
         "derived": derived,
         "review": review,
+        "rules": int(rules),
     }
 
 
@@ -391,6 +409,7 @@ def _group(checkout: Path, commits: list[tuple[str, dict[str, Any]]]) -> Group:
         steps=steps,
         derived=top["derived"],
         review=top["review"],
+        rules=top["rules"] if all(p["rules"] == top["rules"] for _, p in commits) else None,
     )
 
 

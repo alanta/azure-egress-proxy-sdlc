@@ -9,6 +9,8 @@ from sdlc import branch, integration_branch
 from sdlc.integration_branch import (
     DERIVED_KEY,
     REVIEW,
+    RULES,
+    RULES_KEY,
     UNIT,
     Integration,
     IntegrationError,
@@ -341,6 +343,14 @@ def test_upstream_text_cant_add_a_trailer():
         lambda t: t.replace(f"{UNIT}: x\n", ""),
         lambda t: t + "\nSdlc-Extra: 1",
         lambda t: t.replace('"kind":"applier"', '"kind":"applier","budget_usd":1'),
+        lambda t: t.replace(f"{RULES_KEY}: {RULES}", f"{RULES_KEY}: 0{RULES}"),
+        lambda t: t.replace(f"{RULES_KEY}: {RULES}", f"{RULES_KEY}: 0"),
+        lambda t: t.replace(f"{RULES_KEY}: {RULES}", f"{RULES_KEY}: two"),
+        lambda t: t.replace(f"{RULES_KEY}: {RULES}", f"{RULES_KEY}: \u0662"),
+        lambda t: t + f"\n{RULES_KEY}: {RULES}",
+        lambda t: t.replace(
+            f"{REVIEW}: []\n{RULES_KEY}: {RULES}", f"{RULES_KEY}: {RULES}\n{REVIEW}: []"
+        ),
     ],
 )
 def test_parse_refuses_any_other_form(change):
@@ -348,6 +358,15 @@ def test_parse_refuses_any_other_form(change):
     parse(text)
     with pytest.raises(ValueError):
         parse(change(text))
+
+
+def test_a_commit_names_the_gate_rules_it_was_judged_by():
+    text = message("Apply x", "x", APPLY, "a" * 40, DOCKER, ["batch"], False, [], [])
+    assert text.endswith(f"\n{RULES_KEY}: {RULES}")
+    assert parse(text)["rules"] == RULES
+    # A commit written before the trailer was judged by the first version.
+    earlier = text.removesuffix(f"\n{RULES_KEY}: {RULES}")
+    assert parse(earlier)["rules"] == 1 < RULES
 
 
 def test_review_reasons_are_canonical_and_unique():

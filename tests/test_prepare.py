@@ -1464,6 +1464,28 @@ def test_a_carried_agent_step_is_judged_again_by_the_copy_backs_rules(
     assert unit["joined"] == joined and len(fake.calls) == agent_calls
 
 
+@pytest.mark.parametrize("move_main", [False, True], ids=["kept", "carried"])
+def test_a_group_judged_by_other_gate_rules_is_built_again(
+    repos, checked, verifier, monkeypatch, move_main
+):
+    """A group whose trailers name another version of the gate rules is neither kept nor
+    carried: a rule made stricter since judges it too (decision 15)."""
+    repo, fork_path = repos
+    scan = scan_of(repo, nginx=True)
+    run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    if move_main:
+        moved(repo)
+        scan = scan_of(repo, nginx=True)
+    monkeypatch.setattr(integration_branch, "RULES", integration_branch.RULES + 1)
+    checks = len(checked["heads"])
+    units = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    assert [u["joined"] for u in units] == ["built", "built"]
+    assert len(checked["heads"]) == checks + 2
+    # Built again, its groups name this version, and the next run keeps them.
+    again = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    assert [u["joined"] for u in again] == ["kept", "kept"]
+
+
 def test_a_kept_breaking_unit_needs_no_agent(repos, checked, verifier):
     from test_agent import Fake
 

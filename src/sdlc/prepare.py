@@ -11,8 +11,11 @@ commit. For each selected unit, in the selection's order:
 - a unit whose group is at the bottom of the branch the run found on the fork, for the same
   scanned commit, targets and reasons, keeps it without checking or verifying it again; on a
   branch found for an earlier scanned commit, its group is carried: picked onto the state so
-  far, then checked and verified as a new change, and built from scratch when it can't be
-  (decision 7). A branch that can't be read keeps nothing;
+  far, its agent steps judged again by the copy-back's rules on the commit each is now built
+  on (`agent.judge_commit`), then checked and verified as a new change, and built from scratch
+  when it can't be (decision 7, decision 15). A group whose trailers name another version of
+  the gate rules (`integration_branch.RULES`) is neither kept nor carried. A branch that can't
+  be read keeps nothing;
 - a breaking unit the run can't give the agent is deferred, without a marker: beyond
   `--max-agent-units`, not among the units the run names, or with less of the run's agent cap
   left than a step needs (decision 11);
@@ -521,8 +524,9 @@ class _State:
 
     def keepable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit keeps: the next one from the bottom, found for the same
-        scanned commit, when it is the unit's with the same targets and reasons and sits on
-        the state so far. None when there is none."""
+        scanned commit, when it is the unit's with the same targets and reasons, sits on the
+        state so far, and was judged by this version of the gate rules. None when there is
+        none."""
         found = self.found
         if found is None or found.base != self.scanned or self.kept >= len(found.groups):
             return None
@@ -530,7 +534,7 @@ class _State:
         below = found.groups[self.kept - 1].top if self.kept else found.base
         if below != self.built_on or not _same(group, name, targets, reasons):
             return None
-        return group
+        return group if group.rules == integration_branch.RULES else None
 
     def blamable(self, name: str, targets: list[dict], reasons: list[str]) -> bool:
         """Whether the found group the search blamed is the unit's, with the same targets and
@@ -540,11 +544,13 @@ class _State:
 
     def carriable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit carries onto the new scanned commit: the unit's, with the
-        same targets and reasons, on a branch found for an earlier scanned commit."""
+        same targets and reasons, on a branch found for an earlier scanned commit, judged by
+        this version of the gate rules."""
         found = self.found
         if found is None or found.base == self.scanned:
             return None
-        return next((g for g in found.groups if _same(g, name, targets, reasons)), None)
+        group = next((g for g in found.groups if _same(g, name, targets, reasons)), None)
+        return group if group is not None and group.rules == integration_branch.RULES else None
 
 
 def _same(group: integration_branch.Group, name: str, targets: list[dict], reasons: list[str]):
@@ -1007,6 +1013,8 @@ def _found_repair(
     if state.culprit == integration_branch.NAME:
         return None  # the search blamed it
     group, below = found.groups[-1], found.groups[:-1]
+    if group.rules != integration_branch.RULES:
+        return None  # judged by other gate rules: dropped, and repaired again if CI fails
     joined = [e for e in entries if e["outcome"] == INTEGRATED]
     if [e["name"] for e in joined] != [g.unit for g in below]:
         return None
