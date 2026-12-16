@@ -625,6 +625,19 @@ def a_permissions_escalation(r):
             "agent is listed exactly when it holds",
         ),
         (
+            "a review without the modules its check adds transitively",
+            lambda r: unit(r, "actions-minor-patch")["check"]["transitive_changes"].append(
+                {
+                    "dependency": "gosum:.github/workflows/ci.yml:golang.org/x/sync",
+                    "name": "golang.org/x/sync",
+                    "file": ".github/workflows/ci.yml",
+                    "from": None,
+                    "to": "v0.10.0",
+                }
+            ),
+            "not the modules its check adds transitively",
+        ),
+        (
             "a review without the pseudo-version target",
             lambda r: unit(r, "go-proxy")["review"].pop(2),
             "not the unit's pseudo-version targets",

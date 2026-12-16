@@ -675,5 +675,8 @@ def _derived(targets: list[dict[str, Any]]) -> list[str]:
 
 
 def _evidence(reason: dict[str, Any]) -> str:
+    if reason["kind"] == "transitive_modules":
+        modules = reason["modules"]
+        return f"review: supply chain ({count(len(modules), 'module')}: {', '.join(modules)})"
     detail = reason.get("path") or reason.get("dependency")
     return f"{reason['kind']} ({detail})" if detail else reason["kind"]

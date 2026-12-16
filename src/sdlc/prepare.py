@@ -78,6 +78,7 @@ from sdlc import (
     fork_guard,
     integration_branch,
     marker,
+    prepare_record_v2,
     search,
     verify,
     verify_policy,
@@ -94,6 +95,7 @@ from sdlc.prepare_record import (
     TARGET_FIELDS,
     canonical_targets,
 )
+from sdlc.report import count as counted
 from sdlc.subject import SubjectError, _git, github_url
 
 INTEGRATED = "integrated"
@@ -1910,8 +1912,9 @@ def _join(checkout: Path, entry: dict[str, Any], state: _State) -> dict[str, Any
 
 def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """Each reason the unit's change needs review (decision 10): a breaking unit, an agent's
-    step, a Go directive raise, a pseudo-version target and each path the diff policy flags,
-    in the integration branch's canonical order."""
+    step, a Go directive raise, a pseudo-version target, each path the diff policy flags, and
+    the modules it adds transitively, listed for review rather than held (the maintainer's
+    decision 5), in the integration branch's canonical order."""
     reasons: list[dict[str, Any]] = []
     if entry["breaking"]:
         reasons.append({"kind": "breaking"})
@@ -1926,6 +1929,9 @@ def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
         if t.get("pseudo_version")
     ]
     reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
+    modules = prepare_record_v2.added_modules(checked)
+    if modules:
+        reasons.append({"kind": "transitive_modules", "modules": modules})
     return integration_branch.canonical_review(reasons)
 
 
@@ -2275,6 +2281,18 @@ def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict
 
 
 def _evidence(reason: dict[str, Any]) -> str:
+    """A review reason as the escalation's evidence. A pseudo-version target is said to pin a
+    commit, which holds for every one; whether no tagged release reaches a fix is the release
+    PR's to say (decision 2). The modules a change adds transitively are listed under "review:
+    supply chain", with their count (the maintainer's decision 5)."""
+    if reason["kind"] == "transitive_modules":
+        modules = reason["modules"]
+        return (
+            f"review: supply chain: adds {counted(len(modules), 'module')} transitively: "
+            + ", ".join(modules)
+        )
+    if reason["kind"] == "pseudo_version":
+        return f"pseudo_version: {reason['dependency']} pins a commit"
     detail = reason.get("path") or reason.get("dependency")
     return f"{reason['kind']}: {detail}" if detail else reason["kind"]
 

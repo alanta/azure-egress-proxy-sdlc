@@ -71,7 +71,14 @@ UNVERSIONED = 1
 # derived targets an applier step moved, which `Sdlc-Derived` holds as the check found them;
 # and the budget a step of this run was given.
 NOT_RECORDED = (*branch.DERIVED, "derived_targets")
-REVIEW_ORDER = ("breaking", "agent", "directive_raise", "pseudo_version", "path")
+REVIEW_ORDER = (
+    "breaking",
+    "agent",
+    "directive_raise",
+    "pseudo_version",
+    "path",
+    "transitive_modules",
+)
 AGENT_REVIEW = {"kind": "agent"}
 
 

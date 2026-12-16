@@ -456,11 +456,34 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
         paths = {r["path"] for r in unit["review"] if r["kind"] == "path"}
         if paths != set(check["review_paths"]):
             problems.append(f"{path}.review: not the paths its check flags")
+        modules = [r["modules"] for r in unit["review"] if r["kind"] == "transitive_modules"]
+        if modules != ([added_modules(check)] if added_modules(check) else []):
+            problems.append(f"{path}.review: not the modules its check adds transitively")
     return problems
 
 
+# The ecosystem of a transitive entry, by its id's prefix: a lock file's package, a go.sum
+# module, or a go.mod requirement.
+TRANSITIVE_ECOSYSTEMS = {"locked": "nuget", "gosum": "go", "gomod": "go"}
+
+
+def added_modules(check: dict[str, Any]) -> list[str]:
+    """The modules a change adds transitively (the maintainer's decision 5): each transitive
+    entry the check accepts without a `from`, once per ecosystem and name, so a module in
+    go.mod and go.sum counts once; as `ecosystem:name`, sorted."""
+    return sorted(
+        {
+            f"{TRANSITIVE_ECOSYSTEMS.get(prefix, prefix)}:{moved['name']}"
+            for moved in check.get("transitive_changes", [])
+            if moved["from"] is None
+            for prefix in [moved["dependency"].split(":", 1)[0]]
+        }
+    )
+
+
 def _review_key(reason: dict[str, Any]) -> tuple[str, str]:
-    return reason["kind"], reason.get("path") or reason.get("dependency") or ""
+    detail = reason.get("path") or reason.get("dependency") or ",".join(reason.get("modules", []))
+    return reason["kind"], detail
 
 
 def _integration_problems(record: dict[str, Any]) -> list[str]:

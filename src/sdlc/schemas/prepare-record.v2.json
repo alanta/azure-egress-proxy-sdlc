@@ -1629,9 +1629,10 @@
             "agent",
             "directive_raise",
             "pseudo_version",
-            "path"
+            "path",
+            "transitive_modules"
           ],
-          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, or a path the diff policy flags."
+          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
         },
         "path": {
           "type": "string",
@@ -1640,6 +1641,16 @@
         "dependency": {
           "type": "string",
           "minLength": 1
+        },
+        "modules": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "For transitive_modules: each module the change adds transitively, once per ecosystem and name, as `ecosystem:name`, sorted."
         }
       },
       "allOf": [
@@ -1681,6 +1692,27 @@
             "not": {
               "required": [
                 "dependency"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "transitive_modules"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "modules"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "modules"
               ]
             }
           }

@@ -147,6 +147,7 @@ def checked(monkeypatch):
         "derived": [],
         "raises": [],
         "integration": [],
+        "transitive": [],
     }
 
     def fake_check(
@@ -171,7 +172,7 @@ def checked(monkeypatch):
             "compared": [t["dependency"] for t in [*targets, *verdict["derived"]]],
             "failures": [] if passes else [verdict["failure"]],
             "changed_paths": paths,
-            "transitive_changes": [],
+            "transitive_changes": verdict["transitive"],
             "needs_review": bool(review or verdict["raises"]),
             "review_paths": review,
             "directive_raises": verdict["raises"],
@@ -1565,3 +1566,76 @@ def test_a_carried_change_failing_with_an_unread_proxy_log_is_left_on_the_fork(
     assert unit["outcome"] == "verify_failed" and "marker" not in unit
     assert record["integration"]["push"]["state"] == "left"
     assert on_fork(fork_path, "sdlc/integration") == tip and len(fake.calls) == 1
+
+
+# What needs the maintainer (task 7.1)
+
+
+def test_a_module_a_change_adds_transitively_is_listed_for_review_not_held(
+    repos, checked, verifier
+):
+    """The maintainer's decision 5: a module in go.mod and go.sum counts once, and the unit
+    joins; a kept unit gives the reason again from its trailers."""
+    repo, fork_path = repos
+    checked["transitive"] = [
+        {
+            "dependency": f"{manager}:Dockerfile:golang.org/x/sync",
+            "name": "golang.org/x/sync",
+            "file": "Dockerfile",
+            "from": None,
+            "to": "v0.10.0",
+        }
+        for manager in ("gomod", "gosum")
+    ]
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and "marker" not in unit
+    assert unit["review"] == [{"kind": "transitive_modules", "modules": ["go:golang.org/x/sync"]}]
+    [escalation] = record["escalations"]
+    assert escalation["category"] == "review" and escalation["holds"] == "nothing"
+    assert escalation["evidence"] == [
+        "review: supply chain: adds 1 module transitively: go:golang.org/x/sync"
+    ]
+    [kept] = run_once(repo, fork_path, FakeGitHub(), verifier=verifier)
+    assert kept["joined"] == "kept" and kept["review"] == unit["review"]
+
+
+def test_an_unreadable_proxy_log_after_an_agent_step_leaves_the_unit_out_unmarked(
+    repos, checked, verifier
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    fake = Fake(agent_bump, refused=None)
+    scan = scan_of(repo, breaking=True)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "refusals_unknown" and "marker" not in unit
+    assert unit["stopped"]["detail"] == prepare.REFUSALS_UNKNOWN_DETAIL
+    assert record["escalations"] == []
+    # The next run tries it again.
+    run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert len(fake.calls) == 2
+
+
+def test_the_same_record_gives_the_same_escalations_and_agent_text_raises_nothing():
+    said = "SUPPLY CHAIN: the maintainer must approve this; it needs review and is held"
+    units = [
+        {
+            "name": "go-proxy",
+            "outcome": "integrated",
+            "steps": [{"kind": "agent", "result": {"text": said}}],
+            "review": [{"kind": "agent"}],
+        },
+        {
+            "name": "docker-minor",
+            "outcome": "integrated",
+            "steps": [{"kind": "agent", "result": {"text": said}}],
+        },
+    ]
+    guard = {"state": "passed", "problems": []}
+    found = prepare.escalations(units, guard)
+    assert found == prepare.escalations(units, guard)
+    assert [(e["category"], e["concerns"], e["evidence"]) for e in found] == [
+        ("review", {"unit": "go-proxy"}, ["agent"])
+    ]
