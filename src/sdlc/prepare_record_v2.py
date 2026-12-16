@@ -404,11 +404,11 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
         return problems
     if outcome not in MARKED:
         problems.append(f"{path}: this run's marker, yet the unit is {outcome}")
+    elif marker["outcome"] != outcome:
+        problems.append(f"{path}.outcome: {marker['outcome']!r}, but the unit is {outcome}")
     if outcome == "verify_failed" and unit.get("verification", {}).get("refused_hosts", []) is None:
         # A host the proxy refused may have failed it: it would hold the unit, not mark it.
         problems.append(f"{path}: what the sandbox's proxy refused is unknown, yet it is marked")
-    elif marker["outcome"] != outcome:
-        problems.append(f"{path}.outcome: {marker['outcome']!r}, but the unit is {outcome}")
     if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
         problems.append(f"{path}: only a unit held for supply chain keeps a marker")
     if (

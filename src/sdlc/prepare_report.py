@@ -555,10 +555,18 @@ INTEGRATION_REPAIRS = {
 }
 
 
+CARRIES = {
+    "failed": "and failed, so it was dropped",
+    "not_remembered": "with a result that may be transient, so the fork's branch is left",
+}
+
+
 def _integration_repair(repair: dict[str, Any]) -> list[str]:
     """The integration's repair: on the branch, how it joined; else what became of it."""
     if repair["state"] == "passed":
         said = INTEGRATION_REPAIRS[repair["joined"]]
+    elif "step" in repair and not repair["step"]["this_run"]:
+        said = f"carried from an earlier run, {CARRIES[repair['state']]}: {text(repair['detail'])}"
     else:
         said = REPAIRS_V2[repair["state"]].replace("the repaired change", "the repair")
         said += f": {text(repair['detail'])}"

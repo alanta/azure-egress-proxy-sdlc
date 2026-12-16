@@ -217,6 +217,10 @@ REPAIR_UNREAD_FAILURE = (
     "the repaired integration failed its verification, but what the sandbox's proxy refused "
     "couldn't be read; it isn't remembered, and the next run tries again"
 )
+UNEXPECTED_REPAIR = (
+    "an error nothing expected stopped the integration's repair ({error}); nothing of it is on "
+    "the branch"
+)
 REPAIR_NOT_CARRIED = "the integration's repair couldn't be carried onto the scanned commit: {why}"
 RELEASE_WORKFLOW = "release.yml"
 
@@ -551,7 +555,18 @@ def prepare_units(
     on_fork, check_runs = _on_fork(checkout, run, tip, integration["groups"], push, base_branch)
     integration |= on_fork
     if "repair" not in integration:
-        integration |= _repair_integration(checkout, run, entries, integration, check_runs)
+        attempt: dict[str, Any] = {}
+        try:
+            integration |= _repair_integration(
+                checkout, run, entries, integration, check_runs, attempt
+            )
+        except Exception as error:  # recorded for the repair, and the run fails
+            run.unexpected.append(integration_branch.NAME)
+            _start(checkout, integration["tip"])
+            if "failed_checks" in attempt:  # what the attempt got to, its agent step included
+                detail = UNEXPECTED_REPAIR.format(error=type(error).__name__)
+                kept = {k: v for k, v in attempt.items() if k not in ("state", "joined")}
+                integration["repair"] = kept | {"state": "not_remembered", "detail": detail}
     integration["releasable"] = {"value": False, "waits_for": _waits_for(integration)}
     return integration
 
@@ -723,7 +738,13 @@ def _found_repair(
         return {"state": "passed", "joined": "kept", "step": group.steps[0]}
     if any(e["joined"] != "carried" for e in joined):
         return None
-    return _carry_repair(checkout, run, state, group, joined)
+    try:
+        return _carry_repair(checkout, run, state, group, joined)
+    except Exception as error:  # recorded for the repair, and the run fails
+        run.unexpected.append(integration_branch.NAME)
+        _start(checkout, state.built_on)
+        detail = UNEXPECTED_REPAIR.format(error=type(error).__name__)
+        return {"state": "not_remembered", "step": group.steps[0], "detail": detail}
 
 
 def _carry_repair(
@@ -833,30 +854,37 @@ def _repair_integration(
     entries: list[dict[str, Any]],
     integration: dict[str, Any],
     check_runs: list[dict[str, Any]],
+    repair: dict[str, Any],
 ) -> dict[str, Any]:
     """The integration's one repair, when its CI definitely failed on a readable check that
     isn't pre-existing and the branch carries no repair (decision 9): the agent gets those
     checks' output and the others by name and group, works on the tip within the units'
     footprint together, and its change is checked (no dependency may change) and verified,
     then pushed, so that CI runs again. A repair that fails leaves nothing on the branch.
-    Returns what changes in the record's integration: nothing when no repair is due."""
+    Returns what changes in the record's integration: nothing when no repair is due. `repair`
+    is filled in as the attempt goes, so that an error nothing expected leaves what it got to."""
     ci, groups = integration.get("ci"), integration["groups"]
     if ci is None or ci["state"] != "failed" or groups[-1]["unit"] == integration_branch.NAME:
         return {}
-    eligible = fork_ci.repairable(ci)
-    if not eligible:
+    eligible = set(fork_ci.repairable(ci))
+    # The checks whose output the agent gets, as many as the prompt holds; the others go by
+    # name and group.
+    given = [r for r in check_runs if r["name"] in eligible and r["conclusion"] in fork_ci.FAILED][
+        : repairing.MAX_CHECKS
+    ]
+    if not given:
         return {}
-    repair: dict[str, Any] = {"failed_checks": eligible}
+    shown = {r["name"] for r in given}
+    repair["failed_checks"] = [r["name"] for r in given]
     deferred = run.withheld(integration_branch.NAME, INTEGRATION_NOT_GIVEN, INTEGRATION_UNITS_SPENT)
     if deferred is not None:
         return {"repair": repair | {"state": "deferred", "detail": deferred}}
     tip, scanned = integration["tip"], integration["scanned"]
     joined = [e for e in entries if e["outcome"] == INTEGRATED]
     inventory, _ = relocated(checkout, scanned, tip, run.scan["inventory"])
-    shown = set(eligible)
     output, read = repairing.failed_output(
         run.fork.repository,
-        [r for r in check_runs if r["name"] in shown],
+        given,
         run.read_token,
         get=run.get,
         tokens=run.tokens(),

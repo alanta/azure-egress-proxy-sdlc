@@ -7,13 +7,13 @@ import re
 import pytest
 from test_deliver import FORK, SUBJECT, FakeGitHub, git
 from test_fork_ci import check_run
-from test_prepare import UNIT, moved, on_fork, repair_fix, run_whole, scan_of
+from test_prepare import NGINX, UNIT, moved, on_fork, repair_fix, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 
-from sdlc import check, prepare
+from sdlc import check, deliver, prepare
 
 BUILD = "Build proxy image"
 LOG = "2026-12-05T10:00:00.0000000Z go build\n##[error] undefined: proxy.Dial\n"
@@ -278,3 +278,136 @@ def test_the_report_shows_the_integration_repair(repos, checked, verifier):
     report = prepare_report.render(record)
     assert "- Integration repair: made this run, checked and verified" in report
     assert f"  - failed checks whose output it got: {BUILD}" in report
+
+
+def repaired_tip(repo, fork_path, github, verifier, fake):
+    """The tip of a run that repaired the integration, and the tip it repaired."""
+    tip = failed_tip(repo, fork_path, github, verifier)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    assert record["integration"]["repair"]["state"] == "passed"
+    return record["integration"]["tip"], tip
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_new_unit_on_the_same_scan_drops_the_repair(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(repair_fix)
+    repaired_tip(repo, fork_path, github, verifier, fake)
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo, nginx=True), verifier=verifier, runner=fake
+    )
+    integration = record["integration"]
+    assert [u["joined"] for u in record["units"]] == ["kept", "built"]
+    assert "repair" not in integration and len(fake.calls) == 1
+    assert [g["unit"] for g in integration["groups"]] == [UNIT, NGINX]
+    tip = integration["tip"]
+    assert on_fork(fork_path, "sdlc/integration") == tip
+    assert "fix.txt" not in git(fork_path, "ls-tree", "--name-only", tip)
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_unit_below_the_repair_left_out_for_now_leaves_the_forks_branch(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(repair_fix)
+    repaired, _ = repaired_tip(repo, fork_path, github, verifier, fake)
+    moved(repo)
+    verifier.judge = lambda path: "unknown"
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    integration = record["integration"]
+    assert [u["outcome"] for u in record["units"]] == ["verify_unknown"]
+    assert "repair" not in integration and integration["push"]["state"] == "left"
+    assert on_fork(fork_path, "sdlc/integration") == repaired
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_repaired_tip_the_fork_refuses_stays_off_the_fork(repos, checked, verifier, monkeypatch):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = failed_tip(repo, fork_path, github, verifier)
+    real = prepare.Run.push
+
+    def refusing(self, checkout, branch, head, lease):
+        if branch == "sdlc/integration" and lease == tip:
+            raise deliver.LeaseRefused("the branch moved")
+        return real(self, checkout, branch, head, lease)
+
+    monkeypatch.setattr(prepare.Run, "push", refusing)
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, runner=Fake(repair_fix)
+    )
+    integration = record["integration"]
+    assert integration["repair"]["state"] == "passed"
+    assert integration["push"]["state"] == "refused"
+    assert integration["dry_run"]["state"] == "not_started"
+    assert on_fork(fork_path, "sdlc/integration") == tip
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_only_as_many_checks_as_the_prompt_holds_are_named_as_given(repos, checked, verifier):
+    from test_agent import Fake
+
+    from sdlc import repair as repairing
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)["integration"]["tip"]
+    names = [f"Check {i:02}" for i in range(repairing.MAX_CHECKS + 2)]
+    failing_ci(github, repo, tip, *names)
+    fake = Fake(repair_fix)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    assert record["integration"]["repair"]["failed_checks"] == names[: repairing.MAX_CHECKS]
+    failure = prompt_data(fake, "failure")
+    assert [c["name"] for c in failure["failed_checks"]] == names[: repairing.MAX_CHECKS]
+    assert {"name": names[-1], "group": "new or base unknown"} in failure["other_failed_checks"]
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_an_unexpected_error_in_the_repair_is_recorded_and_fails_the_run(
+    repos, checked, verifier, monkeypatch
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = failed_tip(repo, fork_path, github, verifier)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(prepare, "_stamp_repair", broken)
+    runs = []
+    fake = Fake(repair_fix)
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake, runs=runs
+    )
+    repair = record["integration"]["repair"]
+    assert repair["state"] == "not_remembered" and "RuntimeError" in repair["detail"]
+    # The agent's step, paid for, stays in the record.
+    assert repair["step"]["this_run"] is True and len(fake.calls) == 1
+    assert "boom" not in repair["detail"] and runs[0].unexpected == ["integration"]
+    assert record["integration"]["tip"] == tip and on_fork(fork_path, "sdlc/integration") == tip
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_the_report_says_a_carried_repair_that_failed_was_carried(repos, checked, verifier):
+    from test_agent import Fake
+
+    from sdlc import prepare_report
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(repair_fix)
+    repaired_tip(repo, fork_path, github, verifier, fake)
+    moved(repo)
+    verifier.judge = lambda path: "failed" if (path / "fix.txt").exists() else "passed"
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    report = prepare_report.render(record)
+    assert "- Integration repair: carried from an earlier run, and failed" in report
