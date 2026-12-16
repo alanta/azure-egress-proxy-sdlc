@@ -247,6 +247,11 @@ SCAN_UNREAD = (
 )
 TRIAL_NOT_MOVED = "sdlc/trial couldn't be moved to the prefix to test: {error}"
 REPAIR_SEARCH = "{detail}; the search for the unit that breaks CI starts with the next run"
+WAITS_UNIT = "A unit on the integration: none joined it this run."
+WAITS_PUSH = "The integration's tip on the fork: its push was {push}."
+WAITS_CI = "The subject's CI on the integration's tip to pass: it is {state}"
+WAITS_FAILED = "The subject's CI on the integration's tip failed: {checks}"
+WAITS_DRY_RUN = "The release dry run on the integration's tip to pass: it is {state}"
 UNEXPECTED_REPAIR = (
     "an error nothing expected stopped the integration's repair ({error}); nothing of it is on "
     "the branch"
@@ -612,21 +617,44 @@ def prepare_units(
                 kept = {k: v for k, v in attempt.items() if k not in ("state", "joined")}
                 integration["repair"] = kept | {"state": "not_remembered", "detail": detail}
     integration |= _searched(checkout, run, plan, integration, entries)
-    integration["releasable"] = {"value": False, "waits_for": _waits_for(integration)}
+    integration["releasable"] = releasable(integration)
     return integration
 
 
-def _waits_for(integration: dict[str, Any]) -> list[str]:
+def releasable(integration: dict[str, Any]) -> dict[str, Any]:
+    """Whether the integration is releasable (decision 10): a unit on it, its tip on the fork,
+    CI on that tip complete without a failure, the release dry run on it passed, and no failure
+    that blocks the release. Anything pending or unknown makes it not releasable; what it waits
+    for, or what blocks it, is said in the order of those conditions."""
     if not any(g["unit"] != integration_branch.NAME for g in integration["groups"]):
-        return ["A unit on the integration: none joined it this run."]
-    blocking = [
-        f"{fork_ci.blocking_text(name)}, and blocks the release"
-        for name in fork_ci.blocking(integration.get("ci"))
-    ]
-    return [
-        *blocking,
-        "The subject's CI and the release dry run on the integration's tip on the fork.",
-    ]
+        return {"value": False, "waits_for": [WAITS_UNIT]}
+    tip, push = integration["tip"], integration["push"]
+    if push["state"] not in ("pushed", "not_needed"):
+        said = push["state"].replace("_", " ")
+        return {"value": False, "waits_for": [WAITS_PUSH.format(push=said)]}
+    waits: list[str] = []
+    ci_record = integration.get("ci")
+    if ci_record is None or ci_record["head"] != tip:
+        waits.append(WAITS_CI.format(state="not read on it yet"))
+    else:
+        waits += [
+            f"{fork_ci.blocking_text(name)}, and blocks the release"
+            for name in fork_ci.blocking(ci_record)
+        ]
+        if ci_record["state"] == "failed":
+            others = [c["name"] for c in ci_record["failed_checks"] if c["base"] != "pre_existing"]
+            if others:
+                waits.append(WAITS_FAILED.format(checks=", ".join(others)))
+        elif ci_record["state"] != "passed":
+            reason = f": {ci_record['reason']}" if ci_record.get("reason") else ""
+            waits.append(WAITS_CI.format(state=ci_record["state"] + reason))
+    dry = integration["dry_run"]
+    if dry["state"] != "passed" or dry.get("head") != tip or not dry["outputs"]:
+        said = dry["state"].replace("_", " ")
+        if dry.get("reason"):
+            said += f": {dry['reason']}"
+        waits.append(WAITS_DRY_RUN.format(state=said))
+    return {"value": not waits, "waits_for": [w[:DETAIL_LENGTH] for w in waits]}
 
 
 def _found(

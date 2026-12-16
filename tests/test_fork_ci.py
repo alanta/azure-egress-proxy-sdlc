@@ -176,6 +176,12 @@ def test_a_passed_ci_dispatches_the_dry_run_once(repos, checked, verifier):
     assert done["integration"]["dry_run"]["state"] == "passed"
     assert done["integration"]["dry_run"]["outputs"] == ["binaries", "images"]
     assert len(github.dispatches) == 1
+    # CI passed and the dry run too, on the tip: releasable.
+    assert done["integration"]["releasable"] == {"value": True, "waits_for": []}
+    assert record["integration"]["releasable"]["value"] is False
+    assert record["integration"]["releasable"]["waits_for"] == [
+        "The release dry run on the integration's tip to pass: it is pending"
+    ]
     shown = prepare_report.render(done)
     assert "- PR inside the fork: unchanged, #1" in shown
     assert f"- CI: passed on commit {tip}" in shown
