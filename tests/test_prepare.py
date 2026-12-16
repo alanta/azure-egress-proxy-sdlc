@@ -1148,7 +1148,7 @@ def test_the_report_shows_the_integration_and_what_was_left_out(repos, checked, 
     assert f"  - {NGINX}: 1 commit, top {tip}" in report
     assert "- Marker (verify failed): pushed to the fork" in report
     assert "- Repair, for its verification: made this run, and failed" in report
-    assert "  - waits for: The subject's CI and the release dry run" in report
+    assert "  - waits for: The subject's CI on the integration's tip to pass" in report
     assert TOKEN not in report and CLAUDE_TOKEN not in report
 
 
