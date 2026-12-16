@@ -10,15 +10,21 @@ a condition stays exactly as the base has it, but for a target's version. Anythi
 make verification and CI green without judging the change: a `<Target>` with an `<Exec>` hooked
 into the build, an overridden `CoreCompile`, or `<Compile Remove>`.
 
-A property is plain when it has no attribute, no child element and no property function
-(`$([`) in its value, and isn't one that hooks targets, runs a command or switches default items
-off (`HOOKS`). A reference is taken out of the comparison only without a `Condition` on it or
-in it.
+Only a group without attributes gives up its references and properties to the comparison, so
+nothing in a conditioned group may change. A plain property is one of `PROPERTIES`, the settings
+a breaking upgrade needs, with no attribute, no child element and no property function (`$([`)
+in its value: a list of what is allowed, not of what isn't, since MSBuild has many properties
+that remove sources, switch imports off or move restore to another feed. It grows when a run
+shows it needs to. A reference is taken out of the comparison only when it says no more than
+which package or project, and which version: `Include`, `Update` or `Remove` without `$`, `@`,
+`%` or a wildcard, and `Version` or `VersionOverride`, as an attribute or a child, without `$`.
+Anything else on a reference, such as `AdditionalProperties`, `Targets` or `ExcludeAssets`,
+keeps it in the comparison, exactly.
 
-Both sides are parsed with the standard library and are untrusted: a DTD or an entity
-declaration, or a file that doesn't parse, refuses the change. Comments and whitespace don't
-count. A value of the base may differ from the change's only by one of the given versions
-replaced by its new version, as a whole version.
+Both sides are parsed with the standard library and are untrusted: text that isn't UTF-8, a
+DTD or an entity declaration, a file that doesn't parse, or one nested too deeply to compare
+refuses the change. Comments and whitespace don't count. A value of the base may differ from
+the change's only by one of the given versions replaced by its new version, as a whole version.
 """
 
 import re
@@ -27,14 +33,29 @@ from collections.abc import Iterable
 
 PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
 REFERENCES = ("PackageReference", "ProjectReference")
-# Properties that hook targets, run a command, or switch the default items off: compared
-# exactly, as any element is.
-HOOKS = re.compile(
-    r"(?i)^(.*DependsOn|PreBuildEvent|PostBuildEvent|RunPostBuildEvent|EnableDefault\w*Items"
-    r"|IsTestProject|CustomBeforeMicrosoft\w*|CustomAfterMicrosoft\w*|\w*Targets?Path"
-    r"|DisableImplicit\w*|NoBuild|SkipCompile\w*|BuildProjectReferences)$"
+# The properties an agent may add, remove or change: the settings a breaking upgrade needs. Any
+# other property is compared exactly, as any element is.
+PROPERTIES = frozenset(
+    p.lower()
+    for p in (
+        "TargetFramework",
+        "TargetFrameworks",
+        "LangVersion",
+        "Nullable",
+        "ImplicitUsings",
+        "RuntimeIdentifier",
+        "RuntimeIdentifiers",
+        "OutputType",
+        "IsAspireHost",
+        "UserSecretsId",
+        "RootNamespace",
+        "AssemblyName",
+    )
 )
-UNSAFE = re.compile(rb"(?i)<!(DOCTYPE|ENTITY)")
+# What a reference may say: which package or project, and which version.
+NAMING = ("Include", "Update", "Remove")
+VERSIONS = ("Version", "VersionOverride")
+UNSAFE = re.compile(r"(?i)<!(DOCTYPE|ENTITY)")
 
 
 class NotAProject(ValueError):
@@ -51,16 +72,23 @@ def changed_beyond(base: bytes, new: bytes, versions: Iterable[tuple[str, str]])
     side can't be read safely."""
     try:
         old_tree, new_tree = _parse(base), _parse(new)
-    except NotAProject:
+        return not _same(_skeleton(old_tree), _skeleton(new_tree), list(versions))
+    except (NotAProject, RecursionError):
         return True
-    return not _same(_skeleton(old_tree), _skeleton(new_tree), list(versions))
 
 
 def _parse(text: bytes) -> ET.Element:
-    if UNSAFE.search(text):
-        raise NotAProject("a DTD or an entity declaration")
+    """The project's root, read as UTF-8 whatever its declaration says. Raises NotAProject."""
     try:
-        return ET.fromstring(text)  # noqa: S314 - no DTD, so no entity can be declared
+        decoded = text.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise NotAProject("not UTF-8") from error
+    if UNSAFE.search(decoded):
+        raise NotAProject("a DTD or an entity declaration")
+    parser = ET.XMLParser(encoding="utf-8")  # noqa: S314 - no DTD, so no entity can be declared
+    try:
+        parser.feed(decoded.encode("utf-8"))
+        return parser.close()
     except (ET.ParseError, ValueError) as error:
         raise NotAProject("not XML") from error
 
@@ -80,9 +108,9 @@ def _skeleton(root: ET.Element) -> Skeleton:
     kept = []
     for child in root:
         name = _local(child.tag)
-        if name == "ItemGroup":
+        if name == "ItemGroup" and not child.attrib:
             inner = tuple(_whole(c) for c in child if not _reference(c))
-        elif name == "PropertyGroup":
+        elif name == "PropertyGroup" and not child.attrib:
             inner = tuple(_whole(c) for c in child if not _plain(c))
         else:
             kept.append(_whole(child))
@@ -108,17 +136,32 @@ def _attributes(element: ET.Element) -> tuple[tuple[str, str], ...]:
 
 
 def _reference(element: ET.Element) -> bool:
-    return _local(element.tag) in REFERENCES and not any(
-        _local(k) == "Condition" for e in element.iter() for k in e.attrib
+    """Whether the element is a reference that says only which package or project, and which
+    version."""
+    if _local(element.tag) not in REFERENCES:
+        return False
+    named = False
+    for key, value in element.attrib.items():
+        if key in NAMING and value and not any(c in value for c in "$@%*?"):
+            named = True
+        elif key not in VERSIONS or "$" in value:
+            return False
+    return named and all(
+        isinstance(c.tag, str)
+        and c.tag in VERSIONS
+        and not c.attrib
+        and len(c) == 0
+        and "$" not in (c.text or "")
+        for c in element
     )
 
 
 def _plain(element: ET.Element) -> bool:
     return (
         isinstance(element.tag, str)
+        and element.tag.lower() in PROPERTIES
         and not element.attrib
         and len(element) == 0
-        and not HOOKS.match(_local(element.tag))
         and "$([" not in (element.text or "")
     )
 
