@@ -883,8 +883,92 @@ def test_a_project_that_isnt_utf8_is_never_read():
         '<?xml version="1.0" encoding="utf-16"?>\n<!DOCTYPE p [<!ENTITY t "net10.0">]>\n'
         + APPHOST_CSPROJ.replace("net10.0", "&t;")
     ).encode("utf-16")
-    assert msbuild.changed_beyond(base, sneaky, [])
-    assert not msbuild.changed_beyond(base, b"\xef\xbb\xbf" + base, [])
+    assert msbuild.changed_beyond(base, sneaky, {})
+    assert not msbuild.changed_beyond(base, b"\xef\xbb\xbf" + base, {})
+
+
+SDK_LINE = {1: [("13.0.0", "13.1.0")]}
+IMPORTING = APPHOST_CSPROJ.replace(
+    "</Project>", '  <Import Project="x/13.0.0/y.props" />\n</Project>'
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "old", "new", "lines", "beyond"),
+    [
+        (APPHOST_CSPROJ, "Sdk/13.0.0", "Sdk/13.1.0", SDK_LINE, False),
+        (APPHOST_CSPROJ, "Sdk/13.0.0", "Sdk/13.1.0", {2: [("13.0.0", "13.1.0")]}, True),
+        (APPHOST_CSPROJ, "'Debug'", "'13.1.0'", {10: [("Debug", "13.1.0")]}, True),
+        (IMPORTING, "x/13.0.0/", "x/13.1.0/", {13: [("13.0.0", "13.1.0")]}, True),
+        (
+            APPHOST_CSPROJ,
+            'Testing" Version="13.0.0"',
+            'Testing" Version="13.1.0"',
+            {11: [("13.0.0", "13.1.0")]},
+            False,
+        ),
+        (
+            APPHOST_CSPROJ,
+            'Testing" Version="13.0.0"',
+            'Testing" Version="13.1.0"',
+            {10: [("13.0.0", "13.1.0")]},
+            True,
+        ),
+    ],
+    ids=[
+        "the SDK on its line",
+        "the SDK off its line",
+        "a condition on its line",
+        "an import on its line",
+        "a reference in a conditioned group on its line",
+        "a reference in a conditioned group off its line",
+    ],
+)
+def test_a_targets_version_is_tolerated_only_where_a_version_is_on_its_line(
+    base, old, new, lines, beyond
+):
+    """A target's version may be replaced only in an SDK's or a reference's version, or a
+    property's value, on the target's recorded line: never in a condition or an import."""
+    changed = base.replace(old, new)
+    assert changed != base
+    assert msbuild.changed_beyond(base.encode(), changed.encode(), lines) is beyond
+
+
+def test_an_sdk_element_and_a_property_may_change_their_targets_version_on_its_line():
+    base = (
+        "<Project>\n"
+        '  <Sdk Name="Aspire.AppHost.Sdk" Version="13.0.0" />\n'
+        "  <PropertyGroup>\n"
+        "    <AspireVersion>\n      13.0.0</AspireVersion>\n"
+        "  </PropertyGroup>\n"
+        "</Project>\n"
+    )
+    pair = [("13.0.0", "13.1.0")]
+    sdk = base.replace('Version="13.0.0"', 'Version="13.1.0"')
+    assert not msbuild.changed_beyond(base.encode(), sdk.encode(), {2: pair})
+    assert msbuild.changed_beyond(base.encode(), sdk.encode(), {3: pair})
+    prop = base.replace("      13.0.0<", "      13.1.0<")
+    assert not msbuild.changed_beyond(base.encode(), prop.encode(), {5: pair})
+    assert msbuild.changed_beyond(base.encode(), prop.encode(), {4: pair})
+
+
+def test_a_legacy_source_file_that_isnt_utf8_may_change(apphost):
+    """Only a project file's base blob is read to tell a test project: a `.cs` file in
+    another encoding isn't decoded, and so doesn't refuse the change."""
+    from test_agent import git
+
+    legacy = apphost / "src/AppHost/Legacy.cs"
+    legacy.write_bytes("// caf\xe9\nclass Legacy {}\n".encode("latin-1"))
+    git(apphost, "add", "--all")
+    git(apphost, "commit", "--quiet", "-m", "a legacy file")
+
+    def edit(work):
+        raise_sdk(work)
+        path = work / "src/AppHost/Legacy.cs"
+        path.write_bytes(path.read_bytes() + b"// upgraded\n")
+
+    made = give_apphost(apphost, edit)
+    assert isinstance(made, agent.Applied), made
 
 
 def test_global_json_is_held_to_its_targets_lines(apphost):
@@ -983,6 +1067,39 @@ def test_a_go_file_the_agent_added_that_imports_testing_refuses_the_unit(subject
         "refused: the agent made a Go file that isn't a test import testing: "
         "a file the agent added under proxy/"
     )
+
+
+def test_a_go_file_whose_base_cant_be_tokenized_may_not_start_importing_testing(subject):
+    """A base file that can't be tokenized isn't read as already importing `testing`."""
+    from test_agent import git
+
+    (subject / "proxy/server.go").write_text('package main\n\nvar s = "unterminated\n')
+    git(subject, "commit", "--quiet", "-am", "a file that doesn't tokenize")
+
+    def edit(work):
+        replace(work / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+        (work / "proxy/server.go").write_text('package main\n\nimport "testing"\n')
+
+    made = give(subject, edit)
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent made a Go file that isn't a test import testing: proxy/server.go"
+    )
+
+
+def test_a_go_file_that_cant_be_read_imports_testing_and_a_removed_one_doesnt(subject, monkeypatch):
+    """Whether a file was removed comes from the diff's mode, not from a git error: one git
+    can't read counts as importing `testing`."""
+    from sdlc.subject import SubjectError
+
+    sides = agent._Sides("HEAD", None)
+    base = {"proxy/server.go": ("100644", "0" * 40)}
+    assert not agent._adds_testing(subject, sides, "proxy/server.go", "000000", base)
+
+    def unreadable(checkout, oid):
+        raise SubjectError("git cat-file failed")
+
+    monkeypatch.setattr(agent, "_blob", unreadable)
+    assert agent._adds_testing(subject, sides, "proxy/server.go", "100644", base)
 
 
 def test_a_go_file_that_already_imports_testing_may_change(subject):

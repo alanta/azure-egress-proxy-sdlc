@@ -85,7 +85,7 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import branch, consistency, derive, gover, integration_branch, renovate
+from sdlc import branch, consistency, derive, gover, integration_branch, renovate, shown
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -293,6 +293,7 @@ def check(
         target_lines = {}
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
+    failures = _described(checkout, base_commit, paths, failures)
     return {
         "result": FAILED if failures else PASSED,
         "compared": compared,
@@ -304,6 +305,40 @@ def check(
         "directive_raises": raises,
         "derived_targets": derived,
     }
+
+
+def _described(
+    checkout: Path, base: str, paths: list[str], failures: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The failures, with each path the change added described in their details, dependency
+    ids and files as the copy-back describes one (`shown.name`): by the base's directory it is
+    in, never by its own name, which may be the agent's text, such as a lock file or a vendored
+    `.go` file the agent added under a scope. A path the base has stays as the diff names it."""
+    if not failures:
+        return failures
+    known = shown.Known.of(p for p in _git_z(checkout, "ls-tree", "-r", "-z", "--name-only", base))
+    added = sorted((p for p in paths if p not in known.files), key=len, reverse=True)
+    if not added:
+        return failures
+    # One pass, the longest path first, so that no description is read again as a path.
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9._/-])(?:{'|'.join(map(re.escape, added))})(?![A-Za-z0-9._/-])"
+    )
+
+    def describe(text: str) -> str:
+        return pattern.sub(lambda found: shown.name(found.group(), known, "the change"), text)
+
+    return [
+        {
+            key: describe(value) if key in ("detail", "dependency", "file") else value
+            for key, value in failure.items()
+        }
+        for failure in failures
+    ]
+
+
+def _git_z(checkout: Path, *args: str) -> list[str]:
+    return [p for p in _git(*args, cwd=checkout).split("\0") if p]
 
 
 def directive_raises(

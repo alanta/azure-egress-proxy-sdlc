@@ -1055,6 +1055,13 @@ def _carry_repair(
     head = _git("rev-parse", "HEAD", cwd=checkout).strip()
     step = old["step"] | {"this_run": False, "changed_files": _changed(checkout, head)}
     carried: dict[str, Any] = {"step": step}
+    # Judged again by the copy-back's rules, on the commit it is now built on (decision 15),
+    # before the check, so that the inventory stage never runs on a step the rules refuse.
+    inventory, _ = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
+    allowed = _repair_footprint(run, joined)
+    if agent.judge_commit(checkout, built_on, head, [], [], inventory, allowed) is not None:
+        _start(checkout, built_on)
+        return _not_carried(step, "the copy-back's rules refuse it on the units below it")
     checked = _check(checkout, run, built_on, [], integration=True)
     carried["check"] = checked
     if checked["result"] != check.PASSED:
@@ -1064,12 +1071,6 @@ def _carry_repair(
             return carried | {"state": "not_remembered", "detail": detail}
         kinds = ", ".join(sorted({f["kind"] for f in checked["failures"]}))
         return carried | _not_carried(step, REPAIR_CHECK_FAILED.format(kinds=kinds))
-    # Judged again by the copy-back's rules, on the commit it is now built on (decision 15).
-    inventory, _ = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
-    allowed = _repair_footprint(run, joined)
-    if agent.judge_commit(checkout, built_on, head, [], [], inventory, allowed) is not None:
-        _start(checkout, built_on)
-        return _not_carried(step, "the copy-back's rules refuse it on the units below it")
     _stamp_repair(checkout, step, built_on, checked, state.scanned)
     carried["verification"] = _verify(
         checkout, run, built_on, checked, {"targets": []}, run.scan["inventory"]
@@ -1602,6 +1603,11 @@ def _carry(
                 old["review"],
             )
     entry = entry | {"built_on": built_on, "steps": steps}
+    # Judged by the copy-back's rules before the check, with the derived targets its trailers
+    # hold, so that the inventory stage never runs on a step the rules refuse.
+    if _refused_again(checkout, run, unit, group.derived, picked, state.scanned, built_on):
+        _start(checkout, built_on)
+        return None
     checked = _check(checkout, run, built_on, targets)
     if checked["result"] != check.PASSED:
         if not any(f["kind"] != check.UNKNOWN for f in checked["failures"]):
@@ -1615,7 +1621,11 @@ def _carry(
             }
         _start(checkout, built_on)
         return None
-    if _refused_again(checkout, run, unit, checked, picked, state.scanned, built_on):
+    # The check works the derived targets out on the new commit: judged again by those when
+    # they differ, since they widen the footprint and the lines held files may change on.
+    if not _same_derived(checked["derived_targets"], group.derived) and _refused_again(
+        checkout, run, unit, checked["derived_targets"], picked, state.scanned, built_on
+    ):
         _start(checkout, built_on)
         return None
     entry["check"] = checked
@@ -1637,11 +1647,19 @@ def _carry(
     return carried
 
 
+def _same_derived(derived: list[dict[str, Any]], held: list[dict[str, Any]]) -> bool:
+    """Whether the check's derived targets are those a group's trailers hold (canonical)."""
+    try:
+        return integration_branch.canonical_derived(derived) == held
+    except ValueError:
+        return False
+
+
 def _refused_again(
     checkout: Path,
     run: Run,
     unit: dict[str, Any],
-    checked: dict[str, Any],
+    derived: list[dict[str, Any]],
     picked: list[tuple[str, str]],
     scanned: str,
     built_on: str,
@@ -1663,7 +1681,7 @@ def _refused_again(
             parent,
             commit,
             _targets(unit),
-            checked["derived_targets"],
+            derived,
             inventory,
             allowed,
         )

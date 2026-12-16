@@ -97,6 +97,8 @@ from sdlc.branch import BranchError, commit_step, commit_unstamped
 from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
+from sdlc.shown import Known
+from sdlc.shown import name as _name
 from sdlc.subject import SAFE, SubjectError, _git, git_env
 from sdlc.verify_policy import NO_POLICY, VerifyPolicy
 
@@ -119,10 +121,6 @@ CHUNK = 1 << 20
 # Git's modes of what the base tree may hold besides directories.
 SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
-# A name that may be shown in the record as it is; any other is described, not shown.
-SHOWN_LENGTH = 200
-SHOWN_NAME = re.compile(rf"^[A-Za-z0-9._/-]{{1,{SHOWN_LENGTH}}}$")
-SHOWN_PART = re.compile(r"^[A-Za-z0-9._-]+$")
 # How many paths a refusal names.
 NAMES_SHOWN = 3
 # What may be taken back from the workspace: more refuses the unit.
@@ -946,7 +944,7 @@ def _judge(
             f"the agent changed {what} beyond its references, its plain properties and its "
             f"targets' versions: {_names(projects, tokens, known)}"
         )
-    testing = [p for p in changed if _adds_testing(checkout, sides, p, base)]
+    testing = [p for p in changed if _adds_testing(checkout, sides, p, modes[p], base)]
     if testing:
         what = "a Go file" if len(testing) == 1 else f"{len(testing)} Go files"
         raise _Refusal(
@@ -1001,24 +999,31 @@ def _project_beyond(
         new = _blob(checkout, sides.blob(path))
     except SubjectError:
         return True  # removed
-    pairs = [pair for found in (lines.get(path) or {}).values() for pair in found]
-    return msbuild.changed_beyond(_blob(checkout, base[path][1]), new, pairs)
+    return msbuild.changed_beyond(_blob(checkout, base[path][1]), new, lines.get(path) or {})
 
 
 def _adds_testing(
-    checkout: Path, sides: _Sides, path: str, base: dict[str, tuple[str, str]]
+    checkout: Path, sides: _Sides, path: str, mode: str, base: dict[str, tuple[str, str]]
 ) -> bool:
     """Whether a Go file that isn't a test, as the change leaves it, imports `testing` where
-    the base's doesn't."""
-    if not path.endswith(".go") or path.lower().endswith("_test.go"):
+    the base's doesn't. A file the change removes, by its mode in the diff (`000000`), doesn't.
+    Fails closed: a file of the change that can't be read, or tokenized, imports it, and a file
+    of the base that can't be tokenized doesn't."""
+    if not path.endswith(".go") or path.lower().endswith("_test.go") or mode == "000000":
         return False
     try:
         new = _blob(checkout, sides.blob(path))
     except SubjectError:
-        return False  # removed
+        return True
     if not goimport.imports_testing(new):
         return False
-    return path not in base or not goimport.imports_testing(_blob(checkout, base[path][1]))
+    if path not in base:
+        return True
+    try:
+        old = _blob(checkout, base[path][1])
+    except SubjectError:
+        return True
+    return goimport.testing_import(old) is not True
 
 
 def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]]) -> set[str]:
@@ -1052,13 +1057,16 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
 
 def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
     """Whether a changed path is held to its targets' lines: by its name and place
-    (`footprint.held`), or, for a project file of the base, as a test project by its content."""
+    (`footprint.held`), or, for a project file of the base, as a test project by its content.
+    Only a project file's blob is read, as bytes: any other file of the base, such as a legacy
+    `.cs` file that isn't UTF-8, is never decoded here."""
     if footprints.held(path):
         return True
+    if not msbuild.is_project(path):
+        return False
     if path not in base or base[path][0] not in ("100644", "100755"):
         return False
-    content = _git_out(checkout, "cat-file", "blob", base[path][1]).encode()
-    return footprints.is_test_project(path, content)
+    return footprints.is_test_project(path, _blob(checkout, base[path][1]))
 
 
 def _guidance(
@@ -1463,54 +1471,6 @@ def _kind(mode: int, path: str) -> str:
 
 def _steers(path: str) -> bool:
     return PurePosixPath(path).name.lower() in GIT_STEERING
-
-
-@dataclass(frozen=True)
-class Known:
-    """The paths of the commit a change was built on, and their directories: what a refusal
-    may name as it is. A name the agent chose, of a file it added, is the agent's text."""
-
-    files: frozenset[str]
-    directories: frozenset[str]
-
-    @classmethod
-    def of(cls, base: dict[str, tuple[str, str]]) -> "Known":
-        directories = {
-            "/".join(parts[:i])
-            for path in base
-            for parts in [path.split("/")]
-            for i in range(1, len(parts))
-        }
-        return cls(frozenset(base), frozenset(directories))
-
-
-def _name(path: str, known: Known | None) -> str:
-    """A path as the record may show it. One the base has, as it is when it is plainly a path,
-    else described, with as many of its leading directories as are plainly names. One the
-    agent added, or any when the base isn't `known`, described by the base's directory it is
-    in, as far as that is plainly named: the name is the agent's text."""
-    if known is not None and path in known.files:
-        if SHOWN_NAME.match(path):
-            return path
-        shown = _plain_directories(path, lambda _: True)
-        if not shown:
-            return "a file whose name isn't shown"
-        return f"a file under {shown}/ whose name isn't shown"
-    if known is None:
-        return "a file whose name isn't shown"
-    shown = _plain_directories(path, lambda d: d in known.directories)
-    return f"a file the agent added under {shown}/" if shown else "a file the agent added"
-
-
-def _plain_directories(path: str, allowed: Callable[[str], bool]) -> str:
-    """The longest run of the path's leading directories that are plainly names and allowed."""
-    shown: list[str] = []
-    for part in path.split("/")[:-1]:
-        joined = "/".join([*shown, part])
-        if not SHOWN_PART.match(part) or len(joined) > SHOWN_LENGTH or not allowed(joined):
-            break
-        shown.append(part)
-    return "/".join(shown)
 
 
 def _names(paths: list[str], tokens: list[str], known: Known | None) -> str:

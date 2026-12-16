@@ -7,8 +7,9 @@ of `testing` to a file that isn't a `_test.go` file refuses the attempt: a cheap
 guard, not a proof.
 
 The reader is a small tokenizer: it skips comments, reads string literals, and collects the
-literals of every `import` declaration. It fails closed: an import path with an escape counts
-as `testing`, and text it can't tokenize counts as importing it.
+literals of every `import` declaration. It fails closed: an import path with an escape, or text
+it can't tokenize, is unknown, which counts as importing `testing` in the change and as not
+importing it in the base.
 """
 
 TESTING = "testing"
@@ -16,15 +17,19 @@ TESTING = "testing"
 
 def imports_testing(source: bytes) -> bool:
     """Whether the Go source imports `testing`, or can't be read well enough to tell."""
+    return testing_import(source) is not False
+
+
+def testing_import(source: bytes) -> bool | None:
+    """Whether the Go source imports `testing`, or None when it can't be read well enough to
+    tell: text that isn't UTF-8 or can't be tokenized, or an import path with an escape."""
     try:
-        text = source.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    try:
-        paths = _imports(text)
-    except ValueError:
-        return True
-    return any(p == TESTING or "\\" in p for p in paths)
+        paths = _imports(source.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if any("\\" in p for p in paths):
+        return None
+    return TESTING in paths
 
 
 def _imports(text: str) -> list[str]:

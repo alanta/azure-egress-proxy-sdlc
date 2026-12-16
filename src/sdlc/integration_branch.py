@@ -63,7 +63,7 @@ KEYS = (UNIT, *branch.KEYS, DERIVED_KEY, REVIEW, RULES_KEY)
 # The version of the gate rules: bump it whenever a rule of the copy-back (`agent`), the check
 # (`check`) or the footprint (`footprint`) changes, so that no kept or carried group escapes
 # it. A commit without `Sdlc-Rules` was judged by version 1.
-RULES = 2
+RULES = 3
 UNVERSIONED = 1
 
 # Step fields no trailer holds: whether this run took it and the files it changed, which come

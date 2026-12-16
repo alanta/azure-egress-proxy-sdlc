@@ -1219,3 +1219,12 @@ def test_a_name_that_looks_like_magic_for_an_ignored_path_isnt_ignored(checkout,
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Applied)
     assert ":/x.txt" in made.step["changed_files"]
+
+
+def test_a_base_path_with_a_trailing_newline_isnt_shown():
+    from sdlc import shown
+
+    known = shown.Known.of(["proxy/main.go\n", "proxy\n/x.go"])
+    assert shown.name("proxy/main.go\n", known) == "a file under proxy/ whose name isn't shown"
+    assert shown.name("proxy\n/x.go", known) == "a file whose name isn't shown"
+    assert shown.name("proxy/main.go", shown.Known.of(["proxy/main.go"])) == "proxy/main.go"

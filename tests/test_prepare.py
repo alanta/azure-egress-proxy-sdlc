@@ -1458,10 +1458,14 @@ def test_a_carried_agent_step_is_judged_again_by_the_copy_backs_rules(
     assert first["units"][0]["outcome"] == "integrated"
     moved(repo, APP, APP_PROJECT.replace("<TargetFramework>", f"{on_main}\n    <TargetFramework>"))
     fake.edit = agent_bump
+    checks = len(checked["heads"])
     [unit] = run_once(
         repo, fork_path, FakeGitHub(), scan_of(repo, breaking=True), verifier=verifier, runner=fake
     )
     assert unit["joined"] == joined and len(fake.calls) == agent_calls
+    # A carried step the rules refuse is judged before its check: the check runs only on the
+    # change built again.
+    assert len(checked["heads"]) - checks == 1
 
 
 @pytest.mark.parametrize("move_main", [False, True], ids=["kept", "carried"])

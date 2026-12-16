@@ -24,12 +24,17 @@ keeps it in the comparison, exactly.
 Both sides are parsed with the standard library and are untrusted: text that isn't UTF-8, a
 DTD or an entity declaration, a file that doesn't parse, or one nested too deeply to compare
 refuses the change. Comments and whitespace don't count. A value of the base may differ from
-the change's only by one of the given versions replaced by its new version, as a whole version.
+the change's only by a target's version replaced by its new version, as a whole version, and
+only where a version is written on the target's recorded line: an SDK's (the `Sdk` attribute,
+the `Version` next to it, an `Sdk` element's attributes), a reference's version, or a
+property's value. A condition, an import's project or any other value stays as it is.
 """
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
+from xml.parsers import expat
 
 PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
 REFERENCES = ("PackageReference", "ProjectReference")
@@ -66,73 +71,170 @@ def is_project(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower().endswith(PROJECT_FILES)
 
 
-def changed_beyond(base: bytes, new: bytes, versions: Iterable[tuple[str, str]]) -> bool:
-    """Whether the project changed beyond its references, its plain properties, and the given
-    versions (each a current version and its new one) replaced. Fails closed: True when either
-    side can't be read safely."""
+def changed_beyond(base: bytes, new: bytes, lines: Mapping[int, Iterable[tuple[str, str]]]) -> bool:
+    """Whether the project changed beyond its references, its plain properties, and its
+    targets' versions (`lines`: by the base's line a target is recorded on, each current
+    version and its new one) replaced where a version is written on that line. Fails closed:
+    True when either side can't be read safely."""
+    allowed = {line: list(pairs) for line, pairs in lines.items()}
     try:
-        old_tree, new_tree = _parse(base), _parse(new)
-        return not _same(_skeleton(old_tree), _skeleton(new_tree), list(versions))
+        old, changed = _parse(base), _parse(new)
+        return not _same(old.skeleton(), changed.skeleton(), allowed)
     except (NotAProject, RecursionError):
         return True
 
 
-def _parse(text: bytes) -> ET.Element:
-    """The project's root, read as UTF-8 whatever its declaration says. Raises NotAProject."""
+class _Parsed:
+    """A project's tree, with where each element's start tag and text are in its text."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.starts: dict[ET.Element, int] = {}  # the start tag's byte offset
+        self.text_lines: dict[ET.Element, int] = {}  # the line its text starts on
+        self.root: ET.Element | None = None
+
+    def skeleton(self) -> "Skeleton":
+        if self.root is None:
+            raise NotAProject("not parsed")
+        return _skeleton(self.root, self)
+
+    def attribute_line(self, element: ET.Element, key: str) -> int | None:
+        """The line an attribute's value is on, found in the element's start tag."""
+        start = self.starts.get(element)
+        if start is None:
+            return None
+        found = re.compile(rb"\s" + re.escape(key.encode()) + rb"\s*=\s*[\"']").search(
+            self.raw, start
+        )
+        return None if found is None else self.raw.count(b"\n", 0, found.end()) + 1
+
+
+def _parse(text: bytes) -> _Parsed:
+    """The project, read as UTF-8 whatever its declaration says. Raises NotAProject."""
     try:
         decoded = text.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise NotAProject("not UTF-8") from error
     if UNSAFE.search(decoded):
         raise NotAProject("a DTD or an entity declaration")
-    parser = ET.XMLParser(encoding="utf-8")  # noqa: S314 - no DTD, so no entity can be declared
+    parsed = _Parsed(decoded.encode("utf-8"))
+    builder = ET.TreeBuilder()
+    parser = expat.ParserCreate("utf-8", "}")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    # The open elements, each with whether a child has started: text after one is a tail.
+    stack: list[list[Any]] = []
+
+    def start(tag: str, attributes: dict[str, str]) -> None:
+        if stack:
+            stack[-1][1] = True
+        element = builder.start(_name(tag), {_name(k): v for k, v in attributes.items()})
+        parsed.starts[element] = parser.CurrentByteIndex
+        stack.append([element, False])
+
+    def end(tag: str) -> None:
+        builder.end(_name(tag))
+        stack.pop()
+
+    def data(chunk: str) -> None:
+        builder.data(chunk)
+        if stack and not stack[-1][1] and chunk.strip() and stack[-1][0] not in parsed.text_lines:
+            leading = chunk[: len(chunk) - len(chunk.lstrip())]
+            parsed.text_lines[stack[-1][0]] = parser.CurrentLineNumber + leading.count("\n")
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = data
     try:
-        parser.feed(decoded.encode("utf-8"))
-        return parser.close()
-    except (ET.ParseError, ValueError) as error:
+        parser.Parse(parsed.raw, True)
+        parsed.root = builder.close()
+    except (expat.ExpatError, ValueError) as error:
         raise NotAProject("not XML") from error
+    return parsed
+
+
+def _name(name: str) -> str:
+    """A name as ElementTree writes it: `{namespace}local`."""
+    return f"{{{name}" if "}" in name else name
 
 
 def _local(tag: object) -> str:
     return tag.rpartition("}")[2] if isinstance(tag, str) else ""
 
 
-Skeleton = tuple[str, tuple[tuple[str, str], ...], str, tuple["Skeleton", ...]]
+# An element as compared: its tag, its attributes, its text, and its children. An attribute,
+# and the text, carry the line they are on where a target's version may be replaced in them,
+# else None.
+Skeleton = tuple[
+    str, tuple[tuple[str, str, int | None], ...], tuple[str, int | None], tuple["Skeleton", ...]
+]
 
 
-def _skeleton(root: ET.Element) -> Skeleton:
+def _skeleton(root: ET.Element, parsed: _Parsed) -> Skeleton:
     """The project as compared: everything, but the references and plain properties directly
     in its groups, and a group left empty and without attributes."""
     if _local(root.tag) != "Project":
-        return _whole(root)
+        return _whole(root, parsed)
     kept = []
     for child in root:
         name = _local(child.tag)
         if name == "ItemGroup" and not child.attrib:
-            inner = tuple(_whole(c) for c in child if not _reference(c))
+            inner = tuple(_whole(c, parsed) for c in child if not _reference(c))
         elif name == "PropertyGroup" and not child.attrib:
-            inner = tuple(_whole(c) for c in child if not _plain(c))
+            inner = tuple(_whole(c, parsed, property_=True) for c in child if not _plain(c))
         else:
-            kept.append(_whole(child))
+            kept.append(_whole(child, parsed, property_=name == "PropertyGroup"))
             continue
         if inner or child.attrib or (child.text or "").strip():
-            kept.append((str(child.tag), _attributes(child), (child.text or "").strip(), inner))
-    return (str(root.tag), _attributes(root), (root.text or "").strip(), tuple(kept))
+            kept.append(
+                (str(child.tag), _attributes(child, parsed), _text(child, parsed, False), inner)
+            )
+    return (str(root.tag), _attributes(root, parsed), _text(root, parsed, False), tuple(kept))
 
 
-def _whole(element: ET.Element) -> Skeleton:
+def _whole(
+    element: ET.Element, parsed: _Parsed, *, property_: bool = False, version: bool = False
+) -> Skeleton:
+    """The element and everything in it. `property_` says it is a property, directly in a
+    `PropertyGroup`, whose value may hold a target's version; `version`, that it is the version
+    child of a reference."""
     if not isinstance(element.tag, str):
-        return ("", (), "", ())  # a comment or a processing instruction
+        return ("", (), ("", None), ())  # a comment or a processing instruction
+    reference = _local(element.tag) in REFERENCES
     return (
         element.tag,
-        _attributes(element),
-        (element.text or "").strip(),
-        tuple(_whole(c) for c in element if isinstance(c.tag, str)),
+        _attributes(element, parsed),
+        _text(element, parsed, property_ or version),
+        tuple(
+            _whole(c, parsed, version=reference and _local(c.tag) in VERSIONS)
+            for c in element
+            if isinstance(c.tag, str)
+        ),
     )
 
 
-def _attributes(element: ET.Element) -> tuple[tuple[str, str], ...]:
-    return tuple(sorted(element.attrib.items()))
+def _attributes(element: ET.Element, parsed: _Parsed) -> tuple[tuple[str, str, int | None], ...]:
+    return tuple(
+        (key, value, parsed.attribute_line(element, key) if _versioned(element, key) else None)
+        for key, value in sorted(element.attrib.items())
+    )
+
+
+def _versioned(element: ET.Element, key: str) -> bool:
+    """Whether a target's version may be written in the attribute: an SDK's (the `Sdk`
+    attribute, the `Version` of an element that names an SDK, any attribute of an `Sdk`
+    element) or a reference's version. Never a condition, an import's project, or any other
+    value of the file."""
+    name = _local(element.tag)
+    return (
+        key == "Sdk"
+        or (key == "Version" and "Sdk" in element.attrib)
+        or name == "Sdk"
+        or (name in REFERENCES and key in VERSIONS)
+    )
+
+
+def _text(element: ET.Element, parsed: _Parsed, versioned: bool) -> tuple[str, int | None]:
+    return (element.text or "").strip(), parsed.text_lines.get(element) if versioned else None
 
 
 def _reference(element: ET.Element) -> bool:
@@ -166,15 +268,21 @@ def _plain(element: ET.Element) -> bool:
     )
 
 
-def _same(old: Skeleton, new: Skeleton, versions: list[tuple[str, str]]) -> bool:
+def _same(old: Skeleton, new: Skeleton, lines: dict[int, list[tuple[str, str]]]) -> bool:
+    """Whether the change's element is the base's, but for a target's version replaced in a
+    value of the base that may hold one, on that target's recorded line."""
     if old[0] != new[0] or len(old[1]) != len(new[1]) or len(old[3]) != len(new[3]):
         return False
-    for (key, value), (new_key, new_value) in zip(old[1], new[1], strict=True):
-        if key != new_key or not _value(value, new_value, versions):
+    for (key, value, line), (new_key, new_value, _) in zip(old[1], new[1], strict=True):
+        if key != new_key or not _value(value, new_value, _at(lines, line)):
             return False
-    if not _value(old[2], new[2], versions):
+    if not _value(old[2][0], new[2][0], _at(lines, old[2][1])):
         return False
-    return all(_same(o, n, versions) for o, n in zip(old[3], new[3], strict=True))
+    return all(_same(o, n, lines) for o, n in zip(old[3], new[3], strict=True))
+
+
+def _at(lines: dict[int, list[tuple[str, str]]], line: int | None) -> list[tuple[str, str]]:
+    return [] if line is None else lines.get(line, [])
 
 
 def _value(old: str, new: str, versions: list[tuple[str, str]]) -> bool:
