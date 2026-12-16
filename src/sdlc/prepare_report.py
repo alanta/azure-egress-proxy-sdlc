@@ -8,6 +8,7 @@ versions, reasons and details can come from upstream or the subject, so every on
 from collections import Counter
 from typing import Any
 
+from sdlc import fork_ci
 from sdlc.prepare_record import FAILED_ATTEMPTS
 from sdlc.report import count, text
 
@@ -440,10 +441,8 @@ def render_integration(record: dict[str, Any]) -> str:
     lines += _integration(integration)
     lines += ["", "## Needs the maintainer", ""]
     blocking = [
-        f"- main fails a check the factory can't fix: {text(c['name'])} failed on the scanned "
-        "commit too, and blocks the release"
-        for c in integration.get("ci", {}).get("failed_checks", [])
-        if c["base"] == "pre_existing"
+        f"- {text(fork_ci.blocking_text(name))}, and blocks the release"
+        for name in fork_ci.blocking(integration.get("ci"))
     ]
     lines += [
         f"- {e['category']}, {text(_concerns(e))}: {text(e['reason'])}"

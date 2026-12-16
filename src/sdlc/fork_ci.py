@@ -29,6 +29,8 @@ RELEASE = ".github/workflows/release.yml"
 # `images / ...` when it pushes) the images.
 BINARIES_JOB = "build"
 IMAGE_JOBS = ("snapshot-images / ", "images / ")
+# A base's run that says main fails the check; a cancelled one says nothing of main.
+BASE_FAILED = ("failure", "timed_out")
 PENDING = ("queued", "in_progress", "waiting", "requested", "pending")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _RUN_URL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$")
@@ -173,12 +175,33 @@ def base_runs(subject: str, commit: str, token: str, *, get: ci.Get) -> list[dic
     return ci.latest_per_name(runs)
 
 
+def _same_app(run: dict[str, Any], base: dict[str, Any]) -> bool:
+    """Whether a check run and the base's run of the same name may be the same check: of the
+    same app, where both name one."""
+    return run.get("app") is None or base.get("app") is None or run["app"] == base["app"]
+
+
+def blocking(ci_record: dict[str, Any] | None) -> list[str]:
+    """The failed checks that main already fails, which block the release and need the
+    maintainer (design decision 9): ADR-0003 has no category for them, so they are listed from
+    the CI's classes rather than as escalations."""
+    return [
+        c["name"] for c in (ci_record or {}).get("failed_checks", []) if c["base"] == "pre_existing"
+    ]
+
+
+def blocking_text(name: str) -> str:
+    """How a check main already fails is named, in the record and the report."""
+    return f"main fails a check the factory can't fix: {name!r} failed on the scanned commit too"
+
+
 def classify(
     ci_record: dict[str, Any], base_runs: list[dict[str, Any]] | None, base_reason: str = ""
 ) -> dict[str, Any]:
     """The `ci` record with each failed check classified (design decision 9): against the
     scanned commit's CI on the subject, `base_runs` (the latest run of each name), as
-    `pre_existing` when the same-named check failed there, `new` when it succeeded there, and
+    `pre_existing` when the same-named check of the same app failed there (`failure` or
+    `timed_out`: a cancelled run says nothing of main), `new` when it succeeded there, and
     `base_unknown` otherwise, as every one is when the base's CI couldn't be read (`base_runs`
     None, with `base_reason`); and as readable when it is a GitHub Actions run, whose output
     the system can read."""
@@ -187,9 +210,9 @@ def classify(
     checks = []
     for run in failed:
         base = on_base.get(run["name"])
-        if base_runs is None or base is None:
+        if base_runs is None or base is None or not _same_app(run, base):
             kind = "base_unknown"
-        elif base["conclusion"] in FAILED:
+        elif base["conclusion"] in BASE_FAILED:
             kind = "pre_existing"
         elif base["conclusion"] == "success":
             kind = "new"

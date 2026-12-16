@@ -183,10 +183,6 @@ INTEGRATION_MOVED = (
     "sdlc/integration on the fork isn't at the tip any more, so a dispatch would build another "
     "commit; it isn't dispatched"
 )
-PRE_EXISTING = (
-    "main fails a check the factory can't fix: {check!r} failed on the scanned commit too, and "
-    "blocks the release"
-)
 BASE_UNREAD = "the scanned commit's CI on the subject couldn't be read: {error}"
 RELEASE_WORKFLOW = "release.yml"
 
@@ -527,9 +523,8 @@ def _waits_for(integration: dict[str, Any]) -> list[str]:
     if not any(g["unit"] != integration_branch.NAME for g in integration["groups"]):
         return ["A unit on the integration: none joined it this run."]
     blocking = [
-        PRE_EXISTING.format(check=c["name"])
-        for c in integration.get("ci", {}).get("failed_checks", [])
-        if c["base"] == "pre_existing"
+        f"{fork_ci.blocking_text(name)}, and blocks the release"
+        for name in fork_ci.blocking(integration.get("ci"))
     ]
     return [
         *blocking,

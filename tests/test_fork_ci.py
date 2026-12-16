@@ -572,7 +572,7 @@ def test_failed_checks_are_classified_against_the_scanned_commits_ci(repos, chec
     github = FakeGitHub()
     base = copy.deepcopy(E93D706["check_runs"])
     # A newer run of a name counts over the older ones: this check passed there at last.
-    base.insert(0, check_run("Validate Bicep files", number=150733114840, suite=1))
+    base.append(check_run("Validate Bicep files", number=150733114840, suite=1))
     github.check_runs[(SUBJECT, scanned)] = base
     tip = failing_tip(
         repo,
@@ -607,7 +607,7 @@ def test_failed_checks_are_classified_against_the_scanned_commits_ci(repos, chec
     )
     assert "  - unreadable: Aikido Security (base unknown)" in shown
     needs = shown.split("## Needs the maintainer")[1].split("## Units")[0]
-    assert "main fails a check the factory can't fix: Scan proxy module" in needs
+    assert "main fails a check the factory can't fix: 'Scan proxy module" in needs
 
 
 def test_only_pre_existing_failures_start_no_repair_and_no_search(repos, checked, verifier):
@@ -669,3 +669,24 @@ def test_aikido_alone_failing_on_the_release_pr_is_unreadable():
 def test_passed_ci_reads_no_base():
     found = fork_ci.classify({"state": "passed", "head": "a" * 40, "check_runs": []}, [])
     assert found["failed_checks"] == [] and "base" not in found
+
+
+@pytest.mark.parametrize(
+    ("base", "kind"),
+    [
+        ({"conclusion": "failure"}, "pre_existing"),
+        ({"conclusion": "timed_out"}, "pre_existing"),
+        ({"conclusion": "cancelled"}, "base_unknown"),  # says nothing of main
+        ({"conclusion": "startup_failure"}, "base_unknown"),
+        ({"conclusion": "neutral"}, "base_unknown"),
+        ({"conclusion": None, "status": "in_progress"}, "base_unknown"),
+        ({"conclusion": "success"}, "new"),
+        ({"conclusion": "failure", "app": "another-app"}, "base_unknown"),
+        ({"conclusion": "success", "app": None}, "new"),
+    ],
+)
+def test_a_failed_check_against_its_base_run(base, kind):
+    run = {"name": "build", "status": "completed", "conclusion": "failure", "app": "github-actions"}
+    on_base = {"name": "build", "status": "completed", "app": "github-actions"} | base
+    found = fork_ci.classify({"state": "failed", "head": "a" * 40, "check_runs": [run]}, [on_base])
+    assert found["failed_checks"][0]["base"] == kind
