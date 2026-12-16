@@ -731,6 +731,15 @@ def test_version_4_record_has_scopes_positions_and_a_merged_unit():
     assert units[1]["scopes"] == [{"ecosystem": "nuget", "directory": "."}]
 
 
+def test_a_selection_for_another_date_says_it_was_given():
+    record = v4_record()
+    scanned = record["scanned_at"][:10]
+    record["selection"]["date"] = "2027-01-04"
+    assert any(f"isn't the scan's date {scanned}" in p for p in validate_record(record, "4"))
+    record["selection"]["date_source"] = "option"
+    assert validate_record(record, version="4") == []
+
+
 def test_versions_3_and_4_refuse_each_others_records():
     assert any("'3' was expected" in p for p in validate_record(v4_record(), version="3"))
     assert any("'4' was expected" in p for p in validate_record(v3_record(), version="4"))

@@ -2312,8 +2312,10 @@ def record(
     *,
     scan_path: str,
     prepared_at: str,
+    date_source: str = "scan",
 ) -> dict[str, Any]:
-    """The prepare record of a run that built `integration` from `units`."""
+    """The prepare record of a run that built `integration` from `units`. `date_source` says
+    whether selection was made for the scan's date or for `--date`."""
     scan = run.scan
     return {
         "schema_version": RECORD_VERSION,
@@ -2321,7 +2323,7 @@ def record(
         "subject": {"repository": run.fork.subject},
         "fork": {"account": run.fork.account, "repository": run.fork.repository},
         "prepared_at": prepared_at,
-        "date": {"value": scan["selection"]["date"], "source": "scan"},
+        "date": {"value": scan["selection"]["date"], "source": date_source},
         "tools": tools(run),
         "verification_policy": policy_source(run.verification_policy),
         "units": units,

@@ -340,8 +340,9 @@ def _would_prepare(view: _View) -> list[str]:
     lines = [
         "## Would prepare",
         "",
-        f"Decided from this record on {text(selection['date'])} (UTC). Nothing is prepared by "
-        "the scan itself.",
+        f"Decided from this record on {text(selection['date'])} (UTC"
+        + (", given with --date" if selection.get("date_source") else "")
+        + "). Nothing is prepared by the scan itself.",
         "",
         f"- **Batch window:** {_window(defaults['batch_window'])}; "
         f"{'open' if window['open'] else 'closed'} on {text(selection['date'])}; the next one "

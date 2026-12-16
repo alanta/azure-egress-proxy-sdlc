@@ -969,6 +969,35 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert "alanta/demo" in report and "deferred" in report
 
 
+def test_prepare_selects_for_the_date_it_is_given(prepare_tokens, tmp_path):
+    argv = ["prepare", "--repo", "alanta/demo", "--date", "2027-01-04", *DEFER_AGENT]
+    assert main(argv) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    scanned = json.loads((directory / "record.json").read_text())
+    prepared = json.loads((directory / "prepare.json").read_text())
+    # Selection was made for the date given, and the prepare record says it came from --date.
+    assert scanned["selection"]["date"] == "2027-01-04"
+    assert scanned["selection"]["date_source"] == "option"
+    assert "on 2027-01-04 (UTC, given with --date)" in (directory / "report.md").read_text()
+    assert scanned["selection"]["batch_window"]["open"] is True
+    assert prepared["date"] == {"value": "2027-01-04", "source": "option"}
+    assert "for 2027-01-04 (option)" in (directory / "prepare.md").read_text()
+
+
+def test_prepare_selects_for_the_scans_date_by_default(prepare_tokens, tmp_path):
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert prepared["date"] == {"value": SCAN_DAY.date().isoformat(), "source": "scan"}
+
+
+@pytest.mark.parametrize("value", ["2027-1-4", "2027-02-30", "04-01-2027", "tomorrow"])
+def test_prepare_refuses_a_date_that_isnt_one(prepare_tokens, tmp_path, value):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--date", value])
+    assert not (tmp_path / "runs").exists()
+
+
 def test_prepare_gives_the_agent_no_unit_beyond_its_maximum(prepare_tokens, tmp_path):
     assert main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "0"]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")

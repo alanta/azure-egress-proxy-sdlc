@@ -211,7 +211,8 @@ def _lifecycle_problems(record: dict[str, Any]) -> list[str]:
 
 def _selection_problems(record: dict[str, Any]) -> list[str]:
     """The selection only names dependencies of the inventory and in-scope candidates of them,
-    on the scan's own date, and gives every unit a name of its own."""
+    on the scan's own date unless it says it was given another, and gives every unit a name of
+    its own."""
     selection = record.get("selection")
     if selection is None:  # versions 1 and 2 have none
         return []
@@ -226,7 +227,8 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
         scanned = datetime.fromisoformat(record["scanned_at"]).astimezone(UTC).date().isoformat()
     except ValueError:
         scanned = None  # reported with the timestamps
-    if scanned is not None and selection["date"] != scanned:
+    # `sdlc prepare --date` selects for another date, which the selection says.
+    if scanned is not None and selection["date"] != scanned and "date_source" not in selection:
         problems.append(f"$.selection.date: {selection['date']!r} isn't the scan's date {scanned}")
 
     names: set[str] = set()

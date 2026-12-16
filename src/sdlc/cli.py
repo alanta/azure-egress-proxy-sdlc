@@ -9,7 +9,7 @@ import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from sdlc import (
@@ -120,6 +120,13 @@ def build_parser() -> argparse.ArgumentParser:
         f"selection's order (default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a "
         "later run.",
     )
+    prepare.add_argument(
+        "--date",
+        type=_date,
+        metavar="YYYY-MM-DD",
+        help="Select as on this date instead of the scan's, such as inside a batch window on a "
+        "scratch repository (default: the scan's date). The record names the date used.",
+    )
     return parser
 
 
@@ -127,6 +134,15 @@ def _count(value: str) -> int:
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"{value!r} isn't a count of units")
     return int(value)
+
+
+def _date(value: str) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a date as YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a date as YYYY-MM-DD") from error
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
             agent_units,
             args.max_agent_units,
             args.trial_verify,
+            args.date,
         )
     return 2
 
@@ -163,6 +180,7 @@ def prepare(
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
     trial_verify: Path | None = None,
+    on: date | None = None,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -192,7 +210,7 @@ def prepare(
         except verify_policy.VerifyPolicyError as error:
             print(f"error: {error}; nothing was scanned or written.", file=sys.stderr)
             return 1
-    scanned = run_scan(repository, ref, trial_policy, out)
+    scanned = run_scan(repository, ref, trial_policy, out, on)
     record_path, record = scanned.record_path, scanned.record
     if scanned.code or record_path is None or record is None:
         return scanned.code or 1
@@ -224,6 +242,7 @@ def prepare(
         integration,
         scan_path=record_path.name,
         prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        date_source="scan" if on is None else "option",
     )
     problems = validate_prepare_record(prepared, PREPARE_SCHEMA_VERSION)
     if problems:
@@ -297,7 +316,10 @@ def prepare_units(
     return run, integration
 
 
-def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:
+def run_scan(
+    repository: str, ref: str, trial_policy: Path | None, out: Path, on: date | None = None
+) -> Scanned:
+    """Scan the subject and select its units, as on `on` when given, else on the scan's date."""
     """The scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
@@ -423,8 +445,10 @@ def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) ->
             record["selection"] = selection.select(
                 record,
                 subject_policy,
-                datetime.fromisoformat(looked_up_at).astimezone(UTC).date(),
+                on or datetime.fromisoformat(looked_up_at).astimezone(UTC).date(),
             )
+            if on is not None:
+                record["selection"]["date_source"] = "option"
         except Exception as error:  # a bug in the selection must not lose the scan
             problems = [f"$.selection: it couldn't be made: {error!r}"]
     try:

@@ -1039,7 +1039,11 @@
         "date": {
           "type": "string",
           "format": "date",
-          "description": "The scan's date in UTC, which the batch window and release ages are measured against."
+          "description": "The date selection was made for, which the batch window and release ages are measured against: the scan's date in UTC, unless date_source says otherwise."
+        },
+        "date_source": {
+          "const": "option",
+          "description": "Present when selection was made for the date given to `sdlc prepare --date` instead of the scan's date."
         },
         "defaults": {
           "type": "object",
