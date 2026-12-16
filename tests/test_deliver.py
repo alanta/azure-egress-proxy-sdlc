@@ -481,10 +481,11 @@ class FakeGitHub:
                 return ok({"total_count": len(runs), "check_runs": runs})
             if path == f"/repos/{FORK}/actions/runs":
                 query = parse_qs(parts.query)
+                assert "event" not in query
                 runs = [
                     self.workflow_run(r)
                     for r in self.workflow_runs
-                    if r["head_sha"] == query["head_sha"][0] and r["event"] == query["event"][0]
+                    if r["head_sha"] == query["head_sha"][0]
                 ]
                 return ok({"total_count": len(runs), "workflow_runs": runs})
             found = re.fullmatch(f"/repos/{FORK}/actions/runs/([0-9]+)/jobs", path)
@@ -519,6 +520,7 @@ class FakeGitHub:
             "check_suite_id": 9000 + number,
             "html_url": f"https://github.com/{FORK}/actions/runs/{number}",
             "conclusion": None,
+            "head_branch": "sdlc/integration",
         } | run
 
     def fork_pr_view(self, pr):
@@ -558,6 +560,11 @@ class FakeGitHub:
                 "base": payload["base"],
             }
             return Response(201, {}, json.dumps(self.fork_pr_view(self.fork_prs[number])).encode())
+        found = re.fullmatch(f"/repos/{FORK}/pulls/([0-9]+)", path)
+        if found and method == "PATCH":
+            pr = self.fork_prs[int(found.group(1))]
+            pr.update(payload)
+            return ok(self.fork_pr_view(pr))
         found = re.fullmatch(f"/repos/{FORK}/actions/workflows/([^/]+)/dispatches", path)
         if found and method == "POST":
             self.dispatches.append((found.group(1), payload["ref"], payload["inputs"]))

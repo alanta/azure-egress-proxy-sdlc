@@ -674,3 +674,23 @@ def dispatch(
         raise DeliveryError(f"GitHub's answer to {where} broke off: {error!r}.") from error
     if response.status not in (200, 204):
         raise DeliveryError(f"GitHub answered {response.status} to {where}{_said(response)}.")
+
+
+def close_fork_pr(fork: Fork, head_branch: str, token: str, *, send: Send = send) -> None:
+    """Close the open PR inside the fork from `head_branch` into `sdlc/base`, if there is one,
+    so that a new one starts the subject's CI again. Raises DeliveryError."""
+    if head_branch not in FORK_PR_HEADS:
+        raise DeliveryError(f"{head_branch!r} has no PR inside the fork")
+    query = urllib.parse.urlencode(
+        {"head": f"{fork.account}:{head_branch}", "base": FORK_BASE, "state": "open"}
+    )
+    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    if not isinstance(found, list):
+        raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
+    for pr in found:
+        if not _inside(pr, fork, head_branch):
+            continue
+        url = f"{API}/repos/{fork.repository}/pulls/{_number(pr)}"
+        closed = _call(send, "PATCH", url, token, {"state": "closed"})
+        if not isinstance(closed, dict) or closed.get("state") != "closed":
+            raise DeliveryError(f"GitHub didn't close PR #{_number(pr)} inside the fork.")

@@ -1040,11 +1040,15 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "description": "Why the state is unknown, or that CI awaits approval."
+          "description": "Why the state is unknown, that CI awaits approval, or that its workflow runs are still running."
         },
         "awaiting_approval": {
           "const": true,
           "description": "A check suite of the commit concluded action_required: GitHub holds its workflow runs until the maintainer approves them. Present only when so; the state is then pending, unless a run of GitHub Actions or of no known app failed, or a run says nothing about the change."
+        },
+        "workflows_running": {
+          "const": true,
+          "description": "A workflow run of the commit that isn't a dispatch, such as CI's, hadn't completed when its check runs were read, so jobs may still be to come: the state is pending, unless a run already failed. Present only when so."
         },
         "head": {
           "$ref": "#/$defs/commit"
@@ -1115,6 +1119,11 @@
           {
             "required": [
               "awaiting_approval"
+            ]
+          },
+          {
+            "required": [
+              "workflows_running"
             ]
           }
         ]

@@ -299,9 +299,7 @@ def read(checkout: Path, fork_url: str) -> Integration | Unreadable | None:
     read."""
     wanted = f"refs/heads/{BRANCH}"
     try:
-        listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
-        # ls-remote matches the pattern's tail, so refs/heads/x/sdlc/integration would match.
-        if not any(line.split("\t")[-1] == wanted for line in listing.splitlines()):
+        if branch.fork_head(checkout, fork_url, BRANCH) is None:
             return None
         _git("fetch", "--quiet", "--no-tags", fork_url, f"+{wanted}:{FORK_REF}", cwd=checkout)
         tip = _git("rev-parse", f"{FORK_REF}^{{commit}}", cwd=checkout).strip()

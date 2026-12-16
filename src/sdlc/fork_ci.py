@@ -35,39 +35,41 @@ _RUN_URL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/act
 
 @dataclass(frozen=True)
 class WorkflowRun:
-    """A workflow run as GitHub lists it, as far as the dry run needs it."""
+    """A workflow run as GitHub lists it, as far as CI and the dry run need it."""
 
     id: int
     path: str
+    event: str
+    branch: str | None
     status: str
     conclusion: str | None
     suite: int | None
     url: str
 
 
-def dispatched(repository: str, head: str, token: str, *, get: ci.Get) -> list[WorkflowRun]:
-    """The `workflow_dispatch` runs of any workflow on the commit. Raises Unavailable."""
+def workflow_runs(repository: str, head: str, token: str, *, get: ci.Get) -> list[WorkflowRun]:
+    """The workflow runs of any workflow and event on the commit. Raises Unavailable."""
     if not _COMMIT.match(head):
         raise Unavailable(f"{head!r} isn't a commit SHA.")
-    query = urllib.parse.urlencode({"event": DISPATCH, "head_sha": head, "per_page": 100})
+    query = urllib.parse.urlencode({"head_sha": head, "per_page": 100})
     url = f"{API}/repos/{repository}/actions/runs?{query}"
     runs = []
     totals: list[int] = []
-    read = 0
+    ids: list[int | None] = []
     for run in ci._pages(
         get, url, token, "workflow runs", ACTIONS_PERMISSION, "workflow_runs", totals
     ):
         if not isinstance(run, dict):
             raise Unavailable("GitHub's answer has a workflow run that isn't understood.")
-        read += 1
         number, path, status = run.get("id"), run.get("path"), run.get("status")
+        event, branch = run.get("event"), run.get("head_branch")
         conclusion, suite = run.get("conclusion"), run.get("check_suite_id")
         link = run.get("html_url")
-        if run.get("head_sha") != head or run.get("event") != DISPATCH:
-            continue  # GitHub filters on both; another commit's run isn't this one's
         if not (
             _id(number)
             and isinstance(path, str)
+            and isinstance(event, str)
+            and (branch is None or isinstance(branch, str))
             and isinstance(status, str)
             and status
             and (conclusion is None or isinstance(conclusion, str))
@@ -76,9 +78,11 @@ def dispatched(repository: str, head: str, token: str, *, get: ci.Get) -> list[W
             and _RUN_URL.match(link)
         ):
             raise Unavailable("GitHub's answer has a workflow run that isn't understood.")
-        runs.append(WorkflowRun(number, path, status, conclusion, suite, link))
-    if read < max(totals, default=0):
-        raise Unavailable(f"Only {read} of {max(totals)} workflow runs were read.")
+        ids.append(number)
+        if run.get("head_sha") != head:
+            continue  # GitHub filters on it; another commit's run isn't this one's
+        runs.append(WorkflowRun(number, path, event, branch, status, conclusion, suite, link))
+    ci.complete(totals, ids, "workflow runs")
     return runs
 
 
@@ -86,22 +90,35 @@ def _id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def read_ci(repository: str, head: str, token: str, *, get: ci.Get) -> tuple[dict, list]:
-    """The record's `ci` of a commit on the fork, without its failed checks' classes, and its
-    check runs as read (`ci.read`): the latest run of each name, apart from the runs of a
-    dispatched workflow. Unknown, with the reason, when the dispatched runs can't be read,
-    since CI's runs can't then be told from theirs."""
+def read_ci(
+    repository: str, head: str, token: str, *, get: ci.Get
+) -> tuple[dict, list, list[WorkflowRun]]:
+    """The record's `ci` of a commit on the fork, without its failed checks' classes, its check
+    runs as read (`ci.read`), and the commit's workflow runs. CI is the latest check run of
+    each name, apart from the runs of a dispatched workflow, and is pending while a workflow
+    run that isn't a dispatch hasn't completed, since its later jobs have no check runs yet.
+    Unknown, with the reason, when the workflow runs can't be read, or a dispatched one names
+    no check suite: CI's runs can't then be told from its."""
     try:
-        apart = frozenset(r.suite for r in dispatched(repository, head, token, get=get) if r.suite)
+        runs = workflow_runs(repository, head, token, get=get)
     except Unavailable as error:
-        reason = f"The workflow runs dispatched on the commit couldn't be read: {error}"
-        return {"state": "unknown", "head": head, "check_runs": [], "reason": reason}, []
-    return ci.read(repository, head, token, get=get, apart=apart, latest=True)
+        reason = f"The commit's workflow runs couldn't be read: {error}"
+        return {"state": "unknown", "head": head, "check_runs": [], "reason": reason}, [], []
+    dispatched = [r for r in runs if r.event == DISPATCH]
+    if any(r.suite is None for r in dispatched):
+        reason = "A dispatched workflow run names no check suite, so CI's runs can't be told apart."
+        return {"state": "unknown", "head": head, "check_runs": [], "reason": reason}, [], runs
+    apart = frozenset(r.suite for r in dispatched if r.suite is not None)
+    running = any(r.event != DISPATCH and r.status != "completed" for r in runs)
+    found, read = ci.read(
+        repository, head, token, get=get, apart=apart, latest=True, running=running
+    )
+    return found, read, runs
 
 
-def release_run(runs: list[WorkflowRun]) -> WorkflowRun | None:
-    """The latest dispatched run of release.yml among a commit's dispatched runs."""
-    releases = [r for r in runs if r.path == RELEASE]
+def release_run(runs: list[WorkflowRun], branch: str) -> WorkflowRun | None:
+    """The latest run of release.yml dispatched on `branch` among a commit's workflow runs."""
+    releases = [r for r in runs if r.path == RELEASE and r.event == DISPATCH and r.branch == branch]
     return max(releases, key=lambda r: r.id) if releases else None
 
 
@@ -124,21 +141,21 @@ def outputs(repository: str, run: WorkflowRun, token: str, *, get: ci.Get) -> li
     url = f"{API}/repos/{repository}/actions/runs/{run.id}/jobs?per_page=100"
     built = set()
     totals: list[int] = []
-    read = 0
+    ids: list[int | None] = []
     for job in ci._pages(get, url, token, "jobs", ACTIONS_PERMISSION, "jobs", totals):
         name = job.get("name") if isinstance(job, dict) else None
         conclusion = job.get("conclusion") if isinstance(job, dict) else None
         if not isinstance(name, str) or not (conclusion is None or isinstance(conclusion, str)):
             raise Unavailable("GitHub's answer has a job that isn't understood.")
-        read += 1
+        number = job.get("id")
+        ids.append(number if _id(number) else None)
         if conclusion != "success":
             continue
         if name == BINARIES_JOB:
             built.add("binaries")
         elif name.startswith(IMAGE_JOBS):
             built.add("images")
-    if read < max(totals, default=0):
-        raise Unavailable(f"Only {read} of {max(totals)} jobs were read.")
+    ci.complete(totals, ids, "jobs")
     return sorted(built)
 
 

@@ -211,6 +211,16 @@ def _valid(value: Any, definition: str) -> bool:
     return _validator(definition).is_valid(value)
 
 
+def fork_head(checkout: Path, fork_url: str, ref: str) -> str | None:
+    """The head of a branch on the fork, as `ls-remote` lists it; None when it has no such
+    branch. Raises SubjectError when the fork can't be read."""
+    wanted = f"refs/heads/{ref}"
+    listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
+    # ls-remote matches the pattern's tail, so refs/heads/x/<ref> would match too.
+    heads = [line.split("\t")[0] for line in listing.splitlines() if line.split("\t")[-1] == wanted]
+    return heads[0] if heads else None
+
+
 def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | None:
     """Fetch the unit's branch from the fork into the checkout, read-only, and read it.
 
@@ -218,9 +228,7 @@ def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | 
     name = branch_name(unit_name)
     wanted = f"refs/heads/{name}"
     try:
-        listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
-        # ls-remote matches the pattern's tail, so refs/heads/x/sdlc/<unit> would match too.
-        if not any(line.split("\t")[-1] == wanted for line in listing.splitlines()):
+        if fork_head(checkout, fork_url, name) is None:
             return None
         ref = FORK_REF + unit_name
         _git("fetch", "--quiet", "--no-tags", fork_url, f"+{wanted}:{ref}", cwd=checkout)

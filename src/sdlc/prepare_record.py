@@ -449,7 +449,9 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
     return problems
 
 
-def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> str:
+def _ci_state(
+    runs: list[dict[str, Any]], awaiting_approval: bool = False, running: bool = False
+) -> str:
     """The CI state the check runs show: failed when any failed, unless a check suite of the
     commit awaits approval (`awaiting_approval`) and each failed run is another app's; else
     unknown when any is stale or concluded otherwise; else pending while any runs or awaits
@@ -460,8 +462,11 @@ def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> st
     While the subject's own CI awaits approval, it hasn't run: another app's failed run (a
     code scanner's, say) doesn't make the CI failed, so it isn't repaired before the
     subject's CI has run. A failed run of GitHub Actions, or of an app not known, still
-    does."""
-    if not runs and not awaiting_approval:
+    does.
+
+    While a workflow run of the commit is still `running`, jobs may still be to come, whose
+    check runs GitHub hasn't made yet: what has run so far is pending, unless it failed."""
+    if not runs and not awaiting_approval and not running:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
     conclusions = {r["conclusion"] for r in done}
@@ -470,7 +475,7 @@ def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> st
         return "failed"
     if conclusions - set(SUCCESSFUL + AWAITING + FAILED):
         return "unknown"
-    if awaiting_approval or len(done) < len(runs) or conclusions & set(AWAITING):
+    if awaiting_approval or running or len(done) < len(runs) or conclusions & set(AWAITING):
         return "pending"
     if not any(r["conclusion"] == "success" for r in done):
         return "unknown"
@@ -486,7 +491,9 @@ def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
             )
     if problems:
         return problems
-    shown = _ci_state(ci["check_runs"], ci.get("awaiting_approval", False))
+    shown = _ci_state(
+        ci["check_runs"], ci.get("awaiting_approval", False), ci.get("workflows_running", False)
+    )
     if ci["state"] != shown:
         problems.append(f"{path}.state: {ci['state']!r}, but the check runs show {shown!r}")
     return problems

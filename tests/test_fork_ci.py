@@ -16,7 +16,7 @@ from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 
-from sdlc import ci, deliver, fork_ci, prepare, prepare_report
+from sdlc import branch, ci, deliver, fork_ci, prepare, prepare_report
 from sdlc.dependabot import Response
 
 ACTIONS = {"slug": "github-actions"}
@@ -241,7 +241,7 @@ def test_release_yml_isnt_dispatched_unless_the_fork_can_run_it(
     assert github.dispatches == []
 
 
-def test_unreadable_dispatched_runs_make_ci_unknown(repos, checked, verifier):
+def test_unreadable_workflow_runs_make_ci_unknown(repos, checked, verifier):
     repo, fork_path = repos
     github = FakeGitHub()
     tip = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)["integration"]["tip"]
@@ -249,7 +249,7 @@ def test_unreadable_dispatched_runs_make_ci_unknown(repos, checked, verifier):
     github.read_fail["/actions/runs"] = Response(500, {}, b"{}")
     record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
     assert record["integration"]["ci"]["state"] == "unknown"
-    assert "dispatched on the commit couldn't be read" in record["integration"]["ci"]["reason"]
+    assert "The commit's workflow runs couldn't be read" in record["integration"]["ci"]["reason"]
     assert record["integration"]["dry_run"]["state"] == "not_started"
     assert github.dispatches == []
 
@@ -317,36 +317,225 @@ def test_a_pr_answered_for_another_repository_isnt_taken_for_the_forks():
     ],
 )
 def test_a_dry_runs_state(status, conclusion, state):
-    run = fork_ci.WorkflowRun(1, fork_ci.RELEASE, status, conclusion, None, "u")
+    run = workflow(1, status=status, conclusion=conclusion)
     assert fork_ci.state_of(run) == state
 
 
-def test_the_latest_dispatched_release_run_counts():
+def workflow(
+    number,
+    path=fork_ci.RELEASE,
+    *,
+    event="workflow_dispatch",
+    branch="sdlc/integration",
+    status="completed",
+    conclusion="success",
+):
+    return fork_ci.WorkflowRun(number, path, event, branch, status, conclusion, number, "u")
+
+
+def test_the_latest_release_run_dispatched_on_the_integration_counts():
     runs = [
-        fork_ci.WorkflowRun(3, fork_ci.RELEASE, "completed", "failure", 1, "a"),
-        fork_ci.WorkflowRun(9, fork_ci.RELEASE, "completed", "success", 2, "b"),
-        fork_ci.WorkflowRun(12, ".github/workflows/other.yml", "completed", "failure", 3, "c"),
+        workflow(3, conclusion="failure"),
+        workflow(9),
+        workflow(12, ".github/workflows/other.yml", conclusion="failure"),
+        # On another branch at the same commit, or not dispatched: not the dry run.
+        workflow(14, branch="sdlc/release", conclusion="failure"),
+        workflow(15, event="push", conclusion="failure"),
     ]
-    assert fork_ci.release_run(runs).id == 9
-    assert fork_ci.release_run(runs[2:]) is None
+    assert fork_ci.release_run(runs, "sdlc/integration").id == 9
+    assert fork_ci.release_run(runs[2:], "sdlc/integration") is None
 
 
 def test_the_latest_run_of_each_name_counts_whatever_the_order():
     runs = [
         {"name": "a", "id": 5, "conclusion": "success"},
-        {"name": "b", "id": None, "conclusion": "failure"},
+        {"name": "b", "id": 7, "conclusion": "failure"},
         {"name": "a", "id": 2, "conclusion": "failure"},
         {"name": "b", "id": 1, "conclusion": "success"},
     ]
-    assert ci.latest_per_name(runs) == [runs[0], runs[3]]
+    assert ci.latest_per_name(runs) == [runs[0], runs[1]]
 
 
-def test_a_short_listing_of_dispatched_runs_is_unavailable():
-    tip = "a" * 40
-
+def listing(answers):
     def get(url, token):
         assert token == READ_TOKEN
-        return ok({"total_count": 2, "workflow_runs": [FakeGitHub().workflow_run(release(tip))]})
+        return answers.pop(0)
 
-    with pytest.raises(fork_ci.Unavailable, match="Only 1 of 2"):
-        fork_ci.dispatched(FORK, tip, READ_TOKEN, get=get)
+    return get
+
+
+@pytest.mark.parametrize(
+    ("pages", "why"),
+    [
+        ([{"total_count": 2, "workflow_runs": ["one"]}], "Only 1 of 2"),
+        ([{"total_count": 2, "workflow_runs": ["one", "one"]}], "twice"),
+    ],
+)
+def test_a_listing_of_workflow_runs_read_short_or_twice_is_unavailable(pages, why):
+    tip = "a" * 40
+    made = FakeGitHub().workflow_run(release(tip))
+    answers = [
+        ok(page | {"workflow_runs": [made for _ in page["workflow_runs"]]}) for page in pages
+    ]
+    with pytest.raises(fork_ci.Unavailable, match=why):
+        fork_ci.workflow_runs(FORK, tip, READ_TOKEN, get=listing(answers))
+
+
+def first_tip(repo, fork_path, github, verifier):
+    return run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)["integration"][
+        "tip"
+    ]
+
+
+def test_a_workflow_run_still_running_keeps_ci_pending(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    ci_passes(github, tip)
+    # CI's run hasn't made its later jobs' check runs yet.
+    github.workflow_runs.append(
+        {
+            "id": 3,
+            "head_sha": tip,
+            "event": "pull_request",
+            "path": ".github/workflows/ci.yml",
+            "status": "in_progress",
+        }
+    )
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = record["integration"]["ci"]
+    assert found["state"] == "pending" and found["workflows_running"] is True
+    assert "hasn't completed yet" in found["reason"]
+    assert record["integration"]["dry_run"]["state"] == "not_started"
+    assert github.dispatches == []
+
+
+@pytest.mark.parametrize("conclusion", ["failure", None])
+def test_ci_that_failed_or_is_pending_dispatches_nothing(repos, checked, verifier, conclusion):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    github.check_runs[(FORK, tip)] = [check_run("Lint workflows", conclusion)]
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["integration"]["dry_run"]["state"] == "not_started"
+    assert github.dispatches == []
+
+
+def test_a_dry_run_that_exists_is_recorded_whatever_ci_shows_now(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    github.check_runs[(FORK, tip)] = [check_run("Lint workflows", None)]
+    github.workflow_runs.append(release(tip, status="completed", conclusion="failure"))
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["integration"]["dry_run"]["state"] == "failed"
+
+
+def test_a_dispatch_that_fails_leaves_the_dry_run_unknown(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    ci_passes(github, tip)
+    github.fail["POST"] = Response(500, {}, b'{"message": "boom"}')
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    dry_run = record["integration"]["dry_run"]
+    assert dry_run["state"] == "unknown" and dry_run["dispatched"] is False
+    assert "couldn't be dispatched" in dry_run["reason"]
+
+
+def test_a_tip_that_moved_on_the_fork_isnt_dispatched(repos, checked, verifier, monkeypatch):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    ci_passes(github, tip)
+    real, reads = branch.fork_head, []
+
+    def moving(checkout, url, ref):
+        head = real(checkout, url, ref)
+        if ref == "sdlc/integration":
+            reads.append(head)
+            if len(reads) > 1:
+                return "f" * 40  # someone pushed after the run read the branch
+        return head
+
+    monkeypatch.setattr(branch, "fork_head", moving)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    dry_run = record["integration"]["dry_run"]
+    assert dry_run["state"] == "unknown" and "isn't at the tip any more" in dry_run["reason"]
+    assert github.dispatches == []
+
+
+@pytest.mark.parametrize(
+    ("jobs", "why"),
+    [
+        (Response(500, {}, b"{}"), "what it built couldn't be read"),
+        ([{"name": "build", "conclusion": "skipped"}], "no build or image job succeeded"),
+    ],
+)
+def test_a_passed_dry_run_whose_outputs_arent_known_is_unknown(repos, checked, verifier, jobs, why):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    ci_passes(github, tip)
+    github.workflow_runs.append(release(tip, status="completed", conclusion="success"))
+    if isinstance(jobs, Response):
+        github.read_fail["/jobs"] = jobs
+    else:
+        github.jobs[7] = jobs
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    dry_run = record["integration"]["dry_run"]
+    assert dry_run["state"] == "unknown" and why in dry_run["reason"]
+    assert dry_run["outputs"] == []
+
+
+def test_a_dry_run_job_named_like_a_failed_ci_job_doesnt_hide_it(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    github.workflow_runs.append(release(tip, status="completed", conclusion="success"))
+    github.check_runs[(FORK, tip)] = [
+        check_run("build", "failure", number=3),
+        check_run("build", "success", number=9, suite=9007),  # the dry run's, later
+    ]
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["integration"]["ci"]["state"] == "failed"
+    assert [c["name"] for c in record["integration"]["ci"]["failed_checks"]] == ["build"]
+
+
+def test_a_base_moved_under_a_tip_the_fork_has_starts_ci_again(repos, checked, verifier):
+    repo, fork_path = repos
+    scanned = git(repo, "rev-parse", "HEAD")
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    ci_passes(github, tip)
+    git(fork_path, "update-ref", "-d", "refs/heads/sdlc/base")
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    integration = record["integration"]
+    assert integration["push"] == {"state": "not_needed"}
+    assert integration["base_branch"] == {"state": "pushed"}
+    assert on_fork(fork_path, "sdlc/base") == scanned
+    # The PR is opened again, so CI runs against the scanned commit; nothing is judged now.
+    assert integration["fork_pr"]["state"] == "opened"
+    assert [pr["state"] for pr in github.fork_prs.values()] == ["closed", "open"]
+    assert "ci" not in integration and integration["dry_run"]["state"] == "not_started"
+    assert github.dispatches == []
+
+
+def test_fork_head_reads_only_the_branch_itself(repos):
+    repo, fork_path = repos
+    head = git(repo, "rev-parse", "HEAD")
+    git(fork_path, "update-ref", "refs/heads/x/sdlc/base", head)
+    assert branch.fork_head(repo, str(fork_path), "sdlc/base") is None
+    git(fork_path, "update-ref", "refs/heads/sdlc/base", head)
+    assert branch.fork_head(repo, str(fork_path), "sdlc/base") == head
+
+
+def test_ci_without_a_suite_while_a_dispatch_ran_is_unknown(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = first_tip(repo, fork_path, github, verifier)
+    github.workflow_runs.append(release(tip, status="completed", conclusion="success"))
+    github.check_runs[(FORK, tip)] = [check_run("Lint workflows") | {"check_suite": None}]
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["integration"]["ci"]["state"] == "unknown"
+    assert "can't be told" in record["integration"]["ci"]["reason"]

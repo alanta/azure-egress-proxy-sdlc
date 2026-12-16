@@ -169,8 +169,7 @@ def read(checkout: Path, fork_url: str, unit: str) -> Marker | Unreadable | None
     wanted = f"refs/heads/{name}"
     ref = branch.FORK_REF + unit
     try:
-        listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
-        if not any(line.split("\t")[-1] == wanted for line in listing.splitlines()):
+        if branch.fork_head(checkout, fork_url, name) is None:
             return None
         _git("fetch", "--quiet", "--no-tags", fork_url, f"+{wanted}:{ref}", cwd=checkout)
         tip = _git("rev-parse", f"{ref}^{{commit}}", cwd=checkout).strip()
