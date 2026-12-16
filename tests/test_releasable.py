@@ -105,7 +105,25 @@ def failed(integration, *checks):
         ),
         (
             lambda i: i["dry_run"].update(head="9" * 40),
-            ["The release dry run on the integration's tip to pass: it is passed"],
+            [
+                "The release dry run on the integration's tip to pass: it is passed on another "
+                "commit"
+            ],
+        ),
+        (
+            lambda i: i["dry_run"].update(outputs=[]),
+            [
+                "The release dry run on the integration's tip to pass: it is passed, naming "
+                "nothing it built"
+            ],
+        ),
+        (
+            lambda i: i.update(push={"state": "not_attempted"}),
+            ["The integration's tip on the fork: its push was not attempted."],
+        ),
+        (
+            lambda i: i.update(push={"state": "failed", "error": "no"}),
+            ["The integration's tip on the fork: its push was failed."],
         ),
     ],
 )
@@ -123,3 +141,25 @@ def test_a_blocking_failure_is_listed_with_a_new_one_and_the_dry_run():
     waits = prepare.releasable(copy.deepcopy(integration))["waits_for"]
     assert len(waits) == 3 and "blocks the release" in waits[0]
     assert waits[1].endswith("failed: Build") and "not started: CI hasn't passed" in waits[2]
+
+
+def test_a_readable_failure_on_the_release_prs_ci_for_the_tip_counts_against_it():
+    release_ci = {
+        "state": "failed",
+        "head": TIP,
+        "check_runs": [],
+        "failed_checks": [
+            {"name": "Build", "conclusion": "failure", "base": "new", "readable": True},
+            {"name": "Aikido Security", "conclusion": "failure", "base": "new", "readable": False},
+        ],
+    }
+    assert prepare.releasable(releasable_integration(), release_ci) == {
+        "value": False,
+        "waits_for": ["The release PR's CI on the subject failed on the integration's tip: Build"],
+    }
+    # Unreadable alone, or on another commit, it is the maintainer's.
+    release_ci["failed_checks"].pop(0)
+    assert prepare.releasable(releasable_integration(), release_ci)["value"] is True
+    release_ci["failed_checks"][0]["readable"] = True
+    release_ci["head"] = "9" * 40
+    assert prepare.releasable(releasable_integration(), release_ci)["value"] is True

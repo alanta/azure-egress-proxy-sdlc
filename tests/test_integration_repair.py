@@ -72,6 +72,7 @@ def test_a_new_failure_starts_one_repair_which_is_pushed(repos, checked, verifie
     assert integration["push"] == {"state": "pushed"}
     assert integration["ci"]["head"] == tip and integration["ci"]["state"] == "failed"
     assert integration["dry_run"]["reason"] == prepare.REPAIRED
+    assert integration["releasable"]["waits_for"][0].endswith("it is not read on it yet")
     assert github.dispatches == []
     # The agent got the readable failure's output, and the others by name and group only.
     failure = prompt_data(fake, "failure")

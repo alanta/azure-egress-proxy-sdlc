@@ -252,6 +252,7 @@ WAITS_PUSH = "The integration's tip on the fork: its push was {push}."
 WAITS_CI = "The subject's CI on the integration's tip to pass: it is {state}"
 WAITS_FAILED = "The subject's CI on the integration's tip failed: {checks}"
 WAITS_DRY_RUN = "The release dry run on the integration's tip to pass: it is {state}"
+WAITS_RELEASE_CI = "The release PR's CI on the subject failed on the integration's tip: {checks}"
 UNEXPECTED_REPAIR = (
     "an error nothing expected stopped the integration's repair ({error}); nothing of it is on "
     "the branch"
@@ -621,11 +622,15 @@ def prepare_units(
     return integration
 
 
-def releasable(integration: dict[str, Any]) -> dict[str, Any]:
+def releasable(
+    integration: dict[str, Any], release_ci: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Whether the integration is releasable (decision 10): a unit on it, its tip on the fork,
     CI on that tip complete without a failure, the release dry run on it passed, and no failure
     that blocks the release. Anything pending or unknown makes it not releasable; what it waits
-    for, or what blocks it, is said in the order of those conditions."""
+    for, or what blocks it, is said in the order of those conditions. `release_ci` is the release
+    PR's CI on the subject, once it is read: a readable failure there for the same tip counts
+    against it."""
     if not any(g["unit"] != integration_branch.NAME for g in integration["groups"]):
         return {"value": False, "waits_for": [WAITS_UNIT]}
     tip, push = integration["tip"], integration["push"]
@@ -649,11 +654,19 @@ def releasable(integration: dict[str, Any]) -> dict[str, Any]:
             reason = f": {ci_record['reason']}" if ci_record.get("reason") else ""
             waits.append(WAITS_CI.format(state=ci_record["state"] + reason))
     dry = integration["dry_run"]
-    if dry["state"] != "passed" or dry.get("head") != tip or not dry["outputs"]:
+    if dry["state"] != "passed":
         said = dry["state"].replace("_", " ")
         if dry.get("reason"):
             said += f": {dry['reason']}"
         waits.append(WAITS_DRY_RUN.format(state=said))
+    elif dry.get("head") != tip:
+        waits.append(WAITS_DRY_RUN.format(state="passed on another commit"))
+    elif not dry["outputs"]:
+        waits.append(WAITS_DRY_RUN.format(state="passed, naming nothing it built"))
+    if release_ci is not None and release_ci["head"] == tip:
+        readable = [c["name"] for c in release_ci.get("failed_checks", []) if c["readable"]]
+        if readable:
+            waits.append(WAITS_RELEASE_CI.format(checks=", ".join(readable)))
     return {"value": not waits, "waits_for": [w[:DETAIL_LENGTH] for w in waits]}
 
 
