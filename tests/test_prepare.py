@@ -251,6 +251,7 @@ def run_whole(
     runner=None,
     max_agents=None,
     runs=None,
+    cap=None,
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate."""
     scan = scan or scan_of(repo)
@@ -277,6 +278,7 @@ def run_whole(
         verifier=verifier or Verifier(),
         agent_runner=runner,
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
+        **({"cap_usd": cap} if cap is not None else {}),
     )
     if runs is not None:
         runs.append(run)
@@ -1665,3 +1667,64 @@ def test_the_modules_evidence_is_bounded_and_names_only_plain_names():
     assert evidence.endswith("and 28 more") and len(evidence) <= 1000
     longest = [f"go:{'m' * 200}{i}"[:203] for i in range(4)]
     assert len(prepare._evidence({"kind": "transitive_modules", "modules": longest})) <= 1000
+
+
+# The spending limits (task 7.2; the maintainer's decision 4)
+
+
+def spending_run():
+    return prepare.Run(
+        scan={}, policy=None, fork=None, base="main", machine_token="", read_token=""
+    )
+
+
+def agent_step(cost):
+    return {
+        "kind": "agent",
+        "claude_code_version": "2.1.336",
+        "image": "sandbox@sha256:" + "0" * 64,
+        "result": {} if cost is None else {"cost_usd": cost},
+    }
+
+
+def test_a_step_gets_the_step_budget_then_what_is_left_and_none_under_the_minimum():
+    run = spending_run()
+    assert (run.cap_usd, run.step_usd, prepare.MINIMUM_USD) == (5.0, 1.5, 0.5)
+    assert run.budget() == 1.5
+    for cost in (1.5, 1.5, 1.4):
+        run.spend(agent_step(cost))
+    assert run.budget() == 0.6  # a repair after three steps
+    run.spent = 4.6
+    assert run.budget() is None
+    assert run.withheld("go-proxy", "", "") == prepare.CAP_SPENT.format(
+        left="$0.40", minimum="$0.50"
+    )
+
+
+def test_a_cost_that_cant_be_read_stops_agent_work():
+    run = spending_run()
+    run.spend(agent_step(1.0))
+    run.spend(agent_step(None))
+    assert run.spent is None and run.budget() is None
+    assert run.withheld("go-proxy", "", "") == prepare.COST_UNKNOWN
+
+
+def test_with_too_little_left_an_agent_unit_is_deferred_and_a_routine_one_goes_on(
+    repos, checked, verifier
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    fake = Fake(agent_bump)
+    scan = scan_of(repo, breaking=True, nginx=True)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, cap=0.4)
+    breaking, routine = record["units"]
+    assert breaking["outcome"] == "deferred" and "marker" not in breaking
+    assert breaking["stopped"]["detail"] == prepare.CAP_SPENT.format(left="$0.40", minimum="$0.50")
+    assert routine["outcome"] == "integrated" and fake.calls == []
+    assert record["spending"] == {
+        "cap_usd": 0.4,
+        "step_usd": 1.5,
+        "minimum_usd": 0.5,
+        "spent_usd": 0,
+    }
