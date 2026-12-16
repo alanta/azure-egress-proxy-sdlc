@@ -686,7 +686,7 @@ def _search_problems(record: dict[str, Any]) -> list[str]:
         if (
             results[index] != "fails"
             or (index and results[index - 1] != "passes")
-            or any(r not in ("passes", "untested") for r in results[:index])
+            or "fails" in results[:index]
         ):
             problems.append(f"{path}.culprit: not the top of the first failing prefix")
     return problems

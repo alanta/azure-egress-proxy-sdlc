@@ -518,6 +518,8 @@ def _integration(integration: dict[str, Any]) -> list[str]:
         lines += _failed_checks(integration["ci"])
     if "repair" in integration:
         lines += _integration_repair(integration["repair"])
+    if "search" in integration:
+        lines += _search(integration["search"])
     dry = integration["dry_run"]
     reason = f": {text(dry['reason'])}" if "reason" in dry else ""
     run = f" ({text(dry['run'])})" if "run" in dry else ""
@@ -553,6 +555,32 @@ INTEGRATION_REPAIRS = {
     "carried": "carried onto the scanned commit with every unit below it, checked and verified",
     "built": "made this run, checked and verified, and on the branch; CI runs again on it",
 }
+
+
+SEARCHES = {
+    "testing": "testing a prefix this run",
+    "pending": "waiting for the prefix under test",
+    "found": "found the culprit",
+    "unknown": "unknown",
+}
+
+
+def _search(found: dict[str, Any]) -> list[str]:
+    """The search for the unit that breaks CI: its state, the failing checks, each prefix."""
+    said = SEARCHES[found["state"]]
+    if "culprit" in found:
+        said += f", {text(found['culprit'])}"
+    if "reason" in found:
+        said += f": {text(found['reason'])}"
+    checks = ", ".join(text(c) for c in found["failing_checks"])
+    lines = [f"- Search: {said}", f"  - failing checks: {checks}"]
+    testing = found.get("testing", {}).get("commit")
+    for prefix in found["prefixes"]:
+        marked = " (under test on sdlc/trial)" if prefix["commit"] == testing else ""
+        lines.append(
+            f"  - up to {text(prefix['unit'])}, {prefix['commit']}: {prefix['result']}{marked}"
+        )
+    return lines
 
 
 CARRIES = {

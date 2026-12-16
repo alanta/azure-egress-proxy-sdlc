@@ -2611,7 +2611,7 @@
             "found",
             "unknown"
           ],
-          "description": "testing: this run moved sdlc/trial to the prefix it tests. pending: the prefix under test is still running. found: the culprit is known. unknown: a prefix's CI couldn't be read."
+          "description": "testing: this run moved sdlc/trial to the prefix it tests. pending: the prefix under test is still running. found: the culprit is known. unknown: a prefix's CI, or sdlc/trial, couldn't be read, or sdlc/trial couldn't be moved."
         },
         "failing_checks": {
           "type": "array",
@@ -2646,6 +2646,12 @@
             }
           ],
           "description": "The unit at the top of the first failing prefix, or the integration repair when every unit prefix passes."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Why the search's state is unknown."
         }
       },
       "allOf": [
@@ -2685,6 +2691,27 @@
             "required": [
               "testing"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
           }
         }
       ]

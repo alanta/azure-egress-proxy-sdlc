@@ -87,8 +87,8 @@ def test_a_new_failure_starts_one_repair_which_is_pushed(repos, checked, verifie
     assert "Sdlc-Unit: integration" in message and "Sdlc-Repair: true" in message
     assert '"kind":"agent"' in message
 
-    # The next run keeps the repair, and a CI that fails again starts no second one.
-    failing_ci(github, repo, repaired, BUILD)
+    # The next run keeps the repair while CI runs on it.
+    github.check_runs[(FORK, repaired)] = [check_run(BUILD, None, number=60)]
     again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
     integration = again["integration"]
     kept = integration["repair"]
@@ -96,7 +96,12 @@ def test_a_new_failure_starts_one_repair_which_is_pushed(repos, checked, verifie
     assert kept["step"]["role"] == "repair" and kept["step"]["this_run"] is False
     assert kept["step"]["prompt_sha256"] == repair["step"]["prompt_sha256"]
     assert integration["tip"] == repaired and integration["push"] == {"state": "not_needed"}
-    assert integration["ci"]["state"] == "failed" and len(fake.calls) == 1
+    assert integration["ci"]["state"] == "pending" and len(fake.calls) == 1
+
+    # A CI that fails again starts no second repair: the search takes over.
+    failing_ci(github, repo, repaired, BUILD)
+    again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    assert again["integration"]["search"]["state"] == "found" and len(fake.calls) == 1
 
 
 @pytest.mark.usefixtures("wide_footprint")
@@ -153,7 +158,7 @@ def test_a_repair_that_writes_outside_its_footprint_leaves_nothing_on_the_branch
     assert "fix.txt" not in git(fork_path, "ls-tree", "--name-only", tip)
 
 
-@pytest.mark.parametrize("ci", ["pending", "unknown", "pre_existing", "unreadable"])
+@pytest.mark.parametrize("ci", ["pending", "unknown", "pre_existing"])
 def test_ci_that_isnt_a_readable_new_failure_starts_no_repair(repos, checked, verifier, ci):
     from test_agent import Fake
 
@@ -165,13 +170,9 @@ def test_ci_that_isnt_a_readable_new_failure_starts_no_repair(repos, checked, ve
         github.check_runs[(FORK, tip)] = [check_run(BUILD, None, number=1)]
     elif ci == "unknown":
         github.read_fail["/check-runs"] = github_error()
-    elif ci == "pre_existing":
+    else:
         github.check_runs[(SUBJECT, scanned)] = [check_run(BUILD, "failure", number=100, suite=1)]
         github.check_runs[(FORK, tip)] = [check_run(BUILD, "failure", number=1)]
-    else:
-        github.check_runs[(FORK, tip)] = [
-            check_run("Aikido Security", "failure", number=50, app={"slug": "aikido"})
-        ]
     fake = Fake(repair_fix)
     record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
     assert "repair" not in record["integration"] and fake.calls == []
@@ -411,3 +412,21 @@ def test_the_report_says_a_carried_repair_that_failed_was_carried(repos, checked
     record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
     report = prepare_report.render(record)
     assert "- Integration repair: carried from an earlier run, and failed" in report
+
+
+def test_an_unreadable_failure_alone_goes_to_the_search_without_a_repair(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = failed_tip(repo, fork_path, github, verifier)
+    github.check_runs[(FORK, tip)] = [
+        check_run("Aikido Security", "failure", number=50, app={"slug": "aikido"})
+    ]
+    fake = Fake(repair_fix)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
+    assert "repair" not in record["integration"] and fake.calls == []
+    # One unit: the scanned commit passes, its prefix fails, so it is the culprit.
+    assert record["integration"]["search"]["culprit"] == UNIT
+    [unit] = record["units"]
+    assert unit["outcome"] == "ci_failed" and unit["marker"]["checks"] == ["Aikido Security"]
