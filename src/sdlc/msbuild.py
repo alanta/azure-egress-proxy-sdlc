@@ -61,6 +61,10 @@ PROPERTIES = frozenset(
 NAMING = ("Include", "Update", "Remove")
 VERSIONS = ("Version", "VersionOverride")
 UNSAFE = re.compile(r"(?i)<!(DOCTYPE|ENTITY)")
+# A start tag's name, and each of its attributes with its quoted value, as bytes.
+START_TAG = re.compile(rb"<[^\s/>]+")
+ATTRIBUTE = re.compile(rb"\s+([^\s=/>]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
+LINE_BREAK = re.compile(rb"\r\n|\r|\n")
 
 
 class NotAProject(ValueError):
@@ -99,14 +103,19 @@ class _Parsed:
         return _skeleton(self.root, self)
 
     def attribute_line(self, element: ET.Element, key: str) -> int | None:
-        """The line an attribute's value is on, found in the element's start tag."""
+        """The line an attribute's value starts on, read from the element's start tag one
+        attribute at a time, so that a name inside another attribute's value isn't taken for
+        it. Lines break as XML breaks them: at CRLF, CR or LF."""
         start = self.starts.get(element)
         if start is None:
             return None
-        found = re.compile(rb"\s" + re.escape(key.encode()) + rb"\s*=\s*[\"']").search(
-            self.raw, start
-        )
-        return None if found is None else self.raw.count(b"\n", 0, found.end()) + 1
+        tag = START_TAG.match(self.raw, start)
+        at = tag.end() if tag else len(self.raw)
+        while found := ATTRIBUTE.match(self.raw, at):
+            if found.group(1).decode() == key:
+                return len(LINE_BREAK.findall(self.raw, 0, found.start(2))) + 1
+            at = found.end()
+        return None
 
 
 def _parse(text: bytes) -> _Parsed:
@@ -182,7 +191,7 @@ def _skeleton(root: ET.Element, parsed: _Parsed) -> Skeleton:
         elif name == "PropertyGroup" and not child.attrib:
             inner = tuple(_whole(c, parsed, property_=True) for c in child if not _plain(c))
         else:
-            kept.append(_whole(child, parsed, property_=name == "PropertyGroup"))
+            kept.append(_whole(child, parsed))
             continue
         if inner or child.attrib or (child.text or "").strip():
             kept.append(
@@ -195,17 +204,22 @@ def _whole(
     element: ET.Element, parsed: _Parsed, *, property_: bool = False, version: bool = False
 ) -> Skeleton:
     """The element and everything in it. `property_` says it is a property, directly in a
-    `PropertyGroup`, whose value may hold a target's version; `version`, that it is the version
-    child of a reference."""
+    `PropertyGroup` (with a condition or without), whose value may hold a target's version;
+    `version`, that it is the version child of a reference."""
     if not isinstance(element.tag, str):
         return ("", (), ("", None), ())  # a comment or a processing instruction
-    reference = _local(element.tag) in REFERENCES
+    name = _local(element.tag)
     return (
         element.tag,
         _attributes(element, parsed),
         _text(element, parsed, property_ or version),
         tuple(
-            _whole(c, parsed, version=reference and _local(c.tag) in VERSIONS)
+            _whole(
+                c,
+                parsed,
+                property_=name == "PropertyGroup",
+                version=name in REFERENCES and _local(c.tag) in VERSIONS,
+            )
             for c in element
             if isinstance(c.tag, str)
         ),

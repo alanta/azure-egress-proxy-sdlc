@@ -316,17 +316,27 @@ def _described(
     `.go` file the agent added under a scope. A path the base has stays as the diff names it."""
     if not failures:
         return failures
-    known = shown.Known.of(p for p in _git_z(checkout, "ls-tree", "-r", "-z", "--name-only", base))
-    added = sorted((p for p in paths if p not in known.files), key=len, reverse=True)
+    try:
+        known: shown.Known | None = shown.Known.of(
+            _git_z(checkout, "ls-tree", "-r", "-z", "--name-only", base)
+        )
+    except UnicodeDecodeError:
+        known = None  # a base path that isn't UTF-8: no changed path is named
+    added = sorted(
+        (p for p in paths if known is None or p not in known.files), key=len, reverse=True
+    )
     if not added:
         return failures
-    # One pass, the longest path first, so that no description is read again as a path.
+    # One pass, the longest path first, so that no description is read again as a path. A
+    # path may be written inside a longer one, such as an absolute path in an OSError or
+    # `./` in a tool's message: the leading directories go with it.
     pattern = re.compile(
-        rf"(?<![A-Za-z0-9._/-])(?:{'|'.join(map(re.escape, added))})(?![A-Za-z0-9._/-])"
+        rf"(?<![A-Za-z0-9._-])(?:[^\s'\":]*/)?({'|'.join(map(re.escape, added))})"
+        rf"(?![A-Za-z0-9._/-])"
     )
 
     def describe(text: str) -> str:
-        return pattern.sub(lambda found: shown.name(found.group(), known, "the change"), text)
+        return pattern.sub(lambda found: shown.name(found.group(1), known, "the change"), text)
 
     return [
         {

@@ -952,6 +952,36 @@ def test_an_sdk_element_and_a_property_may_change_their_targets_version_on_its_l
     assert msbuild.changed_beyond(base.encode(), prop.encode(), {4: pair})
 
 
+def test_a_property_in_a_conditioned_group_may_change_its_targets_version_on_its_line():
+    base = (
+        "<Project>\n"
+        "  <PropertyGroup Condition=\"'$(Configuration)'=='Release'\">\n"
+        "    <AspireVersion>9.0.0</AspireVersion>\n"
+        "  </PropertyGroup>\n"
+        "</Project>\n"
+    )
+    changed = base.replace(">9.0.0<", ">9.1.0<").encode()
+    assert not msbuild.changed_beyond(base.encode(), changed, {3: [("9.0.0", "9.1.0")]})
+    assert msbuild.changed_beyond(base.encode(), changed, {2: [("9.0.0", "9.1.0")]})
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["LF", "CRLF", "CR"])
+def test_an_attributes_line_is_its_own_not_a_name_inside_another_value(newline):
+    base = newline.join(
+        [
+            "<Project>",
+            '  <Import Condition=" Sdk=\'a\' " Project="x"',
+            '    Sdk="Foo/1.0" />',
+            "</Project>",
+            "",
+        ]
+    )
+    changed = base.replace("Foo/1.0", "Foo/1.1").encode()
+    pair = [("1.0", "1.1")]
+    assert not msbuild.changed_beyond(base.encode(), changed, {3: pair})
+    assert msbuild.changed_beyond(base.encode(), changed, {2: pair})
+
+
 def test_a_legacy_source_file_that_isnt_utf8_may_change(apphost):
     """Only a project file's base blob is read to tell a test project: a `.cs` file in
     another encoding isn't decoded, and so doesn't refuse the change."""

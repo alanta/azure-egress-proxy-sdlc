@@ -1144,6 +1144,7 @@ def test_a_declaration_in_a_file_the_change_added_is_described_in_its_id(tmp_pat
     failures = [
         {"kind": DECLARATION_ADDED, "dependency": "gomod:x/evil/go.mod:m", "detail": "added: x"},
         {"kind": "lock_drift", "file": "x/evil/packages.lock.json", "detail": "x/go.mod"},
+        {"kind": UNKNOWN, "detail": "can't be read: '/tmp/co/x/evil/go.mod', ./x/evil/go.mod"},
     ]
     (tmp_path / "x").mkdir()
     commit_files = {"x/go.mod": "module x\n"}
@@ -1159,6 +1160,11 @@ def test_a_declaration_in_a_file_the_change_added_is_described_in_its_id(tmp_pat
             "detail": "added: x",
         },
         {"kind": "lock_drift", "file": "a file the change added under x/", "detail": "x/go.mod"},
+        {
+            "kind": UNKNOWN,
+            "detail": "can't be read: 'a file the change added under x/', "
+            "a file the change added under x/",
+        },
     ]
 
 
