@@ -6,7 +6,7 @@ Update escalation decides, deterministically and from what the run observed, whi
 
 ### Requirement: Raise escalations from observed facts only
 
-Each run SHALL derive its escalations from the prepare record alone, each with its category (supply chain, permissions, review or spending), what it concerns (a unit or a setting), the reason and the evidence. An escalation SHALL be raised only from facts the system's code observed, and never from agent or upstream text. The same record SHALL always give the same escalations.
+Each run SHALL derive its escalations from the prepare record alone, each with its category (supply chain, permissions or review), what it concerns (a unit or a setting), the reason and the evidence. An escalation SHALL be raised only from facts the system's code observed, and never from agent or upstream text. The same record SHALL always give the same escalations.
 
 #### Scenario: Two runs with the same record
 
@@ -18,14 +18,16 @@ Each run SHALL derive its escalations from the prepare record alone, each with i
 - **WHEN** the agent's output says a change needs the maintainer's approval
 - **THEN** no escalation is raised from it
 
-### Requirement: Hold new tools and supply chain changes
+### Requirement: Hold a unit whose work reached for a refused host
 
-A unit SHALL be held, as a supply chain escalation, when its change adds a declaration of a dependency, image or action that the commit it was built on doesn't have, a module added transitively excepted; when the sandbox proxy refused a host during its agent step or verification; or when a module asks for a Go toolchain that the code didn't accept. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it. When the sandbox proxy's log can't be read, the hosts it refused SHALL be unknown, never taken as none: the unit SHALL NOT join the integration in this run, and SHALL get no marker, so that a later run tries again.
+A unit SHALL be held, as a supply chain escalation, when the sandbox proxy refused a host during its agent step or verification. A held unit SHALL NOT join the integration, and SHALL get a marker that says it is held, so that later runs for the same scanned commit, targets and reasons don't attempt it and keep listing it. When the sandbox proxy's log can't be read, the hosts it refused SHALL be unknown, never taken as none: the unit SHALL NOT join the integration in this run, and SHALL get no marker, so that a later run tries again.
+
+A change that adds a declaration of a dependency, image or action fails its check, as `update-application` says, and is left out with a marker as check failed, not held. A module that asks for a Go release the check didn't accept leaves the unit's verification unknown, as `update-verification` says.
 
 #### Scenario: The agent adds a package
 
 - **WHEN** the check names a `PackageReference` as added by a unit's change
-- **THEN** the unit is held as supply chain, naming the package, it doesn't join the integration, and the release goes on without it
+- **THEN** the unit is left out as check failed, naming the package, with a marker, no escalation is raised, and the release goes on without it
 
 #### Scenario: A refused host
 
@@ -44,13 +46,13 @@ A permissions escalation SHALL be raised, and nothing SHALL be pushed to the for
 #### Scenario: A broader token
 
 - **WHEN** GitHub reports the machine token's scopes as `repo, workflow, admin:org`
-- **THEN** nothing is pushed, and a permissions escalation names `admin:org`
+- **THEN** nothing is pushed, and a permissions escalation names the token's scopes and `admin:org`
 
 ### Requirement: Show breaking and functional changes for review
 
 Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, a path the diff policy flags, and modules added transitively. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
 
-A module that a change adds transitively (a new `// indirect` requirement, a new go.sum module, a new transitive lock-file package) SHALL NOT hold the unit. Each unit, or integration repair, that adds such modules SHALL give one review item, with the count of distinct modules, a module counted once per ecosystem and name, and their names as evidence. The release PR's body SHALL list them under "Review: supply chain", one line per unit with the count and the names.
+A module that a change adds transitively (a new `// indirect` requirement, a new go.sum module, a new transitive lock-file package) SHALL NOT hold the unit. Each unit that adds such modules SHALL give one review item, with the count of distinct modules, a module counted once per ecosystem and name, and their names as evidence. The release PR's body SHALL list them under "Review: supply chain", one line per unit with the count and the names.
 
 #### Scenario: A module comes along transitively
 
@@ -62,9 +64,9 @@ A module that a change adds transitively (a new `// indirect` requirement, a new
 - **WHEN** `go-proxy` joins the integration with the lifecycle reason, applied by the agent
 - **THEN** it stays in the release, the release PR is titled with `[needs review]`, and its body lists the breaking unit and the agent's change as reasons
 
-### Requirement: Hold agent work above the spending cap
+### Requirement: Defer agent work above the spending cap
 
-The run's agent spending SHALL be the sum of the cost of its agent steps so far, and what is left SHALL be the cap minus that. The cap SHALL be $5 per run, and the step budget $1.50, unless the run is given others. An agent step SHALL start only when at least $0.50 is left, with a budget of the smaller of the step budget and what is left. Once no step can start, each unit that still needs the agent SHALL be held for this run as a spending escalation, without a marker. A step whose cost can't be read SHALL make spending unknown, and no further agent step SHALL start. The record SHALL name the cap, the step budget, the minimum and the spending.
+The run's agent spending SHALL be the sum of the cost of its agent steps so far, and what is left SHALL be the cap minus that. The cap SHALL be $5 per run, and the step budget $1.50. An agent step SHALL start only when at least $0.50 is left, with a budget of the smaller of the step budget and what is left. Once no step can start, each unit that still needs the agent SHALL be deferred for this run, without a marker or an escalation, saying why. A step whose cost can't be read SHALL make spending unknown, and no further agent step SHALL start. The record SHALL name the cap, the step budget, the minimum and the spending.
 
 #### Scenario: Less than a step's budget is left
 
@@ -74,7 +76,7 @@ The run's agent spending SHALL be the sum of the cost of its agent steps so far,
 #### Scenario: Too little is left
 
 - **WHEN** the run's agent steps so far cost $4.60, and a breaking unit comes next
-- **THEN** no agent step starts, and the unit is held as spending for this run, without a marker
+- **THEN** no agent step starts, and the unit is deferred for this run, saying why, without a marker or an escalation
 
 #### Scenario: A step's budget
 
