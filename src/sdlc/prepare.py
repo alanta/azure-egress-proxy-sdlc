@@ -112,6 +112,9 @@ CLOSED_BY_MAINTAINER = "closed_by_maintainer"
 MAX_AGENT_UNITS = 2
 # The version of the prepare record a run writes: the integration's (integrated-release).
 RECORD_VERSION = "2"
+# How many of the modules a change adds transitively an escalation's evidence names: each is
+# at most ~210 characters, and the evidence at most 1000.
+MODULES_SHOWN = 4
 # The spending limits (design decision 11; the maintainer's decision 4).
 CAP_USD = 5.0
 STEP_USD = 1.5
@@ -2287,9 +2290,10 @@ def _evidence(reason: dict[str, Any]) -> str:
     supply chain", with their count (the maintainer's decision 5)."""
     if reason["kind"] == "transitive_modules":
         modules = reason["modules"]
-        return (
-            f"review: supply chain: adds {counted(len(modules), 'module')} transitively: "
-            + ", ".join(modules)
+        shown = ", ".join(modules[:MODULES_SHOWN])
+        more = len(modules) - MODULES_SHOWN
+        return f"review: supply chain: adds {counted(len(modules), 'module')} transitively: " + (
+            f"{shown} and {more} more" if more > 0 else shown
         )
     if reason["kind"] == "pseudo_version":
         return f"pseudo_version: {reason['dependency']} pins a commit"

@@ -10,6 +10,8 @@ left out for CI has the search that found it, and a releasable integration has a
 dry run on its tip.
 """
 
+import hashlib
+import re
 from typing import Any
 
 from sdlc.prepare_record import (
@@ -467,18 +469,28 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
 TRANSITIVE_ECOSYSTEMS = {"locked": "nuget", "gosum": "go", "gomod": "go"}
 
 
+# A module's name as the record may show it; any other is described by a digest of it, since
+# a lock file's package names may be the agent's text.
+SHOWN_MODULE = re.compile(r"[A-Za-z0-9._/@+~-]{1,200}")
+
+
 def added_modules(check: dict[str, Any]) -> list[str]:
     """The modules a change adds transitively (the maintainer's decision 5): each transitive
     entry the check accepts without a `from`, once per ecosystem and name, so a module in
-    go.mod and go.sum counts once; as `ecosystem:name`, sorted."""
-    return sorted(
-        {
-            f"{TRANSITIVE_ECOSYSTEMS.get(prefix, prefix)}:{moved['name']}"
-            for moved in check.get("transitive_changes", [])
-            if moved["from"] is None
-            for prefix in [moved["dependency"].split(":", 1)[0]]
-        }
-    )
+    go.mod and go.sum counts once, and a NuGet package once whatever its case; as
+    `ecosystem:name`, sorted. A name that isn't plainly one is described by a digest."""
+    found = set()
+    for moved in check.get("transitive_changes", []):
+        if moved["from"] is not None:
+            continue
+        prefix = moved["dependency"].split(":", 1)[0]
+        ecosystem = TRANSITIVE_ECOSYSTEMS.get(prefix, "other")
+        name = moved["name"].casefold() if ecosystem == "nuget" else moved["name"]
+        if not SHOWN_MODULE.fullmatch(name):
+            digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+            name = f"(a name that isn't shown, {digest})"
+        found.add(f"{ecosystem}:{name}")
+    return sorted(found)
 
 
 def _review_key(reason: dict[str, Any]) -> tuple[str, str]:

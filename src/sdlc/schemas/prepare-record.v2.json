@@ -1648,7 +1648,8 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 220
           },
           "description": "For transitive_modules: each module the change adds transitively, once per ecosystem and name, as `ecosystem:name`, sorted."
         }
