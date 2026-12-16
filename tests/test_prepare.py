@@ -1406,6 +1406,64 @@ def test_a_carried_agent_change_outside_the_footprint_is_built_from_scratch(
     assert unit["joined"] == "built" and len(fake.calls) == 2
 
 
+APP = "src/App/App.csproj"
+APP_PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Polly" Version="8.0.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+"""
+
+
+@pytest.mark.parametrize(
+    ("on_main", "joined", "agent_calls"),
+    [
+        ("<IsTestProject>true</IsTestProject>", "built", 2),
+        ("<Nullable>enable</Nullable>", "carried", 1),
+    ],
+    ids=["it became a test project", "another setting"],
+)
+def test_a_carried_agent_step_is_judged_again_by_the_copy_backs_rules(
+    repos, checked, verifier, wide_footprint, on_main, joined, agent_calls
+):
+    """A carried agent step is judged again, on the commit it is now built on, by every rule
+    the copy-back judges what the agent leaves by (decision 15): a project the agent could
+    add a reference to has become a test project on the new main, held to its targets'
+    lines, so the step is rebuilt, not carried."""
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    (repo / "src/App").mkdir(parents=True)
+    (repo / APP).write_text(APP_PROJECT)
+    git(repo, "add", "--all")
+    git(repo, "commit", "--quiet", "-m", "an app")
+
+    def with_a_reference(workspace):
+        agent_bump(workspace)
+        text = (workspace / APP).read_text()
+        (workspace / APP).write_text(
+            text.replace(
+                '"8.0.0" />',
+                '"8.0.0" />\n    <PackageReference Include="Polly.Core" Version="8.0.0" />',
+            )
+        )
+
+    fake = Fake(with_a_reference)
+    scan = scan_of(repo, breaking=True)
+    first = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert first["units"][0]["outcome"] == "integrated"
+    moved(repo, APP, APP_PROJECT.replace("<TargetFramework>", f"{on_main}\n    <TargetFramework>"))
+    fake.edit = agent_bump
+    [unit] = run_once(
+        repo, fork_path, FakeGitHub(), scan_of(repo, breaking=True), verifier=verifier, runner=fake
+    )
+    assert unit["joined"] == joined and len(fake.calls) == agent_calls
+
+
 def test_a_kept_breaking_unit_needs_no_agent(repos, checked, verifier):
     from test_agent import Fake
 

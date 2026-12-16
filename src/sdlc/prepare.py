@@ -1056,10 +1056,12 @@ def _carry_repair(
             return carried | {"state": "not_remembered", "detail": detail}
         kinds = ", ".join(sorted({f["kind"] for f in checked["failures"]}))
         return carried | _not_carried(step, REPAIR_CHECK_FAILED.format(kinds=kinds))
+    # Judged again by the copy-back's rules, on the commit it is now built on (decision 15).
+    inventory, _ = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
     allowed = _repair_footprint(run, joined)
-    if allowed.refused(step["changed_files"]):
+    if agent.judge_commit(checkout, built_on, head, [], [], inventory, allowed) is not None:
         _start(checkout, built_on)
-        return _not_carried(step, "it changes a path outside the units' footprint")
+        return _not_carried(step, "the copy-back's rules refuse it on the units below it")
     _stamp_repair(checkout, step, built_on, checked, state.scanned)
     carried["verification"] = _verify(
         checkout, run, built_on, checked, {"targets": []}, run.scan["inventory"]
@@ -1567,6 +1569,7 @@ def _carry(
     _start(checkout, built_on)
     olds = [integration_branch.parse(_message(checkout, c)) for c in group.commits]
     steps: list[dict[str, Any]] = []
+    picked: list[tuple[str, str]] = []  # each agent step's commit, with the one it is on
     below = built_on
     for i, (commit, old) in enumerate(zip(group.commits, olds, strict=True)):
         if i:
@@ -1576,6 +1579,8 @@ def _carry(
             return None
         head = _git("rev-parse", "HEAD", cwd=checkout).strip()
         steps.append(old["step"] | {"this_run": False, "changed_files": _changed(checkout, head)})
+        if old["step"]["kind"] == "agent":
+            picked.append((below, head))
         if i < len(olds) - 1:
             integration_branch.stamp(
                 checkout,
@@ -1602,7 +1607,7 @@ def _carry(
             }
         _start(checkout, built_on)
         return None
-    if _outside(run, unit, checked, steps, run.scan["inventory"]):
+    if _refused_again(checkout, run, unit, checked, picked, state.scanned, built_on):
         _start(checkout, built_on)
         return None
     entry["check"] = checked
@@ -1624,27 +1629,39 @@ def _carry(
     return carried
 
 
-def _outside(
+def _refused_again(
+    checkout: Path,
     run: Run,
     unit: dict[str, Any],
     checked: dict[str, Any],
-    steps: list[dict[str, Any]],
-    inventory: list[dict[str, Any]],
+    picked: list[tuple[str, str]],
+    scanned: str,
+    built_on: str,
 ) -> bool:
-    """Whether a carried agent step changed a path the agent may not: a protected one, or one
-    outside the unit's footprint with its derived targets' files, as the agent's own gate
-    judges what it leaves (decision 15). The applier's steps are held by the check."""
-    by_id = {entry["id"]: entry for entry in inventory}
-    derived = [
-        file
-        for d in checked["derived_targets"]
-        if isinstance(
-            file := (by_id.get(d["dependency"]) or {}).get("location", {}).get("file"), str
+    """Whether a carried agent step breaks a rule the copy-back judges what the agent leaves
+    by, judged again on the commit it is now built on (decision 15, `agent.judge_commit`): its
+    footprint, with its derived targets' files, and the protected paths; the files held to its
+    targets' lines, which on the new commit may be more, such as a project that has become a
+    test project; ordinary project files; an import of `testing`; the workflow rule; the files
+    that steer git; and the modes. The applier's steps are held by the check."""
+    if not picked:
+        return False
+    allowed = footprint.of_units([unit], run.scan, run.verification_policy)
+    # As the copy-back judged it: with the lines where they are below the unit's change.
+    inventory, _ = relocated(checkout, scanned, built_on, run.scan["inventory"])
+    for parent, commit in picked:
+        why = agent.judge_commit(
+            checkout,
+            parent,
+            commit,
+            _targets(unit),
+            checked["derived_targets"],
+            inventory,
+            allowed,
         )
-    ]
-    allowed = footprint.of_units([unit], run.scan, run.verification_policy).widened(derived)
-    changed = {f for s in steps if s["kind"] == "agent" for f in s["changed_files"]}
-    return bool(allowed.refused(sorted(changed)))
+        if why is not None:
+            return True
+    return False
 
 
 def _file_of(by_id: dict[str, dict[str, Any]], dependency: str) -> str | None:
