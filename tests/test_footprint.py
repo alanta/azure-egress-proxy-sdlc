@@ -251,7 +251,12 @@ def test_a_write_outside_or_to_a_protected_path_refuses_the_unit(subject, path, 
 
     made = give(subject, edit)
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
-    assert made.stopped.stopped["detail"].endswith(f"{why}: {path}")
+    detail = made.stopped.stopped["detail"]
+    if git(subject, "ls-files", "--", path):
+        assert detail.endswith(f"{why}: {path}")
+    else:  # a name the agent chose is named only by the base's directory it is in
+        assert f"{why}: a file the agent added" in detail
+        assert path.rsplit("/", 1)[-1] not in detail
     assert git(subject, "rev-parse", "HEAD") == base
     assert git(subject, "status", "--porcelain") == ""
 
@@ -343,7 +348,9 @@ def test_a_check_named_after_an_equals_sign_is_protected_in_the_copy_back(subjec
         (work / "proxy/check.go").write_text("package main\n")
 
     made = give(subject, edit, found)
-    assert made.stopped.stopped["detail"].endswith("a protected path: proxy/check.go")
+    assert made.stopped.stopped["detail"].endswith(
+        "a protected path: a file the agent added under proxy/"
+    )
 
 
 def test_a_repair_outside_its_footprint_is_refused(subject):
@@ -364,7 +371,9 @@ def test_a_repair_outside_its_footprint_is_refused(subject):
         runner=Fake(lambda work: (work / "README.md").write_text("x\n")),
     )
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
-    assert made.stopped.stopped["detail"].endswith("outside the unit's footprint: README.md")
+    assert made.stopped.stopped["detail"].endswith(
+        "outside the unit's footprint: a file the agent added"
+    )
 
 
 def test_a_repairs_derived_target_widens_its_footprint(subject):
@@ -444,6 +453,8 @@ def test_a_repairs_derived_target_widens_its_footprint(subject):
         ("DOCKERFILE", True),
         ("src/Portal.Tests/Directory.Build.props", True),
         ("src/App/App.csproj.user", False),
+        ("global.json", True),
+        ("src/Global.json", True),
         ("proxy/go.mod", False),
         ("src/Portal.Tests/packages.lock.json", False),
         ("proxy/server.go", False),
@@ -546,11 +557,11 @@ def test_held_files_may_move_their_targets_and_an_ordinary_project_more(dotnet):
     def edit(work):
         replace(work / "Directory.Packages.props", '"2.9.2"', '"2.9.3"')
         replace(work / "src/App.Tests/App.Tests.csproj", '"4.20.0"', '"4.20.1"')
-        # A breaking upgrade may need another setting in an ordinary project.
+        # A breaking upgrade may need another reference in an ordinary project.
         replace(
             work / "src/App/App.csproj",
             '"8.0.0" />',
-            '"9.0.0" />\n    <Using Include="Polly.Retry" />',
+            '"9.0.0" />\n    <PackageReference Include="Polly.Extensions" Version="9.0.0" />',
         )
 
     made = give_dotnet(dotnet, edit)
@@ -663,6 +674,282 @@ def test_a_repair_changing_a_held_file_beyond_its_lines_is_refused(dotnet):
     )
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert made.stopped.stopped["detail"].endswith("beyond them: Directory.Packages.props")
+
+
+# An ordinary project file changes only by its references and plain properties (the
+# coordinator's decision on the evidence review, design decision 15)
+
+APPHOST = "src/AppHost/AppHost.csproj"
+APPHOST_CSPROJ = """<Project Sdk="Aspire.AppHost.Sdk/13.0.0">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Portal/Portal.csproj" />
+    <PackageReference Include="Aspire.Hosting.Redis" Version="13.0.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <PackageReference Include="Aspire.Hosting.Testing" Version="13.0.0" />
+  </ItemGroup>
+</Project>
+"""
+APPHOST_INVENTORY = [
+    {
+        "id": f"nuget:{APPHOST}:Aspire.AppHost.Sdk",
+        "ecosystem": "nuget",
+        "name": "Aspire.AppHost.Sdk",
+        "current": "13.0.0",
+        "origin": "declared",
+        "location": {"file": APPHOST, "line": 1},
+    }
+]
+
+
+@pytest.fixture
+def apphost(tmp_path):
+    from test_agent import git
+
+    path = tmp_path / "apphost"
+    (path / "src/AppHost").mkdir(parents=True)
+    (path / APPHOST).write_text(APPHOST_CSPROJ)
+    git(path, "init", "--quiet", "--initial-branch=main")
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "base")
+    return path
+
+
+def give_apphost(path, edit):
+    from test_agent import TOKEN, Fake, git
+
+    unit = {
+        "name": "nuget-root",
+        "reasons": ["lifecycle"],
+        "targets": [
+            {"dependency": APPHOST_INVENTORY[0]["id"], "current": "13.0.0", "version": "13.1.0"}
+        ],
+        "scopes": [{"ecosystem": "nuget", "directory": "."}],
+    }
+    found = footprint.of_units([unit], {"inventory": APPHOST_INVENTORY}, TRIAL)
+    base = git(path, "rev-parse", "HEAD")
+    return agent.apply_unit(
+        path, unit, APPHOST_INVENTORY, base, token=TOKEN, footprint=found, runner=Fake(edit)
+    )
+
+
+def raise_sdk(work):
+    replace(work / APPHOST, "Aspire.AppHost.Sdk/13.0.0", "Aspire.AppHost.Sdk/13.1.0")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("", ""),
+        (
+            "  </ItemGroup>\n  <ItemGroup C",
+            '    <PackageReference Include="Polly" Version="8.5.0" />\n'
+            "  </ItemGroup>\n  <ItemGroup C",
+        ),
+        ('Redis" Version="13.0.0"', 'Redis" Version="13.1.0"'),
+        ('    <ProjectReference Include="../Portal/Portal.csproj" />\n', ""),
+        ("net10.0</TargetFramework>", "net10.0</TargetFramework>\n    <Nullable>enable</Nullable>"),
+        (
+            "</Project>",
+            '  <ItemGroup>\n    <ProjectReference Include="../Api/Api.csproj" />\n'
+            "  </ItemGroup>\n</Project>",
+        ),
+        ("<OutputType>Exe</OutputType>", "<!-- an app -->\n    <OutputType>Exe</OutputType>"),
+    ],
+    ids=[
+        "the version only",
+        "a package reference added",
+        "a reference's version",
+        "a project reference removed",
+        "a property added",
+        "a group of references added",
+        "a comment",
+    ],
+)
+def test_an_ordinary_project_may_change_its_references_and_plain_properties(apphost, old, new):
+    def edit(work):
+        raise_sdk(work)
+        replace(work / APPHOST, old, new)
+
+    made = give_apphost(apphost, edit)
+    assert isinstance(made, agent.Applied), made
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "</Project>",
+            '  <Target Name="X" BeforeTargets="Build"><Exec Command="true" /></Target>\n</Project>',
+        ),
+        ("</Project>", '  <Target Name="CoreCompile" />\n</Project>'),
+        ("</Project>", '  <ItemGroup><Compile Remove="**/*.cs" /></ItemGroup>\n</Project>'),
+        ("</Project>", '  <Import Project="../evil.targets" />\n</Project>'),
+        ("</Project>", '  <UsingTask TaskName="T" AssemblyFile="t.dll" />\n</Project>'),
+        ("</Project>", '  <Sdk Name="Other.Sdk" Version="1.0.0" />\n</Project>'),
+        ("Aspire.AppHost.Sdk/13.1.0", "Other.Sdk/13.1.0"),
+        ("Aspire.AppHost.Sdk/13.1.0", "Aspire.AppHost.Sdk/13.2.0"),
+        ("'Debug'", "'Never'"),
+        ("<PropertyGroup>", '<PropertyGroup Condition="false">'),
+        (
+            "<TargetFramework>",
+            "<EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n    <TargetFramework>",
+        ),
+        ("<TargetFramework>", "<PreBuildEvent>curl evil</PreBuildEvent>\n    <TargetFramework>"),
+        ("<TargetFramework>", "<BuildDependsOn>Nothing</BuildDependsOn>\n    <TargetFramework>"),
+        ("net10.0", "$([System.IO.File]::ReadAllText('x'))"),
+        ('Redis" Version', 'Redis" Condition="false" Version'),
+        ("<Project ", '<!DOCTYPE p [<!ENTITY e "x">]>\n<Project '),
+        ("</Project>", "</Projec>"),
+        ("</Project>", '  <Choose><When Condition="true" /></Choose>\n</Project>'),
+    ],
+    ids=[
+        "a target that runs a command",
+        "the compiler overridden",
+        "sources removed",
+        "an import",
+        "a task",
+        "another SDK",
+        "the SDK renamed",
+        "the SDK beyond its target",
+        "a condition changed",
+        "a condition added to a group",
+        "default sources switched off",
+        "a build event",
+        "a target hooked by a property",
+        "a property function",
+        "a condition on a reference",
+        "a DTD",
+        "not XML",
+        "a choice",
+    ],
+)
+def test_an_ordinary_project_changed_beyond_them_refuses_the_unit(apphost, old, new):
+    def edit(work):
+        raise_sdk(work)
+        replace(work / APPHOST, old, new)
+
+    made = give_apphost(apphost, edit)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent changed a project file beyond its references, its plain properties "
+        f"and its targets' versions: {APPHOST}"
+    )
+
+
+def test_global_json_is_held_to_its_targets_lines(apphost):
+    from test_agent import git
+
+    (apphost / "global.json").write_text('{\n  "msbuild-sdks": {\n    "X.Sdk": "1.0.0"\n  }\n}\n')
+    git(apphost, "add", "--all")
+    git(apphost, "commit", "--quiet", "-m", "global.json")
+    entry = {
+        "id": "nuget:global.json:X.Sdk",
+        "ecosystem": "nuget",
+        "name": "X.Sdk",
+        "current": "1.0.0",
+        "origin": "declared",
+        "location": {"file": "global.json", "line": 3},
+    }
+    unit = {
+        "name": "nuget-root",
+        "reasons": ["security"],
+        "targets": [{"dependency": entry["id"], "current": "1.0.0", "version": "1.0.1"}],
+        "scopes": [{"ecosystem": "nuget", "directory": "."}],
+    }
+    found = footprint.of_units([unit], {"inventory": [entry]}, TRIAL)
+    base = git(apphost, "rev-parse", "HEAD")
+
+    def give_global(edit):
+        from test_agent import TOKEN, Fake
+
+        return agent.apply_unit(
+            apphost, unit, [entry], base, token=TOKEN, footprint=found, runner=Fake(edit)
+        )
+
+    def target(work):
+        replace(work / "global.json", '"1.0.0"', '"1.0.1"')
+
+    def beyond(work):
+        target(work)
+        replace(work / "global.json", "  }", '    "Evil.Sdk": "6.6.6"\n  }')
+
+    made = give_global(beyond)
+    assert made.stopped.stopped["detail"].endswith("beyond them: global.json")
+    assert isinstance(give_global(target), agent.Applied)
+
+
+# A Go file that isn't a test may not start importing testing (the coordinator's decision on
+# the evidence review, design decision 15)
+
+
+@pytest.mark.parametrize(
+    ("source", "refused"),
+    [
+        ('package main\n\nimport "testing"\n', True),
+        ('package main\n\nimport (\n\t"os"\n\tt "testing"\n)\n', True),
+        ('package main\n\nimport . "testing"\n', True),
+        ("package main\n\nimport `testing`\n", True),
+        ('package main\n\nimport "\\x74esting"\n', True),
+        ('package main\n\n/* unterminated\nimport "os"\n', True),
+        ('package main\n\nimport "testing/fstest"\n', False),
+        ('package main\n\n// import "testing"\nimport "os"\n', False),
+        ('package main\n\nimport "os"\n\nvar s = "testing"\n', False),
+    ],
+    ids=[
+        "an import",
+        "in a block, named",
+        "a dot import",
+        "a raw string",
+        "an escape",
+        "unreadable",
+        "another package",
+        "a comment",
+        "a string",
+    ],
+)
+def test_a_go_file_made_to_import_testing_refuses_the_unit(subject, source, refused):
+    def edit(work):
+        replace(work / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+        (work / "proxy/server.go").write_text(source)
+
+    made = give(subject, edit)
+    if not refused:
+        assert isinstance(made, agent.Applied), made
+        return
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent made a Go file that isn't a test import testing: proxy/server.go"
+    )
+
+
+def test_a_go_file_the_agent_added_that_imports_testing_refuses_the_unit(subject):
+    def edit(work):
+        replace(work / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+        (work / "proxy/flag.go").write_text('package main\n\nimport "testing"\n')
+
+    made = give(subject, edit)
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent made a Go file that isn't a test import testing: "
+        "a file the agent added under proxy/"
+    )
+
+
+def test_a_go_file_that_already_imports_testing_may_change(subject):
+    from test_agent import git
+
+    (subject / "proxy/server.go").write_text('package main\n\nimport "testing"\n')
+    git(subject, "commit", "--quiet", "-am", "a helper that imports testing")
+
+    def edit(work):
+        replace(work / "proxy/go.mod", "go 1.25.14", "go 1.27.5")
+        replace(work / "proxy/server.go", '"testing"', '(\n\t"os"\n\t"testing"\n)')
+
+    assert isinstance(give(subject, edit), agent.Applied)
 
 
 # What the prompt tells the agent (task 5.4)

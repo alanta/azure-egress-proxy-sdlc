@@ -28,8 +28,9 @@ Protected paths are never in a footprint:
 
 Some files the footprint allows are held to the recorded lines of the targets and derived
 targets they declare (`held`): a file in a test directory but a lock file, an MSBuild file that
-projects import, a Dockerfile, and a test project by its content. The copy-back refuses any
-other change to them.
+projects import, a Dockerfile, `global.json`, and a test project by its content. The copy-back
+refuses any other change to them. Another project file may change beyond them only by its
+references and plain properties (`msbuild`).
 
 Within a scope, another module's directory, a nested central package file's, and a Go scope's
 `vendor` directory are apart: none of their files is the scope's source or lock file.
@@ -209,7 +210,8 @@ def held(path: str) -> bool:
     recorded lines, by their versions (`check.beyond_targets`): a file in a test directory but
     a lock file, an MSBuild file that other projects import (`.props`, `.targets`, `.rsp`, such
     as `Directory.Packages.props`, which MSBuild imports by convention into every project below
-    it), and a Dockerfile or Containerfile by any of the names the scan reads as one. Through
+    it), a Dockerfile or Containerfile by any of the names the scan reads as one, and
+    `global.json`, which picks the .NET SDK and its MSBuild SDKs for every project. Through
     any other change to them, a project's tests or a build stage could be switched off without
     a protected path changed (the coordinator's decision on Q2, design decision 15). A test
     project outside a test directory is held too, by its content (`agent`)."""
@@ -219,9 +221,11 @@ def held(path: str) -> bool:
         or name.endswith(IMPORTED_MSBUILD)
         or name.startswith(("dockerfile", "containerfile"))
         or name.endswith((".dockerfile", ".containerfile"))
+        or name == GLOBAL_JSON
     )
 
 
+GLOBAL_JSON = "global.json"
 # MSBuild files that projects import, rather than build: the convention's and any other.
 IMPORTED_MSBUILD = (".props", ".targets", ".rsp")
 # What marks a project file as a test project, in any case: the test SDK, a test framework, or

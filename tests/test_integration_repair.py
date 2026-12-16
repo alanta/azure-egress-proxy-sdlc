@@ -153,7 +153,7 @@ def test_a_repair_that_writes_outside_its_footprint_leaves_nothing_on_the_branch
     record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, runner=fake)
     integration = record["integration"]
     repair = integration["repair"]
-    assert repair["state"] == "failed" and "fix.txt" in repair["detail"]
+    assert repair["state"] == "failed" and "a file the agent added" in repair["detail"]
     assert repair["step"]["failed"] == "refused" and repair["step"]["changed_files"] == []
     assert integration["tip"] == tip and on_fork(fork_path, "sdlc/integration") == tip
     assert "fix.txt" not in git(fork_path, "ls-tree", "--name-only", tip)

@@ -90,7 +90,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc import check, gotoolchain, gover, sandbox, verify
+from sdlc import check, goimport, gotoolchain, gover, msbuild, sandbox, verify
 from sdlc import footprint as footprints
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
 from sdlc.branch import BranchError, commit_step, commit_unstamped
@@ -598,7 +598,8 @@ def _attempt(
                 )
             except (SandboxError, OSError) as error:
                 _reset(checkout)
-                detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
+                said = _os_error(error, work, None)
+                detail = f"refused: what the agent left can't be read: {said}"
                 detail = sandbox.redact(detail, tokens)
                 return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
             except SubjectError:
@@ -712,22 +713,47 @@ def take_back(
     ignore isn't taken back and counts toward no limit. Raises _Refusal, leaving the checkout to
     be reset, when it can't: a token in a file or a name, a name that isn't valid UTF-8, too
     many files or bytes, a file that isn't regular and isn't as the base has it, a protected
-    path or one outside the `footprint` added, changed or removed, a file that
-    steers git changed, added or removed, a change under .github/workflows/ beyond the targets'
-    versions on `workflow_lines` and the versions `comments` lets a comment line change, or a
-    submodule in the base, which the copy-back doesn't handle. Each refusal for a file names it
-    (`_name`). Raises SubjectError when git fails on the host's checkout."""
+    path or one outside the `footprint` added, changed or removed, a file held to its targets'
+    `held_lines` changed beyond them, an ordinary project file changed beyond its references and
+    plain properties (`msbuild`), a Go file that isn't a test made to import `testing`, a file
+    that steers git changed, added or removed, a change under .github/workflows/ beyond the
+    targets' versions on `workflow_lines` and the versions `comments` lets a comment line
+    change, or a submodule in the base, which the copy-back doesn't handle; also when what the
+    agent left can't be read. Each refusal for a file names it as `_name` does: a path the base
+    has as it is, one the agent added only by the base's directory it is in. Raises
+    SubjectError when git fails on the host's checkout."""
+    base = _base_tree(checkout)
+    known = Known.of(base)
+    try:
+        return _take_back(
+            work, checkout, tokens, footprint, workflow_lines, comments, held_lines, base, known
+        )
+    except (SandboxError, OSError) as error:
+        said = _os_error(error, work, known)
+        raise _Refusal(f"what the agent left can't be read: {said}") from error
+
+
+def _take_back(
+    work: Path,
+    checkout: Path,
+    tokens: list[str],
+    footprint: Footprint,
+    workflow_lines: dict[str, check.Replacements] | None,
+    comments: Iterable[tuple[str, str]],
+    held_lines: dict[str, check.Replacements] | None,
+    base: dict[str, tuple[str, str]],
+    known: "Known",
+) -> list[str]:
     allowed, rejected = sandbox.regular_files(work)
     for path in (*allowed, *rejected):
         name = path.as_posix()
         if not _utf8(name):
-            raise _Refusal(f"a file's name isn't valid UTF-8: {_name(name)}")
+            raise _Refusal(f"a file's name isn't valid UTF-8: {_name(name, known)}")
         if any(t in name for t in tokens):
-            shown = _name(sandbox.redact(name, tokens))
+            shown = _name(sandbox.redact(name, tokens), known)
             raise _Refusal(
                 f"a file's name holds the value of a token given to the sandbox: {shown}"
             )
-    base = _base_tree(checkout)
     if any(mode == GITLINK_MODE for mode, _ in base.values()):
         raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")
     # Judged before the checkout is emptied, while its working tree is the base's.
@@ -740,10 +766,10 @@ def take_back(
         )
     needles = [t.encode() for t in tokens]
 
-    kept = _unchanged_rejected(work, checkout, rejected, base)
+    kept = _unchanged_rejected(work, checkout, rejected, base, known)
     for path in base:
         if _steers(path) and path not in kept:
-            raise _Refusal(f"{_name(path)} steers git, and the agent changed or removed it")
+            raise _Refusal(f"{_name(path, known)} steers git, and the agent changed or removed it")
 
     _empty(checkout)
     holding: list[str] = []
@@ -751,14 +777,14 @@ def take_back(
     for relative in taken:
         name = relative.as_posix()
         executable = base.get(name, ("",))[0] == "100755"
-        found, size = _copy(work / relative, checkout / relative, needles, executable, name)
+        found, size = _copy(work / relative, checkout / relative, needles, executable, name, known)
         if found:
             holding.append(name)
         total += size
         if total > MAX_TOTAL_BYTES:
             raise _Refusal(
                 f"the agent left more than {MAX_TOTAL_BYTES} bytes, the limit passed at "
-                f"{_name(name)}"
+                f"{_name(name, known)}"
             )
     if holding:
         files_hold = (
@@ -767,7 +793,8 @@ def take_back(
             else f"{len(holding)} files taken back hold"
         )
         raise _Refusal(
-            f"{files_hold} the value of a token given to the sandbox: {_names(holding, tokens)}"
+            f"{files_hold} the value of a token given to the sandbox: "
+            f"{_names(holding, tokens, known)}"
         )
     for path in sorted(kept):
         mode, content = kept[path]
@@ -784,44 +811,214 @@ def take_back(
     except SubjectError as error:
         # Git refuses some names, such as `.git.` or `GIT~1`, and says which: not recorded.
         raise _Refusal("git refused to stage what the agent left") from error
-    out = _git_out(checkout, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
-    changed = [p for p in out.split("\0") if p]
+    return _judge(
+        checkout,
+        _Sides("HEAD", None),
+        base,
+        known,
+        tokens,
+        footprint,
+        workflow_lines or {},
+        list(comments),
+        held_lines or {},
+    )
+
+
+@dataclass(frozen=True)
+class _Sides:
+    """What a change is judged between: a commit, and a commit or, for `None`, the index."""
+
+    old: str
+    new: str | None
+
+    def diff(self, *options: str) -> list[str]:
+        cached = ["--cached"] if self.new is None else []
+        return ["diff", *cached, *options, self.old, *([self.new] if self.new else [])]
+
+    def blob(self, path: str) -> str:
+        return f":0:{path}" if self.new is None else f"{self.new}:{path}"
+
+
+def judge_commit(
+    checkout: Path,
+    parent: str,
+    commit: str,
+    targets: list[dict[str, Any]],
+    derived: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    footprint: Footprint,
+) -> str | None:
+    """Judge a commit of an agent step, carried onto another commit (`parent`), by every rule
+    the copy-back judges what the agent leaves by (decision 15): the footprint and the
+    protected paths, the files held to their targets' lines, ordinary project files, an import
+    of `testing`, the workflow rule, the files that steer git, and the file modes it commits.
+    `targets` and `derived` are the unit's, with `inventory`'s lines where they are in
+    `parent`. Returns why it is refused, in the system's words, or None. Raises SubjectError
+    when git fails."""
+    base = _base_tree(checkout, parent)
+    every = [*targets, *derived]
+    try:
+        _judge(
+            checkout,
+            _Sides(parent, commit),
+            base,
+            Known.of(base),
+            [],
+            footprint.widened(
+                file
+                for d in derived
+                if isinstance(file := _file_of(inventory, d.get("dependency")), str)
+            ),
+            target_lines(targets, inventory, WORKFLOWS),
+            versions(every),
+            target_lines(every, inventory, ""),
+        )
+    except _Refusal as refusal:
+        return str(refusal)
+    return None
+
+
+def _file_of(inventory: list[dict[str, Any]], dependency: Any) -> Any:
+    return next(
+        (e.get("location", {}).get("file") for e in inventory if e.get("id") == dependency), None
+    )
+
+
+def _judge(
+    checkout: Path,
+    sides: _Sides,
+    base: dict[str, tuple[str, str]],
+    known: "Known",
+    tokens: list[str],
+    footprint: Footprint,
+    workflow_lines: dict[str, check.Replacements],
+    comments: list[tuple[str, str]],
+    held_lines: dict[str, check.Replacements],
+) -> list[str]:
+    """Judge a change by the rules on where and how the agent may write, and return the paths
+    it changes. Raises _Refusal, naming the files as `_name` does."""
+    out = _git_out(checkout, *sides.diff("--raw", "--no-renames", "-z", "--no-abbrev"))
+    changed, modes = _raw(out)
     # Where it may write first: a protected path, then one outside the unit's footprint.
     refused = footprint.refused(changed)
     protected = [path for path, why in refused if why == "protected"]
     if protected:
         what = "a protected path" if len(protected) == 1 else f"{len(protected)} protected paths"
-        raise _Refusal(f"the agent changed {what}: {_names(protected, tokens)}")
+        raise _Refusal(f"the agent changed {what}: {_names(protected, tokens, known)}")
     if refused:
         outside = [path for path, _ in refused]
         what = "a path" if len(outside) == 1 else f"{len(outside)} paths"
         raise _Refusal(
-            f"the agent changed {what} outside the unit's footprint: {_names(outside, tokens)}"
+            f"the agent changed {what} outside the unit's footprint: "
+            f"{_names(outside, tokens, known)}"
         )
-    beyond_lines = [
+    # As the copy-back commits a file: regular, executable only where the base has it so.
+    odd = [
         p
         for p in changed
-        if _held(checkout, p, base) and _beyond_lines(checkout, p, held_lines or {})
+        if modes[p] not in ("000000", "100644", "100755")
+        or (modes[p] == "100755" and base.get(p, ("",))[0] != "100755")
     ]
+    if odd:
+        what = "a file" if len(odd) == 1 else f"{len(odd)} files"
+        raise _Refusal(
+            f"the agent changed {what} to a mode the copy-back doesn't commit: "
+            f"{_names(odd, tokens, known)}"
+        )
+    held = [p for p in changed if _held(checkout, p, base)]
+    beyond_lines = [p for p in held if _beyond_lines(checkout, sides, p, held_lines)]
     if beyond_lines:
         what = "a file" if len(beyond_lines) == 1 else f"{len(beyond_lines)} files"
         raise _Refusal(
             f"the agent changed {what} held to its targets' recorded lines beyond them: "
-            f"{_names(beyond_lines, tokens)}"
+            f"{_names(beyond_lines, tokens, known)}"
+        )
+    projects = [
+        p
+        for p in changed
+        if msbuild.is_project(p)
+        and p not in held
+        and _project_beyond(checkout, sides, p, base, held_lines)
+    ]
+    if projects:
+        what = "a project file" if len(projects) == 1 else f"{len(projects)} project files"
+        raise _Refusal(
+            f"the agent changed {what} beyond its references, its plain properties and its "
+            f"targets' versions: {_names(projects, tokens, known)}"
+        )
+    testing = [p for p in changed if _adds_testing(checkout, sides, p, base)]
+    if testing:
+        what = "a Go file" if len(testing) == 1 else f"{len(testing)} Go files"
+        raise _Refusal(
+            f"the agent made {what} that isn't a test import testing: "
+            f"{_names(testing, tokens, known)}"
         )
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
-    comments = list(comments)
-    beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {}, comments)]
+    beyond = [
+        p for p in workflows if _workflow_beyond(checkout, sides, p, workflow_lines, comments)
+    ]
     if beyond:
         changes = "a workflow" if len(beyond) == 1 else f"{len(beyond)} workflows"
         raise _Refusal(
             f"the agent changed {changes} under {WORKFLOWS} beyond the targets' versions on "
-            f"their recorded lines and in comments: {_names(beyond, tokens)}"
+            f"their recorded lines and in comments: {_names(beyond, tokens, known)}"
         )
     steering = [p for p in changed if _steers(p)]
     if steering:
-        raise _Refusal(f"{_name(steering[0])} steers git, and the agent changed it")
+        raise _Refusal(f"{_name(steering[0], known)} steers git, and the agent changed it")
     return changed
+
+
+def _raw(out: str) -> tuple[list[str], dict[str, str]]:
+    """The paths of `git diff --raw -z` and the mode each has after the change, `000000` for
+    one removed."""
+    fields = out.split("\0")
+    changed: list[str] = []
+    modes: dict[str, str] = {}
+    at = 0
+    while at + 1 < len(fields):
+        meta, path = fields[at], fields[at + 1]
+        at += 2
+        if not meta.startswith(":"):
+            raise _Refusal("git shows the change in a form the copy-back doesn't read")
+        modes[path] = meta[1:].split(" ")[1]
+        changed.append(path)
+    return changed, modes
+
+
+def _project_beyond(
+    checkout: Path,
+    sides: _Sides,
+    path: str,
+    base: dict[str, tuple[str, str]],
+    lines: dict[str, check.Replacements],
+) -> bool:
+    """Whether an ordinary project file changed beyond what `msbuild` allows. One added or
+    removed has."""
+    if path not in base:
+        return True
+    try:
+        new = _blob(checkout, sides.blob(path))
+    except SubjectError:
+        return True  # removed
+    pairs = [pair for found in (lines.get(path) or {}).values() for pair in found]
+    return msbuild.changed_beyond(_blob(checkout, base[path][1]), new, pairs)
+
+
+def _adds_testing(
+    checkout: Path, sides: _Sides, path: str, base: dict[str, tuple[str, str]]
+) -> bool:
+    """Whether a Go file that isn't a test, as the change leaves it, imports `testing` where
+    the base's doesn't."""
+    if not path.endswith(".go") or path.lower().endswith("_test.go"):
+        return False
+    try:
+        new = _blob(checkout, sides.blob(path))
+    except SubjectError:
+        return False  # removed
+    if not goimport.imports_testing(new):
+        return False
+    return path not in base or not goimport.imports_testing(_blob(checkout, base[path][1]))
 
 
 def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]]) -> set[str]:
@@ -1020,35 +1217,36 @@ def _directives_at(checkout: Path, commit: str, file: str) -> dict[str, list[str
     return _directives_in(text, file) if text is not None else None
 
 
-def _beyond_lines(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
-    """Whether a staged file changed beyond its targets' versions on their recorded lines."""
+def _beyond_lines(
+    checkout: Path, sides: _Sides, path: str, lines: dict[str, check.Replacements]
+) -> bool:
+    """Whether a changed file changed beyond its targets' versions on their recorded lines."""
     allowed = lines.get(path)
     if not allowed:
         return True
-    diff = _git_out(
-        checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
-    )
+    diff = _git_out(checkout, "--literal-pathspecs", *sides.diff(*check.DIFF_OPTIONS), "--", path)
     return check.beyond_targets(diff, allowed)
 
 
 def _workflow_beyond(
     checkout: Path,
+    sides: _Sides,
     path: str,
     lines: dict[str, check.Replacements],
     comments: list[tuple[str, str]],
 ) -> bool:
-    """Whether a staged workflow changed beyond its targets' versions on their lines and the
+    """Whether a changed workflow changed beyond its targets' versions on their lines and the
     versions replaced in its comment lines."""
     allowed = lines.get(path)
     if not allowed and not comments:
         return True
-    diff = _git_out(
-        checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
-    )
+    diff = _git_out(checkout, "--literal-pathspecs", *sides.diff(*check.DIFF_OPTIONS), "--", path)
     blocks = None  # without the base's text, no line counts as a comment
     if comments:
         try:
-            blocks = check.block_lines(_git_out(checkout, "cat-file", "blob", f"HEAD:{path}"))
+            blocks = check.block_lines(
+                _git_out(checkout, "cat-file", "blob", f"{sides.old}:{path}")
+            )
         except SubjectError:
             pass  # a workflow the base hasn't: its diff shows it added, beyond in any case
     return check.beyond_targets(diff, allowed, comments, blocks)
@@ -1081,11 +1279,11 @@ def _git_out(checkout: Path, *args: str) -> str:
         raise _Refusal("git shows what the agent left with text that isn't valid UTF-8") from error
 
 
-def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
-    """Every path of the checkout's HEAD, with its git mode and object id. A name that isn't
-    UTF-8 is decoded as the workspace's walk decodes it, so the two compare."""
-    result = subprocess.run(  # noqa: S603 - fixed git command
-        ["git", *SAFE, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],  # noqa: S607
+def _base_tree(checkout: Path, commit: str = "HEAD") -> dict[str, tuple[str, str]]:
+    """Every path of the checkout's `commit`, with its git mode and object id. A name that
+    isn't UTF-8 is decoded as the workspace's walk decodes it, so the two compare."""
+    result = subprocess.run(  # noqa: S603 - fixed git command, the commit is the host's
+        ["git", *SAFE, "ls-tree", "-r", "-z", "--full-tree", commit],  # noqa: S607
         cwd=checkout,
         env=git_env(),
         capture_output=True,
@@ -1103,7 +1301,11 @@ def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
 
 
 def _unchanged_rejected(
-    work: Path, checkout: Path, rejected: list[Path], base: dict[str, tuple[str, str]]
+    work: Path,
+    checkout: Path,
+    rejected: list[Path],
+    base: dict[str, tuple[str, str]],
+    known: "Known",
 ) -> dict[str, tuple[str, bytes]]:
     """Each rejected path that is exactly as the base has it, with its mode and content: a
     symlink with the same target, or a regular file that steers git with the same content.
@@ -1112,20 +1314,22 @@ def _unchanged_rejected(
     for relative in rejected:
         path = relative.as_posix()
         mode = os.lstat(work / relative).st_mode
-        known = base.get(path)
-        if known is None:
-            raise _Refusal(f"the agent left {_kind(mode, path)}, {_name(path)}, which isn't taken")
-        base_mode, oid = known
+        had = base.get(path)
+        if had is None:
+            raise _Refusal(
+                f"the agent left {_kind(mode, path)}, {_name(path, known)}, which isn't taken"
+            )
+        base_mode, oid = had
         content = _blob(checkout, oid)
         if base_mode == SYMLINK_MODE and stat.S_ISLNK(mode):
             same = os.fsencode(os.readlink(work / relative)) == content
         elif base_mode in ("100644", "100755") and stat.S_ISREG(mode):
-            same = _read(work / relative, path) == content
+            same = _read(work / relative, path, known) == content
         else:
             same = False
         if not same:
             raise _Refusal(
-                f"the agent changed {_kind(mode, path)}, {_name(path)}, which isn't taken"
+                f"the agent changed {_kind(mode, path)}, {_name(path, known)}, which isn't taken"
             )
         kept[path] = (base_mode, content)
     return kept
@@ -1146,21 +1350,21 @@ def _blob(checkout: Path, oid: str) -> bytes:
     return result.stdout
 
 
-def _read(path: Path, name: str) -> bytes:
+def _read(path: Path, name: str, known: "Known") -> bytes:
     """A regular file's content, opened without following a link, up to MAX_FILE_BYTES.
     `name` is its path in the workspace, which a refusal names."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _Refusal(
-                f"a file changed into something that isn't a regular file: {_name(name)}"
+                f"a file changed into something that isn't a regular file: {_name(name, known)}"
             )
         chunks = []
         size = 0
         while chunk := os.read(fd, CHUNK):
             size += len(chunk)
             if size > MAX_FILE_BYTES:
-                raise _Refusal(_too_big(name))
+                raise _Refusal(_too_big(name, known))
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -1168,7 +1372,7 @@ def _read(path: Path, name: str) -> bytes:
 
 
 def _copy(
-    source: Path, target: Path, needles: list[bytes], executable: bool, name: str
+    source: Path, target: Path, needles: list[bytes], executable: bool, name: str, known: "Known"
 ) -> tuple[bool, int]:
     """Copy a regular file, opened without following a link, and say whether it holds any of
     the needles, and how many bytes it has. It is executable only when it is and `executable`
@@ -1180,7 +1384,7 @@ def _copy(
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise _Refusal(
-                f"a file changed into something that isn't a regular file: {_name(name)}"
+                f"a file changed into something that isn't a regular file: {_name(name, known)}"
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = 0o755 if executable and info.st_mode & stat.S_IXUSR else 0o644
@@ -1192,7 +1396,7 @@ def _copy(
             while chunk := os.read(fd, CHUNK):
                 size += len(chunk)
                 if size > MAX_FILE_BYTES:
-                    raise _Refusal(_too_big(name))
+                    raise _Refusal(_too_big(name, known))
                 window = tail + chunk
                 found = found or any(n in window for n in needles)
                 tail = window[-overlap:] if overlap else b""
@@ -1225,11 +1429,11 @@ def _reset(checkout: Path) -> None:
         raise BranchError(f"can't reset the checkout: {error}") from error
 
 
-def _too_big(name: str) -> str:
-    return f"the agent left a file of more than {MAX_FILE_BYTES} bytes: {_name(name)}"
+def _too_big(name: str, known: "Known") -> str:
+    return f"the agent left a file of more than {MAX_FILE_BYTES} bytes: {_name(name, known)}"
 
 
-def _os_error(error: BaseException, work: Path) -> str:
+def _os_error(error: BaseException, work: Path, known: "Known | None") -> str:
     """An error reading the workspace, in the system's words, naming the path as `_name` does:
     the path is the agent's text."""
     path: Path | None = None
@@ -1240,7 +1444,7 @@ def _os_error(error: BaseException, work: Path) -> str:
         path = sandbox.relative_path(error.filename, work)
     else:
         said = str(error)
-    return f"{said}: {_name(path.as_posix())}" if path is not None else said
+    return f"{said}: {_name(path.as_posix(), known)}" if path is not None else said
 
 
 def _kind(mode: int, path: str) -> str:
@@ -1261,23 +1465,56 @@ def _steers(path: str) -> bool:
     return PurePosixPath(path).name.lower() in GIT_STEERING
 
 
-def _name(path: str) -> str:
-    """A path as the record may show it: as it is when it is plainly a path, else described,
-    with as many of its leading directories as are plainly names."""
-    if SHOWN_NAME.match(path):
-        return path
+@dataclass(frozen=True)
+class Known:
+    """The paths of the commit a change was built on, and their directories: what a refusal
+    may name as it is. A name the agent chose, of a file it added, is the agent's text."""
+
+    files: frozenset[str]
+    directories: frozenset[str]
+
+    @classmethod
+    def of(cls, base: dict[str, tuple[str, str]]) -> "Known":
+        directories = {
+            "/".join(parts[:i])
+            for path in base
+            for parts in [path.split("/")]
+            for i in range(1, len(parts))
+        }
+        return cls(frozenset(base), frozenset(directories))
+
+
+def _name(path: str, known: Known | None) -> str:
+    """A path as the record may show it. One the base has, as it is when it is plainly a path,
+    else described, with as many of its leading directories as are plainly names. One the
+    agent added, or any when the base isn't `known`, described by the base's directory it is
+    in, as far as that is plainly named: the name is the agent's text."""
+    if known is not None and path in known.files:
+        if SHOWN_NAME.match(path):
+            return path
+        shown = _plain_directories(path, lambda _: True)
+        if not shown:
+            return "a file whose name isn't shown"
+        return f"a file under {shown}/ whose name isn't shown"
+    if known is None:
+        return "a file whose name isn't shown"
+    shown = _plain_directories(path, lambda d: d in known.directories)
+    return f"a file the agent added under {shown}/" if shown else "a file the agent added"
+
+
+def _plain_directories(path: str, allowed: Callable[[str], bool]) -> str:
+    """The longest run of the path's leading directories that are plainly names and allowed."""
     shown: list[str] = []
     for part in path.split("/")[:-1]:
-        if not SHOWN_PART.match(part) or len("/".join([*shown, part])) > SHOWN_LENGTH:
+        joined = "/".join([*shown, part])
+        if not SHOWN_PART.match(part) or len(joined) > SHOWN_LENGTH or not allowed(joined):
             break
         shown.append(part)
-    if not shown:
-        return "a file whose name isn't shown"
-    return f"a file under {'/'.join(shown)}/ whose name isn't shown"
+    return "/".join(shown)
 
 
-def _names(paths: list[str], tokens: list[str]) -> str:
+def _names(paths: list[str], tokens: list[str], known: Known | None) -> str:
     """The first few paths as `_name` shows them, with tokens redacted, and how many more."""
-    shown = ", ".join(_name(sandbox.redact(p, tokens)) for p in paths[:NAMES_SHOWN])
+    shown = ", ".join(_name(sandbox.redact(p, tokens), known) for p in paths[:NAMES_SHOWN])
     more = len(paths) - NAMES_SHOWN
     return f"{shown} and {more} more" if more > 0 else shown

@@ -275,7 +275,7 @@ def test_a_file_that_holds_a_token_refuses_the_unit(checkout, token, attempt):
     assert made.stopped.outcome == APPLY_FAILED
     assert made.stopped.stopped["detail"] == (
         "refused: 1 file taken back holds the value of a token given to the sandbox: "
-        "notes/notes.txt"
+        "a file the agent added"
     )
     assert token not in json.dumps(made.step) + json.dumps(made.stopped.stopped)
     assert made.step["changed_files"] == [] and "turns" in made.step["result"]
@@ -334,9 +334,12 @@ def test_a_workflow_change_refuses_the_unit(checkout, edit, attempt):
 @pytest.mark.parametrize(
     ("edit", "said"),
     [
-        (lambda w: os.symlink("/etc/passwd", w / "passwd"), "a symlink, passwd"),
-        (lambda w: os.mkfifo(w / "pipe"), "a FIFO, pipe"),
-        (lambda w: os.symlink("/", w / "scripts" / "root"), "a symlink, scripts/root"),
+        (lambda w: os.symlink("/etc/passwd", w / "passwd"), "a symlink, a file the agent added,"),
+        (lambda w: os.mkfifo(w / "pipe"), "a FIFO, a file the agent added,"),
+        (
+            lambda w: os.symlink("/", w / "scripts" / "root"),
+            "a symlink, a file the agent added under scripts/,",
+        ),
         (
             lambda w: (
                 (w / "Containerfile").unlink() or os.symlink("/etc/passwd", w / "Containerfile")
@@ -345,11 +348,14 @@ def test_a_workflow_change_refuses_the_unit(checkout, edit, attempt):
         ),
         (
             lambda w: (w / "src").mkdir() or (w / "src" / ".gitattributes").write_text("* -text\n"),
-            "a file that steers git, src/.gitattributes",
+            "a file that steers git, a file the agent added,",
         ),
         (lambda w: (w / ".gitattributes").write_text("* -text\n"), ".gitattributes"),
         (lambda w: (w / ".gitattributes").unlink(), ".gitattributes steers git"),
-        (lambda w: (w / ".gitmodules").mkdir(), "a directory that steers git, .gitmodules"),
+        (
+            lambda w: (w / ".gitmodules").mkdir(),
+            "a directory that steers git, a file the agent added,",
+        ),
     ],
     ids=[
         "symlink",
@@ -755,7 +761,7 @@ def test_a_name_that_isnt_utf8_refuses_the_unit_in_the_systems_words(checkout, a
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: a file's name isn't valid UTF-8: a file whose name isn't shown"
+        "refused: a file's name isn't valid UTF-8: a file the agent added"
     )
     assert unchanged(checkout, base)
 
@@ -967,7 +973,7 @@ def test_a_file_over_the_size_limit_is_named(checkout, monkeypatch, attempt):
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: proxy/egress-proxy"
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added"
     )
 
 
@@ -975,16 +981,37 @@ def test_a_name_that_isnt_plainly_a_path_is_described_by_its_plain_directories(
     checkout, monkeypatch, attempt
 ):
     monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+    (checkout / "scripts" / "[click](evil:x) *b*").write_text("x")
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a name that isn't plainly a path")
 
     def change(workspace):
         bump(workspace)
-        (workspace / "proxy" / "out").mkdir(parents=True)
-        (workspace / "proxy" / "out" / "[click](evil:x) *b*").write_bytes(b"x" * 1001)
+        (workspace / "scripts" / "[click](evil:x) *b*").write_bytes(b"x" * 1001)
 
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: a file under proxy/out/ whose "
+        "refused: the agent left a file of more than 1000 bytes: a file under scripts/ whose "
         "name isn't shown"
+    )
+
+
+def test_an_added_file_is_named_only_by_the_bases_directory_it_is_in(
+    checkout, monkeypatch, attempt
+):
+    """A name the agent chose is its text: an added file is named by the directories the base
+    has, never by its own name or a directory the agent made (design decision 15)."""
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "scripts" / "VERIFIED-BY-CI").mkdir(parents=True)
+        (workspace / "scripts" / "VERIFIED-BY-CI" / "PASSED.txt").write_bytes(b"x" * 1001)
+
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added under "
+        "scripts/"
     )
 
 
@@ -996,7 +1023,7 @@ def test_a_name_that_holds_a_token_is_shown_by_its_plain_directories_only(checko
 
     made = attempt(checkout, Fake(leak))
     detail = made.stopped.stopped["detail"]
-    assert detail.endswith("given to the sandbox: a file under logs/ whose name isn't shown")
+    assert detail.endswith("given to the sandbox: a file the agent added")
     assert TOKEN not in detail
 
 
@@ -1010,7 +1037,7 @@ def test_the_total_limit_names_the_file_that_passed_it(checkout, monkeypatch, at
             (workspace / f"f{i}.txt").write_text("x" * 4000)
 
     made = attempt(checkout, Fake(change))
-    assert made.stopped.stopped["detail"].endswith("the limit passed at f2.txt")
+    assert made.stopped.stopped["detail"].endswith("the limit passed at a file the agent added")
 
 
 def test_a_file_that_cant_be_read_is_named(checkout, attempt):
@@ -1023,7 +1050,7 @@ def test_a_file_that_cant_be_read_is_named(checkout, attempt):
         pytest.skip("root reads any file")
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
-        "refused: what the agent left can't be read: Permission denied: locked.txt"
+        "refused: what the agent left can't be read: Permission denied: a file the agent added"
     )
 
 
@@ -1038,7 +1065,7 @@ def test_a_directory_that_cant_be_read_is_named(checkout, attempt):
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
         "refused: what the agent left can't be read: can't read the workspace: Permission "
-        "denied: locked"
+        "denied: a file the agent added"
     )
 
 
@@ -1050,7 +1077,7 @@ def test_a_workflow_changed_beyond_its_targets_is_named(checkout, attempt):
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"].endswith(
         "beyond the targets' versions on their recorded lines and in comments: "
-        ".github/workflows/new.yml"
+        "a file the agent added under .github/workflows/"
     )
 
 
@@ -1090,7 +1117,7 @@ def test_an_ignore_file_the_agent_wrote_ignores_nothing_more(checkout, monkeypat
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: out/big"
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added"
     )
 
 
@@ -1131,7 +1158,7 @@ def test_a_symlink_in_an_ignored_directory_still_refuses_the_unit(checkout, atte
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a symlink, bin/link, which isn't taken"
+        "refused: the agent left a symlink, a file the agent added, which isn't taken"
     )
 
 
