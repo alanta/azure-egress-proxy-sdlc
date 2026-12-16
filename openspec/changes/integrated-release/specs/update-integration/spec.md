@@ -48,7 +48,7 @@ A unit whose apply, check or verification fails after its one repair, or that ca
 
 ### Requirement: Keep or carry what still holds
 
-When the integration branch exists for the same scanned commit, the run SHALL keep, from the bottom, each group that is the next candidate's, with the same targets and reasons, and sits on the integration's state so far, without checking or verifying it again, and build the rest. When `main` has moved, each candidate with a group of the same unit, targets and reasons on the old branch SHALL be carried: its commits applied onto the state so far, then checked and verified as a new change. A unit that can't be carried SHALL be built from scratch. The branch SHALL be pushed only when it differs from the fork's.
+When the integration branch exists for the same scanned commit, the run SHALL keep, from the bottom, each group that is the next candidate's, with the same targets and reasons, sits on the integration's state so far, and was judged by the current version of the gate rules, without checking or verifying it again, and build the rest. When `main` has moved, each candidate with a group of the same unit, targets and reasons on the old branch, judged by the current version of the gate rules, SHALL be carried: its commits applied onto the state so far, its agent steps judged again by the agent's containment rules, then checked and verified as a new change. A unit that can't be carried SHALL be built from scratch. The branch SHALL be pushed only when it differs from the fork's.
 
 #### Scenario: Nothing changed
 

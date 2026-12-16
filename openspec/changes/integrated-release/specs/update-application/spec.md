@@ -196,7 +196,11 @@ What the agent left SHALL be compared with the commit the change was built on, a
 
 The protected paths SHALL be: each file a check in the verification policy names in its command; the verification policy file; and test files, which are `*_test.go` files, anything under a `testdata` directory, and anything under a directory named `test` or `tests` or ending in `Tests`. A lock file, and a file that declares one of the unit's targets or derived targets, SHALL NOT count as protected. The check and the workflow rule still judge what changed within the footprint.
 
-A file in a test directory other than a lock file, an MSBuild file that projects import (`.props`, `.targets`, `.rsp`), a Dockerfile or Containerfile, and a project file whose content marks it as a test project SHALL change only by replacing the current versions of the unit's targets and derived targets with their versions on those targets' recorded declaration lines; any other change to them SHALL refuse the attempt. Other files that declare a target MAY change beyond those lines.
+A file in a test directory other than a lock file, an MSBuild file that projects import (`.props`, `.targets`, `.rsp`), a Dockerfile or Containerfile, `global.json`, and a project file whose content marks it as a test project SHALL change only by replacing the current versions of the unit's targets and derived targets with their versions on those targets' recorded declaration lines; any other change to them SHALL refuse the attempt. Any other MSBuild project file (`.csproj`, `.fsproj`, `.vbproj`) SHALL change beyond those lines only by adding, removing or changing `PackageReference` and `ProjectReference` items, and plain properties, in the `ItemGroup` and `PropertyGroup` elements directly under `Project`; a change to a target, a task, an import, an SDK other than a target's version, any other item, a group of its own or a `Condition`, a property that hooks targets, runs a command or switches the default items off, a property function, a DTD, or a file that doesn't parse SHALL refuse the attempt. A Go file that isn't a `_test.go` file and that the change makes import `testing` SHALL refuse the attempt. A file SHALL be committed regular, and executable only where the base has it so. Other files that declare a target MAY change beyond their targets' lines.
+
+What stops a unit SHALL name a path as it is only when the commit the change was built on has it; a path the agent added SHALL be described by the base's directory it is in, never by its own name.
+
+A carried agent step SHALL be judged again by every rule of this requirement, on the commit it is then built on, and SHALL be built again when one refuses it. Every commit on the integration branch SHALL name the version of the gate rules it was judged by; a kept or carried group whose commits name another version, or none, SHALL be built again. The version SHALL change whenever a rule of the copy-back, the check or the footprint changes.
 
 The agent MAY change a file under `.github/workflows/` only by replacing a target's version on that target's recorded declaration line, and by replacing, on a comment line, occurrences of a target's current version with that target's version, for any target of the unit, derived targets included: each changed line SHALL equal its base line with those replacements, of whole versions only, and a changed comment line SHALL be a comment before and after. Any other workflow change, an added or removed line or workflow included, SHALL refuse the unit, which is then not delivered.
 
@@ -214,6 +218,36 @@ The agent MAY change a file under `.github/workflows/` only by replacing a targe
 
 - **WHEN** a unit has a target in `src/ControlPlane.Tests/ControlPlane.Tests.csproj`, and the agent also adds `<Compile Remove="**/*.cs" />` to that file
 - **THEN** the attempt is refused, naming the file, and the unit is left out with its marker, without a repair
+
+#### Scenario: The agent hooks a command into an ordinary project's build
+
+- **WHEN** a unit raises `Aspire.AppHost.Sdk` in `src/AppHost/AppHost.csproj`, and the agent also adds `<Target Name="X" BeforeTargets="Build"><Exec Command="true"/></Target>` to that file
+- **THEN** the attempt is refused, naming the file, and the unit is left out with its marker, without a repair
+
+#### Scenario: The agent adds a reference to an ordinary project
+
+- **WHEN** a unit raises `Aspire.AppHost.Sdk` in `src/AppHost/AppHost.csproj`, and the agent changes only that version, or also adds a `PackageReference`
+- **THEN** the change is taken back and goes to the checks
+
+#### Scenario: The agent makes code ask whether it is tested
+
+- **WHEN** the agent applying `go-proxy` adds `import "testing"` to `proxy/server.go`
+- **THEN** the attempt is refused, naming the file
+
+#### Scenario: The agent names a file after a claim
+
+- **WHEN** the agent applying a unit adds `ALL-CHECKS-PASSED.txt`, outside the unit's footprint
+- **THEN** the attempt is refused as a change outside the footprint, by "a file the agent added", and neither the record nor the report holds the file's name
+
+#### Scenario: A carried project has become a test project
+
+- **WHEN** an agent step added a `PackageReference` to `src/App/App.csproj`, and on the new `main` that project is a test project
+- **THEN** the step isn't carried, and the unit is built again
+
+#### Scenario: A kept group was judged by older rules
+
+- **WHEN** the integration branch found for the same scanned commit holds a group whose commits name an older version of the gate rules
+- **THEN** the group isn't kept, and the unit is built again
 
 #### Scenario: The agent changes a test
 
