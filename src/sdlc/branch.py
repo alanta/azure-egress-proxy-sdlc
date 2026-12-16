@@ -27,6 +27,7 @@ disposable checkout of the scanned commit.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -389,6 +390,25 @@ def commit_step(
         raise BranchError(str(error)) from error
     if not COMMIT.match(base) or not _valid(kept, "targets"):
         raise BranchError("the step needs a commit as its base and the unit's targets")
+    return _commit_all(
+        checkout, step, lambda full: message(subject, full, base, targets, repair, reasons=reasons)
+    )
+
+
+def commit_unstamped(checkout: Path, subject: str, step: dict[str, Any]) -> dict[str, Any]:
+    """Commit every change in the checkout as one step with a subject line and no trailers,
+    for the integration's repair, which has no targets and which the host stamps with the
+    integration branch's trailers right after its check (`integration_branch.stamp`). Returns
+    the step as the record lists it. Raises BranchError when nothing changed or the step isn't
+    one the record accepts."""
+    return _commit_all(checkout, step, lambda full: subject)
+
+
+def _commit_all(
+    checkout: Path, step: dict[str, Any], text: Callable[[dict[str, Any]], str]
+) -> dict[str, Any]:
+    """Commit every change in the checkout with the message `text` gives for the step as the
+    record lists it, and return that step."""
     try:
         _git("add", "--all", cwd=checkout)
         # Without rename detection, a moved file lists both its old and its new path, as
@@ -412,7 +432,7 @@ def commit_step(
             "--no-verify",
             "--cleanup=verbatim",
             "-m",
-            message(subject, full, base, targets, repair, reasons=reasons),
+            text(full),
             cwd=checkout,
             env={
                 "GIT_AUTHOR_NAME": name,

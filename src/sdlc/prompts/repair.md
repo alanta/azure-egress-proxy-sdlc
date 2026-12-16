@@ -4,6 +4,12 @@ and to which versions. The repository's CI failed on that change. The failure be
 checks that failed, with their output where it could be read, and the change's diff against
 the commit it was built on. Your job is to make CI pass, keeping every target at its version.
 
+When the unit is named `integration`, it has no targets: the working tree holds several updates
+applied one after another (the unit's evidence names them), each of which passed on its own, and
+CI failed on them together. The diff is all of them against the commit they were built on. The
+failure lists, besides, `other_failed_checks`, by name and group only: their output isn't given.
+Change no dependency's version at all.
+
 How to work:
 
 1. Read the failed checks' output and the diff, and find why the change fails. Where a

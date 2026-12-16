@@ -755,8 +755,96 @@ def test_a_kept_integration_repair_under_green_ci_passes(record):
 
 
 def test_an_integration_repair_built_this_run_follows_a_failed_ci(record):
-    integration_repair_kept(record)["integration"]["repair"]["joined"] = "built"
+    repair = integration_repair_kept(record)["integration"]["repair"]
+    repair["joined"] = "built"
+    assert "$.integration.repair.joined: built, yet its step is an earlier run's" in validate(
+        record
+    )
+    repair["step"] |= {"this_run": True, "refused_hosts": [], "budget_usd": 1.5}
     assert any("follows a CI that failed" in p for p in validate(record))
+
+
+def integration_repair_built(record):
+    """The fixture's integration, whose CI failed on a readable new check, repaired this run:
+    the repair on top of the units, and CI not yet run on it."""
+    integration = record["integration"]
+    below = integration["tip"]
+    integration["ci"]["head"] = below
+    record["spending"]["spent_usd"] = 4.4  # with the repair's step
+    step = copy.deepcopy(unit(record, "go-proxy")["steps"][0]) | {"role": "repair"}
+    step |= {"this_run": True, "refused_hosts": [], "budget_usd": 1.5}
+    actions = unit(record, "actions-minor-patch")
+    integration["repair"] = {
+        "state": "passed",
+        "joined": "built",
+        "failed_checks": ["Build and test .NET solution"],
+        "step": step,
+        "check": copy.deepcopy(actions["check"])
+        | {"compared": [], "review_paths": [], "needs_review": False, "changed_paths": []},
+        "verification": copy.deepcopy(actions["verification"]),
+    }
+    integration["groups"].append(
+        {"unit": "integration", "top": "8" * 40, "commits": 1, "repair": True}
+    )
+    integration["tip"] = "8" * 40
+    integration["dry_run"] = {
+        "state": "not_started",
+        "dispatched": False,
+        "outputs": [],
+        "reason": "CI runs again on the repaired tip",
+    }
+    return record
+
+
+def test_an_integration_repair_built_this_run_passes(record):
+    assert validate(integration_repair_built(record)) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (
+            lambda r: r["integration"]["ci"].update(head="9" * 40),
+            "the repair on the branch follows the CI of the commit below it",
+        ),
+        (
+            lambda r: r["integration"]["repair"].update(failed_checks=["Lint workflows"]),
+            "not readable failed checks that are new or base unknown",
+        ),
+        (
+            lambda r: r["integration"]["repair"].pop("failed_checks"),
+            "failed_checks",
+        ),
+        (
+            lambda r: r["integration"]["repair"].pop("verification"),
+            "verification",
+        ),
+        (
+            lambda r: r["integration"]["repair"].update(joined="carried"),
+            "kept or carried, yet its step is this run's",
+        ),
+    ],
+)
+def test_an_integration_repair_built_this_run_is_checked(record, change, problem):
+    integration_repair_built(record)
+    change(record)
+    assert any(problem in p for p in validate(record))
+
+
+def test_a_kept_integration_repair_needs_no_check_or_failed_checks(record):
+    repair = integration_repair_kept(record)["integration"]["repair"]
+    for key in ("failed_checks", "check", "verification"):
+        del repair[key]
+    assert validate(record) == []
+
+
+def test_a_verify_failure_with_an_unread_proxy_log_is_neither_marked_nor_repaired(record):
+    gomod = unit(record, "gomod-minor-patch")
+    gomod["verification"]["refused_hosts"] = None
+    assert any("is unknown, yet it is marked" in p for p in validate(record))
+    del gomod["marker"]
+    gomod["repair"]["before"]["verification"]["refused_hosts"] = None
+    assert any("the failed verification isn't repaired" in p for p in validate(record))
 
 
 def test_a_held_unit_keeps_the_verification_it_was_held_on(record):

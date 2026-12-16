@@ -421,7 +421,10 @@ def test_ci_that_failed_or_is_pending_dispatches_nothing(repos, checked, verifie
     github = FakeGitHub()
     tip = first_tip(repo, fork_path, github, verifier)
     github.check_runs[(FORK, tip)] = [check_run("Lint workflows", conclusion)]
-    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    # The integration's repair is left to its own tests.
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, agents=frozenset()
+    )
     assert record["integration"]["dry_run"]["state"] == "not_started"
     assert github.dispatches == []
 
@@ -502,7 +505,10 @@ def test_a_dry_run_job_named_like_a_failed_ci_job_doesnt_hide_it(repos, checked,
         check_run("build", "failure", number=3),
         check_run("build", "success", number=9, suite=9007),  # the dry run's, later
     ]
-    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    # The integration's repair is left to its own tests.
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, agents=frozenset()
+    )
     assert record["integration"]["ci"]["state"] == "failed"
     assert [c["name"] for c in record["integration"]["ci"]["failed_checks"]] == ["build"]
 
@@ -586,7 +592,10 @@ def test_failed_checks_are_classified_against_the_scanned_commits_ci(repos, chec
         "Aikido Security",
     )
     github.check_runs[(FORK, tip)][4]["app"] = {"slug": "aikido-pr-checks"}
-    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    # The integration's repair is left to its own tests.
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, agents=frozenset()
+    )
     found = record["integration"]["ci"]
     assert found["state"] == "failed" and found["base"] == {"state": "read"}
     assert {c["name"]: (c["base"], c["readable"]) for c in found["failed_checks"]} == {
@@ -629,7 +638,10 @@ def test_an_unreadable_base_makes_every_failure_base_unknown(repos, checked, ver
     github = FakeGitHub()
     failing_tip(repo, fork_path, github, verifier, GOVULNCHECK, "Proxy image")
     github.read_fail[f"/repos/{SUBJECT}/commits/"] = Response(403, {}, b'{"message": "no"}')
-    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    # The integration's repair is left to its own tests.
+    record = run_whole(
+        repo, fork_path, github, scan_of(repo), verifier=verifier, agents=frozenset()
+    )
     found = record["integration"]["ci"]
     assert found["base"]["state"] == "unknown"
     assert "scanned commit's CI on the subject couldn't be read" in found["base"]["reason"]

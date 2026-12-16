@@ -181,6 +181,28 @@ def _same_app(run: dict[str, Any], base: dict[str, Any]) -> bool:
     return run.get("app") is None or base.get("app") is None or run["app"] == base["app"]
 
 
+# The groups of the integration's failed checks (decision 9): the repair reads the first.
+REPAIRABLE = "new or base unknown"
+PRE_EXISTING = "pre-existing on the scanned commit"
+UNREADABLE = "unreadable"
+GROUPS = (REPAIRABLE, PRE_EXISTING, UNREADABLE)
+
+
+def group_of(failed_check: dict[str, Any]) -> str:
+    """The group of a classified failed check: pre-existing, else readable or not."""
+    if failed_check["base"] == "pre_existing":
+        return PRE_EXISTING
+    return REPAIRABLE if failed_check["readable"] else UNREADABLE
+
+
+def repairable(ci_record: dict[str, Any] | None) -> list[str]:
+    """The failed checks the integration's repair gets the output of: readable, and new or
+    base unknown."""
+    if ci_record is None:
+        return []
+    return [c["name"] for c in ci_record.get("failed_checks", []) if group_of(c) == REPAIRABLE]
+
+
 def blocking(ci_record: dict[str, Any] | None) -> list[str]:
     """The failed checks that main already fails, which block the release and need the
     maintainer (design decision 9): ADR-0003 has no category for them, so they are listed from

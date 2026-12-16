@@ -516,6 +516,8 @@ def _integration(integration: dict[str, Any]) -> list[str]:
     if "ci" in integration:
         lines += _ci(integration["ci"])
         lines += _failed_checks(integration["ci"])
+    if "repair" in integration:
+        lines += _integration_repair(integration["repair"])
     dry = integration["dry_run"]
     reason = f": {text(dry['reason'])}" if "reason" in dry else ""
     run = f" ({text(dry['run'])})" if "run" in dry else ""
@@ -528,14 +530,6 @@ def _integration(integration: dict[str, Any]) -> list[str]:
     return lines
 
 
-# The failed checks of the integration's CI, in the report's groups (decision 9).
-CHECK_GROUPS = (
-    ("new or base unknown", lambda c: c["readable"] and c["base"] != "pre_existing"),
-    ("pre-existing on the scanned commit", lambda c: c["base"] == "pre_existing"),
-    ("unreadable", lambda c: not c["readable"] and c["base"] != "pre_existing"),
-)
-
-
 def _failed_checks(ci: dict[str, Any]) -> list[str]:
     checks = ci["failed_checks"]
     if not checks:
@@ -543,10 +537,35 @@ def _failed_checks(ci: dict[str, Any]) -> list[str]:
     base = ci.get("base", {})
     said = "read" if base.get("state") == "read" else f"unknown: {text(base.get('reason', ''))}"
     lines = [f"- Failed checks, against the scanned commit's CI ({said}):"]
-    for title, belongs in CHECK_GROUPS:
-        names = [f"{text(c['name'])} ({c['base'].replace('_', ' ')})" for c in checks if belongs(c)]
+    for title in fork_ci.GROUPS:
+        names = [
+            f"{text(c['name'])} ({c['base'].replace('_', ' ')})"
+            for c in checks
+            if fork_ci.group_of(c) == title
+        ]
         if names:
             lines.append(f"  - {title}: {', '.join(names)}")
+    return lines
+
+
+INTEGRATION_REPAIRS = {
+    "kept": "kept from an earlier run for the same scanned commit",
+    "carried": "carried onto the scanned commit with every unit below it, checked and verified",
+    "built": "made this run, checked and verified, and on the branch; CI runs again on it",
+}
+
+
+def _integration_repair(repair: dict[str, Any]) -> list[str]:
+    """The integration's repair: on the branch, how it joined; else what became of it."""
+    if repair["state"] == "passed":
+        said = INTEGRATION_REPAIRS[repair["joined"]]
+    else:
+        said = REPAIRS_V2[repair["state"]].replace("the repaired change", "the repair")
+        said += f": {text(repair['detail'])}"
+    lines = [f"- Integration repair: {said}"]
+    if "failed_checks" in repair:
+        checks = ", ".join(text(name) for name in repair["failed_checks"])
+        lines.append(f"  - failed checks whose output it got: {checks}")
     return lines
 
 

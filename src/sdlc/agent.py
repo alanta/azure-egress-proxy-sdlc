@@ -93,7 +93,7 @@ from jsonschema import Draft202012Validator
 from sdlc import check, gotoolchain, gover, sandbox, verify
 from sdlc import footprint as footprints
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
-from sdlc.branch import BranchError, commit_step
+from sdlc.branch import BranchError, commit_step, commit_unstamped
 from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
@@ -103,6 +103,8 @@ from sdlc.verify_policy import NO_POLICY, VerifyPolicy
 MODEL = "claude-sonnet-5-5"
 APPLY = "apply"
 REPAIR = "repair"
+# The name of the integration's repair on the integration branch (`integration_branch.NAME`).
+INTEGRATION = "integration"
 # How long one run may take, and what it may spend, before Claude Code or the host stops it.
 TIMEOUT = 45 * 60
 # A step's budget when the caller gives none: the step budget the maintainer set (decision 11).
@@ -474,6 +476,52 @@ def repair_unit(
     )
 
 
+def repair_integration(
+    checkout: Path,
+    units: list[str],
+    inventory: list[dict[str, Any]],
+    base: str,
+    failure: dict[str, Any],
+    *,
+    token: str,
+    footprint: Footprint,
+    known_tokens: Iterable[str] = (),
+    policy: VerifyPolicy = NO_POLICY,
+    runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
+) -> Applied | Refused:
+    """Give the integration, whose CI failed on the fork, to the agent with the `repair`
+    prompt (integrated-release, design decision 9). The checkout is at the integration's tip
+    `base`, the scanned commit with the `units` on it; `failure` holds the failed checks the
+    repair may read, with their output, the others by name and group, and the diff against the
+    scanned commit. The integration's repair has no targets: it may change no dependency, and
+    writes only within `footprint`, the units' together. What the agent left is taken back
+    against `base` as for a unit, and committed without trailers, which the host stamps after
+    its own check."""
+    unit = {
+        "name": INTEGRATION,
+        "reasons": [],
+        "targets": [],
+        "evidence": {"integration_of": list(units)},
+    }
+    return _attempt(
+        checkout,
+        unit,
+        inventory,
+        base,
+        REPAIR,
+        failure,
+        token,
+        tuple(known_tokens),
+        runner,
+        footprint,
+        (),
+        policy,
+        (),
+        budget_usd,
+    )
+
+
 def _attempt(
     checkout: Path,
     unit: dict[str, Any],
@@ -493,7 +541,8 @@ def _attempt(
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
     and git-steering rules, and the host's commit."""
-    first = unit["targets"][0]["dependency"]
+    # The integration's repair has no targets: its stops name no dependency of its own.
+    first = unit["targets"][0]["dependency"] if unit["targets"] else unit["name"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
     # A derived target's declaration is the unit's to change too, even in a test directory.
@@ -571,15 +620,19 @@ def _attempt(
         _reset(checkout)
         return Refused(_stopped("the agent changed nothing", first), _failed(step | seen, REFUSED))
     try:
-        committed = commit_step(
-            checkout,
-            f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)",
-            step,
-            base,
-            unit["targets"],
-            role == REPAIR,
-            reasons=unit["reasons"],
-        )
+        subject = f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)"
+        if unit["name"] == INTEGRATION and role == REPAIR:
+            committed = commit_unstamped(checkout, subject, step)
+        else:
+            committed = commit_step(
+                checkout,
+                subject,
+                step,
+                base,
+                unit["targets"],
+                role == REPAIR,
+                reasons=unit["reasons"],
+            )
     except BranchError:
         _reset(checkout)
         detail = "the agent's change couldn't be committed"

@@ -392,6 +392,8 @@ class FakeGitHub:
         self.check_runs: dict[tuple[str, str], list[dict]] = {}
         self.workflow_runs: list[dict] = []
         self.jobs: dict[int, list[dict]] = {}
+        # A job's log by its id, as the read token gets it: GitHub answers 404 for any other.
+        self.job_logs: dict[int, str] = {}
         # The dispatches the machine account made: (workflow, ref, inputs).
         self.dispatches: list[tuple[str, str, dict]] = []
 
@@ -462,7 +464,7 @@ class FakeGitHub:
         """GitHub's lists of PRs, and of a PR's events and comments, read with the scan's
         token. Without a head, only open PRs are asked for."""
 
-        def get(url, token):
+        def get(url, token, **limits):
             assert token == read_token
             parts = urlsplit(url)
             path = parts.path
@@ -488,6 +490,12 @@ class FakeGitHub:
                     if r["head_sha"] == query["head_sha"][0]
                 ]
                 return ok({"total_count": len(runs), "workflow_runs": runs})
+            found = re.fullmatch(f"/repos/{FORK}/actions/jobs/([0-9]+)/logs", path)
+            if found:
+                log = self.job_logs.get(int(found.group(1)))
+                if log is None:
+                    return Response(404, {}, b'{"message": "Not Found"}')
+                return Response(200, {}, log.encode())
             found = re.fullmatch(f"/repos/{FORK}/actions/runs/([0-9]+)/jobs", path)
             if found:
                 jobs = self.jobs.get(int(found.group(1)), [])

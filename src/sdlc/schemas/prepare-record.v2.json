@@ -2421,8 +2421,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "state",
-        "failed_checks"
+        "state"
       ],
       "description": "The integration's one repair after a CI failure: a group of its own, named integration.",
       "properties": {
@@ -2444,7 +2443,7 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The readable checks, not pre-existing, whose output the agent got."
+          "description": "The readable checks, not pre-existing, whose output this run's repair got. Absent only for a repair kept or carried from an earlier run, which answered that run's CI."
         },
         "joined": {
           "enum": [
@@ -2452,7 +2451,7 @@
             "carried",
             "built"
           ],
-          "description": "For a repair on the branch: kept, carried onto a new scanned commit with every unit below it, or built this run."
+          "description": "For a repair on the branch: kept from the branch found for the same scanned commit, carried onto a new scanned commit with every unit below it, or built this run."
         },
         "step": {
           "$ref": "#/$defs/step"
@@ -2481,9 +2480,7 @@
           "then": {
             "required": [
               "joined",
-              "step",
-              "check",
-              "verification"
+              "step"
             ],
             "not": {
               "required": [
@@ -2505,6 +2502,58 @@
                   ]
                 }
               }
+            ]
+          }
+        },
+        {
+          "description": "A repair built or carried this run was checked and verified; a kept one isn't checked or verified again.",
+          "if": {
+            "required": [
+              "joined"
+            ],
+            "properties": {
+              "joined": {
+                "enum": [
+                  "built",
+                  "carried"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification"
+            ]
+          }
+        },
+        {
+          "description": "A repair this run answered CI with names the checks whose output it got.",
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "step"
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "step": {
+                    "properties": {
+                      "this_run": {
+                        "const": true
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "failed_checks"
             ]
           }
         }

@@ -372,6 +372,11 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
             "verification that failed"
         )
     if "verification" in before:
+        if repair["trigger"] == "verification" and before["verification"]["refused_hosts"] is None:
+            problems.append(
+                f"{path}.before: what the sandbox's proxy refused is unknown, so the failed "
+                "verification isn't repaired"
+            )
         problems += verification_problems(before["verification"], f"{path}.before.verification")
     return problems
 
@@ -399,6 +404,9 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
         return problems
     if outcome not in MARKED:
         problems.append(f"{path}: this run's marker, yet the unit is {outcome}")
+    if outcome == "verify_failed" and unit.get("verification", {}).get("refused_hosts", []) is None:
+        # A host the proxy refused may have failed it: it would hold the unit, not mark it.
+        problems.append(f"{path}: what the sandbox's proxy refused is unknown, yet it is marked")
     elif marker["outcome"] != outcome:
         problems.append(f"{path}.outcome: {marker['outcome']!r}, but the unit is {outcome}")
     if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
@@ -513,7 +521,9 @@ def _integration_problems(record: dict[str, Any]) -> list[str]:
         problems += _ci_problems(ci, f"{path}.ci")
         problems += failed_check_problems(ci, f"{path}.ci")
     if repair is not None:
-        problems += _integration_repair_problems(repair, ci, f"{path}.repair")
+        problems += _integration_repair_problems(
+            repair, ci, _below_repair(integration), f"{path}.repair"
+        )
     problems += _search_problems(record)
     problems += _releasable_problems(record)
     problems += _no_push_problems(record)
@@ -595,35 +605,50 @@ def failed_check_problems(ci: dict[str, Any], path: str) -> list[str]:
     return problems
 
 
+def _below_repair(integration: dict[str, Any]) -> str | None:
+    """The commit the integration's repair on the branch was made on: the top of the units'
+    groups. None when there is none."""
+    groups = [g for g in integration["groups"] if g["unit"] != "integration"]
+    return groups[-1]["top"] if groups else None
+
+
 def _integration_repair_problems(
-    repair: dict[str, Any], ci: dict[str, Any] | None, path: str
+    repair: dict[str, Any], ci: dict[str, Any] | None, below: str | None, path: str
 ) -> list[str]:
     """The integration's repair follows a failed CI, and gets only readable checks that
     aren't pre-existing."""
     problems = []
-    if repair.get("joined", "built") != "built":
-        # Kept or carried from an earlier run, whose CI it answered.
-        return verification_problems(repair["verification"], f"{path}.verification")
-    if ci is None or ci["state"] != "failed":
-        return [f"{path}: an integration repair follows a CI that failed"]
-    eligible = {
-        c["name"] for c in ci["failed_checks"] if c["readable"] and c["base"] != "pre_existing"
-    }
-    if not set(repair["failed_checks"]) <= eligible:
-        problems.append(
-            f"{path}.failed_checks: not readable failed checks that are new or base unknown"
-        )
     step = repair.get("step")
     if step is not None and (step["kind"] != "agent" or step.get("role") != "repair"):
         problems.append(f"{path}.step: the agent's repair step")
     if "verification" in repair:
         problems += verification_problems(repair["verification"], f"{path}.verification")
-    if repair["state"] == "passed":
+    if repair["state"] == "passed" and "check" in repair:
         if repair["check"]["result"] != "passed" or repair["verification"]["result"] != "passed":
             problems.append(f"{path}: it passed, yet its check or verification didn't")
         if repair["check"]["directive_raises"] or repair["check"]["derived_targets"]:
             problems.append(f"{path}.check: the integration's repair changes no dependency")
+    if step is not None and not step["this_run"]:
+        # Kept or carried from an earlier run, whose CI it answered.
+        if repair["state"] == "passed" and repair["joined"] == "built":
+            problems.append(f"{path}.joined: built, yet its step is an earlier run's")
+        return problems
+    if repair.get("joined", "built") != "built":
+        problems.append(f"{path}.joined: kept or carried, yet its step is this run's")
+    if ci is None or ci["state"] != "failed":
+        return [*problems, f"{path}: an integration repair follows a CI that failed"]
+    if repair["state"] == "passed" and ci["head"] != below:
+        problems.append(f"{path}: the repair on the branch follows the CI of the commit below it")
+    if not set(repair["failed_checks"]) <= set(_repairable(ci)):
+        problems.append(
+            f"{path}.failed_checks: not readable failed checks that are new or base unknown"
+        )
     return problems
+
+
+def _repairable(ci: dict[str, Any]) -> list[str]:
+    """The failed checks an integration repair may read: readable, and new or base unknown."""
+    return [c["name"] for c in ci["failed_checks"] if c["readable"] and c["base"] != "pre_existing"]
 
 
 def _search_problems(record: dict[str, Any]) -> list[str]:

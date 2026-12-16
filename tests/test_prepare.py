@@ -146,11 +146,23 @@ def checked(monkeypatch):
         "heads": [],
         "derived": [],
         "raises": [],
+        "integration": [],
     }
 
-    def fake_check(checkout_path, base, targets, policy, *, head="HEAD", base_inventory=None):
+    def fake_check(
+        checkout_path,
+        base,
+        targets,
+        policy,
+        *,
+        head="HEAD",
+        base_inventory=None,
+        integration=False,
+    ):
         assert base_inventory == f"inventory of {base}"
+        assert not (integration and targets)
         verdict["heads"].append((git(checkout_path, "rev-parse", head), base))
+        verdict["integration"].append(integration)
         paths = check.changed_paths(checkout_path, base, git(checkout_path, "rev-parse", head))
         review = paths if verdict["needs_review"] else []
         passes = verdict["passes"](targets) if callable(verdict["passes"]) else verdict["passes"]
@@ -175,7 +187,8 @@ def checked(monkeypatch):
 
 
 def verification(result, refused=()):
-    """A verification record of one command, `go test`, with this result."""
+    """A verification record of one command, `go test`, with this result; `refused` None when
+    the proxy's log couldn't be read."""
     command = {"name": "test", "command": ["go", "test", "./..."], "directory": "."}
     if result == "passed":
         command |= {"state": "passed", "exit_code": 0, "duration_s": 1.0}
@@ -188,7 +201,7 @@ def verification(result, refused=()):
         "image": IMAGE,
         "commands": [command],
         "go": [],
-        "refused_hosts": list(refused),
+        "refused_hosts": None if refused is None else list(refused),
     }
     if result == "unknown":
         found["reason"] = "a command's result is unknown"
@@ -1414,3 +1427,57 @@ def test_nothing_joined_leaves_the_forks_branch(repos, checked, verifier):
     assert record["units"][0]["marker"]["state"] == "pushed"
     assert record["integration"]["push"] == {"state": "left", "reason": prepare.NOTHING_JOINED}
     assert on_fork(fork_path, "sdlc/integration") == tip
+
+
+def test_a_failed_verification_with_an_unread_proxy_log_is_left_out_without_a_repair(
+    repos, checked, verifier
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = lambda path: "failed"
+    verifier.refused = None
+    fake = Fake(repair_fix)
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "verify_failed" and fake.calls == []
+    assert "marker" not in unit and "repair" not in unit and record["escalations"] == []
+    assert unit["stopped"]["detail"] == prepare.VERIFY_FAILED_UNREAD
+    assert on_fork(fork_path, f"sdlc/{UNIT}") is None
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_repaired_change_failing_with_an_unread_proxy_log_isnt_remembered(
+    repos, checked, verifier
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = lambda path: "failed"
+    logs = iter([(), None])
+    real = verifier.__call__
+
+    def judged(*args, **kwargs):
+        verifier.refused = next(logs)
+        return real(*args, **kwargs)
+
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=judged, runner=Fake(repair_fix))
+    [unit] = record["units"]
+    assert unit["outcome"] == "verify_failed" and "marker" not in unit
+    assert unit["repair"]["state"] == "not_remembered"
+    assert unit["repair"]["detail"] == prepare.VERIFY_FAILED_UNREAD
+
+
+def test_a_carried_change_failing_with_an_unread_proxy_log_is_left_on_the_fork(
+    repos, checked, verifier
+):
+    repo, fork_path = repos
+    scan, fake = carried_breaking(repo, fork_path, verifier)
+    tip = on_fork(fork_path, "sdlc/integration")
+    verifier.judge = lambda path: "failed"
+    verifier.refused = None
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    [unit] = record["units"]
+    assert unit["outcome"] == "verify_failed" and "marker" not in unit
+    assert record["integration"]["push"]["state"] == "left"
+    assert on_fork(fork_path, "sdlc/integration") == tip and len(fake.calls) == 1
