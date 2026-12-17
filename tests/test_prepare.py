@@ -1738,30 +1738,38 @@ def test_with_too_little_left_an_agent_unit_is_deferred_and_a_routine_one_goes_o
 # A target Go's version selection raised past its planned version (#78)
 
 
-def test_a_raised_target_joins_needing_review_with_the_units_fixes(repos, checked):
+def test_a_units_check_gets_its_fixes_and_the_integrations_repair_none(repos, checked):
     repo, fork_path = repos
-    raised = {
-        "dependency": DEP,
-        "planned": "3.15-alpine",
-        "version": "3.16-alpine",
-        "required_by": {"dependency": "gomod:go.mod:example.com/b", "version": "v1.2.0"},
-    }
-    checked["raised"] = [raised]
     scan = scan_of(repo)
     scan["selection"]["units"][0]["evidence"] = {
         "advisories": [
             {"advisory": "GO-1", "dependency": DEP, "fixed_version": "3.14", "source": "osv"},
-            {"advisory": "GO-2", "dependency": DEP, "fixed_version": None, "source": "osv"},
+            {
+                "advisory": "GO-2",
+                "dependency": DEP,
+                "fixed_version": None,
+                "last_affected": "3.13",
+                "source": "osv",
+            },
         ]
     }
-    record = run_whole(repo, fork_path, FakeGitHub(), scan)
-    [unit] = record["units"]
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan)
     assert unit["outcome"] == "integrated"
-    assert {"kind": "raised_target", "dependency": DEP, "version": "3.16-alpine"} in unit["review"]
     [selection] = checked["selections"]
-    assert selection.fixes == {DEP: ("3.14", None)}
-    tip = on_fork(fork_path, "sdlc/integration")
-    assert '"kind":"raised_target"' in git(fork_path, "log", "-1", "--format=%B", tip)
+    assert selection.fixes == {DEP: (check.Fix("3.14"), check.Fix(None, "3.13"))}
+
+
+def test_a_raised_target_needs_review():
+    raised = {"dependency": "gomod:go.mod:a", "planned": "v1.0.0", "version": "v1.1.0"}
+    entry = {
+        "breaking": False,
+        "steps": [{"kind": "deterministic"}],
+        "targets": [],
+        "check": {"directive_raises": [], "review_paths": [], "raised_targets": [raised]},
+    }
+    assert prepare.review(entry) == [
+        {"kind": "raised_target", "dependency": "gomod:go.mod:a", "version": "v1.1.0"}
+    ]
 
 
 def test_the_run_reads_each_go_mod_once_and_never_keeps_a_failure():
