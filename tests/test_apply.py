@@ -733,3 +733,40 @@ def test_a_go_raise_whose_toolchain_declarations_are_unknown_stops_the_unit(tool
     # Without a raise, they aren't needed.
     fake_tidy(monkeypatch, proxy="1.25.14")
     assert isinstance(apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=None), Applied)
+
+
+@pytest.mark.parametrize(
+    "go, setting",
+    [("1.25.14", "local"), ("1.27.4", "local"), ("1.27.5", "go1.27.5"), ("1.28", "go1.28.0")],
+)
+def test_go_mod_tidy_runs_with_the_go_the_go_mod_asks_for(toolchain, monkeypatch, go, setting):
+    # A base an earlier unit raised past the image's Go, as go-proxy raised it to 1.27.5.
+    path, _, found, toolchains = toolchain
+    go_mod = path / "proxy/go.mod"
+    go_mod.write_text(go_mod.read_text().replace("go 1.25.14", f"go {go}", 1))
+    git(path, "commit", "--quiet", "--all", "--allow-empty", "-m", "raised")
+    base = git(path, "rev-parse", "HEAD").strip()
+    found = [e | {"current": go} if e["id"] == PROXY_GO else e for e in found]
+    settings = []
+
+    def tidy(image, workdir, checkout, env, *command):
+        settings.append(env["GOTOOLCHAIN"])
+        return ""
+
+    monkeypatch.setattr("sdlc.apply.container", tidy)
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert isinstance(result, Applied), result
+    assert settings == [setting]
+
+
+def test_a_go_directive_that_isnt_a_go_version_stops_go_mod_tidy(toolchain, monkeypatch):
+    path, _, found, toolchains = toolchain
+    go_mod = path / "proxy/go.mod"
+    go_mod.write_text(go_mod.read_text().replace("go 1.25.14", "go 1.27.x", 1))
+    git(path, "commit", "--quiet", "--all", "-m", "odd")
+    base = git(path, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr("sdlc.apply.container", lambda *a: pytest.fail("ran go mod tidy"))
+    result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
+    assert result.outcome == "apply_failed"
+    assert "isn't a Go version" in result.stopped["detail"]
+    assert git(path, "status", "--porcelain") == ""

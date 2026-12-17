@@ -3,7 +3,11 @@
 For each target it replaces the exact current value at the file and line the scan recorded,
 and nowhere else, then refreshes the lock files with each ecosystem's own tools in the pinned
 images `native.py` uses: `dotnet restore --force-evaluate` for the solution above a changed
-MSBuild file, and `go mod tidy` in the module of a changed go.mod.
+MSBuild file, and `go mod tidy` in the module of a changed go.mod. `go mod tidy` runs with the
+Go release the module's go.mod asks for, as `gotoolchain` sets it: the image's Go when that is
+enough, else that exact release, fetched through the module proxy and verified. The directives
+it reads are those of the commit the change is built on, which an earlier check accepted, or a
+target's version, which selection decided.
 
 It never guesses. Lines are numbered as the scan numbers them (`lines()`). A line that doesn't
 name the dependency, or a current value that isn't on it exactly once, fails the unit. A target
@@ -32,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sdlc import derive, gover
+from sdlc import derive, gotoolchain, gover
 from sdlc.branch import BranchError, commit_step
 from sdlc.check import Unavailable, parse_go_mod_text
 from sdlc.native import CONTAINER_TMP, DOTNET_IMAGE, GO_IMAGE, NativeError, container
@@ -414,6 +418,7 @@ def _refresh(checkout: Path, edits: list[_Edit]) -> None:
         )
     for module, edit in sorted(modules.items()):
         workdir = "/src" if module == "." else f"/src/{module}"
+        setting = _go_toolchain(checkout, edit)
         _run(
             edit,
             f"go mod tidy in {module}",
@@ -423,13 +428,33 @@ def _refresh(checkout: Path, edits: list[_Edit]) -> None:
             {
                 "GOPATH": f"{CONTAINER_TMP}/go",
                 "GOCACHE": f"{CONTAINER_TMP}/gocache",
-                "GOTOOLCHAIN": "local",
+                "GOTOOLCHAIN": setting,
                 "GOFLAGS": "-mod=mod",
             },
             "go",
             "mod",
             "tidy",
         )
+
+
+def _go_toolchain(checkout: Path, edit: _Edit) -> str:
+    """The GOTOOLCHAIN for go mod tidy in the edited go.mod's module: what its go and toolchain
+    lines ask for. Those lines are the base's or a target's, so each is accepted as it is."""
+    try:
+        directives = parse_go_mod_text((checkout / edit.file).read_text("utf-8"), edit.file)
+    except (OSError, UnicodeDecodeError, Unavailable) as error:
+        raise _Stop(
+            APPLY_FAILED, f"{edit.file} can't be read: {error}", edit.target, file=edit.file
+        ) from None
+    found = {d: [v for k, v in directives.directives if k == d] for d in ("go", "toolchain")}
+    if any(len(values) > 1 for values in found.values()):
+        raise _Stop(APPLY_FAILED, f"{edit.file} gives a directive twice", edit.target)
+    go, line = (values[0] if values else None for values in found.values())
+    accepted = {(d, v) for d, values in found.items() for v in values}
+    chosen = gotoolchain.toolchain(go, line, accepted)
+    if chosen.setting is None:
+        raise _Stop(APPLY_FAILED, f"go mod tidy in {edit.file}: {chosen.refused}", edit.target)
+    return chosen.setting
 
 
 def _solutions(checkout: Path, edit: _Edit) -> list[str]:
