@@ -225,12 +225,12 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 10. End-to-end
 
-- [ ] 10.1 On the scratch repository, with the guard applied, run `sdlc prepare --date` inside a batch window, then again until it stops changing. Verify that:
+- [x] 10.1 On the scratch repository, with the guard applied, run `sdlc prepare --date` inside a batch window, then again until it stops changing. Verify that:
   - its units are integrated in order on `sdlc/integration`, each verified locally, and CI and the dry run ran on the fork;
   - one release PR opens on the scratch repository once both passed, and a further run changes nothing;
   - with a unit made to fail verification by hand, it is left out with a marker and the rest still reach the release PR;
   - closing the release PR as the maintainer declines its units on the next run.
-  - Not met yet: the close and the hand-made verification failure are still to do. Runs on `5b53cc3` with `--date 2027-01-04` and the trial policy, on 17-Dec-2026, without `--trial-verify` (#77). The guard passed on every run.
+  - Runs on `5b53cc3` with `--date 2027-01-04` and the trial policy, on 17-Dec-2026, without `--trial-verify` (#77). The guard passed on every run.
     - The first five runs integrated 9 units. The scanned commit already fails "Scan proxy module for reachable vulnerabilities", which blocks every release (decision 9), and `go-proxy`, the only unit that fixes it, was left out by #78.
     - With #78 fixed (the check accepts `x/crypto` at `v0.60.0`, which `x/net` `v0.64.0` requires, as a raised target for review), runs 6 to 9 found:
       - #80: the agent left a `go build` binary, so its change was refused. The prompts now ask it not to.
@@ -238,6 +238,9 @@ Every task that changes logic gets a read-only review round after its implementa
       - #81: after the gate rules bump, a cap below the number of agent units on the branch kept the push `left`. Runs 7 to 9 used `--max-agent-units`.
     - Run 9 pushed 12 units. On the fork, CI passed, the vulnerability scan included. Run 10 dispatched the release dry run, which passed. Run 11 opened release PR [alanta/azure-egress-proxy-scratch#30](https://github.com/alanta/azure-egress-proxy-scratch/pull/30) on tip `2561f9a`. Run 12 changed nothing: the PR was kept, no push, no agent spend.
     - The agent spent $1.17 over runs 1 to 12. `smokescreen` is still left out (#79).
+    - The close: the maintainer closed #30 without merging. Run 13 (the same arguments, no push, no agent spend) left it closed and opened no release PR: the record's release PR is `none`, "closed without being merged, by the maintainer, and the releasable tip holds the same units for the same targets".
+    - The hand-made failure: a trial verification file outside the repository, with one check that always fails for `.devcontainer/Dockerfile` (`--trial-verify`), and the fork's `sdlc/integration` deleted so every unit is built again (a kept group isn't verified again; run 14 changed nothing). Run 15 left `docker-mcr.microsoft.com-devcontainers-dotnet` out as `verify_failed` after its one agent repair ($0.30), and the other nine units were integrated and pushed. Run 16 waited on CI and the dry run, which passed; the unit is `already_attempted` there, its marker honoured. Run 17 opened release PR [alanta/azure-egress-proxy-scratch#31](https://github.com/alanta/azure-egress-proxy-scratch/pull/31), titled for 9 units, without the failed one.
+    - The agent spent $1.47 over runs 1 to 17. `smokescreen` is still left out (#79).
 - [ ] 10.2 Run `sdlc prepare` against the subject's `main` with the trial policy and the trial verification policy, and again until the integration is releasable or stops changing. Approve the release PR's CI if it awaits approval. Verify that:
   - the integration holds `go-proxy`, verified locally with the record naming the Go version, and any batch units in the window;
   - the subject's CI and the release dry run passed on the fork;
