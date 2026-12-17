@@ -187,7 +187,7 @@ def test_upstream_text_in_the_body_is_escaped():
 def test_a_repaired_integration_needs_review():
     record = only(prepared(), "microsoft")
     release.released(record)[0]["review"] = []
-    assert not release.needs_review(record)
+    assert "## Needs review" not in release.body(record, scan())
     record["integration"]["repair"] = {"state": "passed", "failed_checks": ["CI result"]}
     assert "needs review" not in release.title(record, scan()).lower()
     assert "- integration: the agent repaired the integration's CI" in release.body(record, scan())

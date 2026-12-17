@@ -44,11 +44,6 @@ def _repaired(record: dict[str, Any]) -> bool:
     return record["integration"].get("repair", {}).get("state") == "passed"
 
 
-def needs_review(record: dict[str, Any]) -> bool:
-    """Whether any unit or change on the tip needs review (decision 10)."""
-    return _repaired(record) or any(u.get("review") for u in released(record))
-
-
 def package(dependency: str, entries: dict[str, dict[str, Any]]) -> str:
     """A target's package as a title names it: its scan name without the file, the Go
     directive as `Go`."""

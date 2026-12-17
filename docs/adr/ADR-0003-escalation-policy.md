@@ -73,7 +73,7 @@ The decision has been made to adopt option 2: the factory escalates only the fou
 - **Review:** a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, or the diff policy flags a path.
 - **Spending:** the run's agent spending reached its cap, or can't be worked out.
 
-**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR is marked `[needs review]` with the reasons. A spending item holds the unit for that run. In every case, the rest of the work goes on.
+**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". A spending item holds the unit for that run. In every case, the rest of the work goes on.
 
 **The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer.
 
