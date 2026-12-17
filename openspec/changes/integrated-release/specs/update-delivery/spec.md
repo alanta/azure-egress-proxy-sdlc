@@ -36,12 +36,12 @@ The release PR's title SHALL be `[needs review] ` when any change in it needs re
 #### Scenario: The body lists what was left out and what is held
 
 - **WHEN** `gomod-minor-patch` was left out because its verification failed, and a unit is held for a host the sandbox refused
-- **THEN** the body lists `gomod-minor-patch` as verification failed, and the held unit under supply chain, pointing to the status issue
+- **THEN** the body lists `gomod-minor-patch` as verification failed, and the held unit under supply chain without the refused host, pointing to the run's prepare report
 
 #### Scenario: The body names the validation
 
 - **WHEN** the release PR is opened
-- **THEN** its body links the CI run and the release dry run on the fork, names the outputs the dry run built, and says each unit passed its local verification
+- **THEN** its body links the PR inside the fork that ran CI and the release dry run on the fork, names the outputs the dry run built, and gives each unit's local verification
 
 ### Requirement: Compare failed checks with the base's CI
 
