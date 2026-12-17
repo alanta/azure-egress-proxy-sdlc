@@ -8,11 +8,15 @@ nothing that changes from run to run for the same tip, such as a time or a relea
 unchanged tip leaves the PR unchanged.
 """
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
-from sdlc import deliver, integration_branch, prepare_report, report
+from sdlc import branch, closed, deliver, integration_branch, prepare_report, report
+from sdlc.prepare_record import DETAIL_LENGTH, canonical_targets
 from sdlc.report import count, text
+from sdlc.subject import COMMIT, SubjectError, _git, github_url
 
 NEEDS_REVIEW = deliver.NEEDS_REVIEW
 # A title's names and versions keep only these characters, each cut to NAME_LIMIT.
@@ -241,7 +245,233 @@ def body(record: dict[str, Any], scan: dict[str, Any]) -> str:
         ]
         lines += [
             "",
-            "The run's prepare report lists why, under \"Needs the maintainer\".",
+            'The run\'s prepare report lists why, under "Needs the maintainer".',
             "",
         ]
     return deliver.cut("\n".join(lines).rstrip("\n") + "\n")
+
+
+# Opening, updating and closing the release PR (decision 10; tasks 8.1 and 8.3).
+
+BRANCH = "sdlc/release"
+NAME = BRANCH.removeprefix("sdlc/")
+# Where a release PR's head is fetched to, from the subject, to read its units.
+PR_REF = "refs/sdlc-release/"
+
+NOT_RELEASABLE = "The integration isn't releasable: {why}"
+NO_GUARD = "Nothing is pushed while the fork's guard isn't met."
+SAME = "The release PR already holds the releasable tip, with this title and body."
+DECLINED = (
+    "Release PR #{number} was closed without being merged, {closer}, and the releasable tip "
+    "holds {what}; no new release PR is opened until the tip's units or targets change."
+)
+GONE = (
+    "The release PR's units are no longer selected, so its updates aren't needed any more, and "
+    "the integration has no releasable commit to replace it with."
+)
+CLOSING_COMMENT = (
+    "The SDLC system closes this release PR: none of its units ({units}) is selected on "
+    "{commit} any more, for example because their updates reached the base branch another way. "
+    "A later release PR will hold whatever is selected then."
+)
+
+
+def deliver_release(
+    checkout: Path,
+    run: Any,
+    units: list[dict[str, Any]],
+    integration: dict[str, Any],
+    escalations: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Open, update, keep or close the release PR, and the record's `release_pr`. A releasable
+    tip is pushed to `sdlc/release` and gets the one open release PR, ready for review, unless
+    the maintainer closed the last one for the same units and targets. An unreleasable tip
+    leaves the open PR as it is, unless none of its units is still selected: then it is
+    closed. Nothing is pushed, opened or closed while the fork's guard isn't met."""
+    record = {"units": units, "integration": integration, "escalations": escalations}
+    fork = run.fork
+    try:
+        found = deliver.open_pr_from(fork, run.base, BRANCH, run.machine_token, send=run.send)
+    except deliver.DeliveryError as error:
+        return _failed(f"the open release PR couldn't be read: {error}", run)
+    pr = None if found is None else deliver.pr_link(fork.subject, deliver._number(found))
+    head = None if found is None else deliver._at(found, "head", "sha")
+    releasable = integration["releasable"]
+    if not releasable["value"]:
+        why = NOT_RELEASABLE.format(why="; ".join(releasable["waits_for"]) or "unknown")
+        if pr is None:
+            return {"action": "none", "reason": why[:DETAIL_LENGTH]}
+        return _not_releasable(checkout, run, pr, head, why)
+    if not run.may_push():
+        return {"action": "kept", "pr": pr, "reason": NO_GUARD} if pr else _none(NO_GUARD)
+    tip = integration["tip"]
+    if pr is None:
+        declined = _declined(checkout, run, tip)
+        if declined is not None:
+            return _none(declined)
+    try:
+        lease = _fork_head(checkout, run)
+        if lease != tip:
+            run.push(checkout, BRANCH, tip, lease)
+    except deliver.DeliveryError as error:
+        return _failed(f"{BRANCH} wasn't pushed: {error}", run, pr)
+    pr_title, pr_body = title(record, run.scan), body(record, run.scan)
+    try:
+        if found is None:
+            pr = _open(run, pr_title, pr_body)
+            return {"action": "opened", "pr": pr, "head": tip}
+        if (
+            head == tip
+            and deliver._same(found.get("title"), pr_title)
+            and deliver._same(found.get("body"), pr_body)
+        ):
+            return {"action": "kept", "pr": pr, "reason": SAME}
+        url = f"{deliver.API}/repos/{fork.subject}/pulls/{pr['number']}"
+        deliver._call(
+            run.send, "PATCH", url, run.machine_token, {"title": pr_title, "body": pr_body}
+        )
+    except deliver.DeliveryError as error:
+        return _failed(f"the release PR wasn't opened or updated: {error}", run, pr)
+    return {"action": "updated", "pr": pr, "head": tip}
+
+
+def _none(reason: str) -> dict[str, Any]:
+    return {"action": "none", "reason": reason[:DETAIL_LENGTH]}
+
+
+def _failed(error: str, run: Any, pr: dict[str, Any] | None = None) -> dict[str, Any]:
+    said = deliver.redact(error, *run.tokens())[:DETAIL_LENGTH] or "unknown"
+    return {"action": "failed", "error": said} | ({"pr": pr} if pr else {})
+
+
+def _fork_head(checkout: Path, run: Any) -> str | None:
+    """`sdlc/release`'s head on the fork, which a push may replace. Raises DeliveryError."""
+    try:
+        return branch.fork_head(checkout, run.fork.url, BRANCH)
+    except SubjectError as error:
+        raise deliver.DeliveryError(f"{BRANCH} couldn't be read from the fork: {error}") from error
+
+
+def _open(run: Any, pr_title: str, pr_body: str) -> dict[str, Any]:
+    """Open the release PR, ready for review: what it holds has passed everything the factory
+    can run. Raises DeliveryError."""
+    fork = run.fork
+    payload = {
+        "title": pr_title,
+        "body": pr_body,
+        "head": f"{fork.account}:{BRANCH}",
+        "base": run.base,
+        "draft": False,
+    }
+    url = f"{deliver.API}/repos/{fork.subject}/pulls"
+    created = deliver._call(run.send, "POST", url, run.machine_token, payload, ok=(201,))
+    if not isinstance(created, dict):
+        raise deliver.DeliveryError("GitHub's answer to opening the release PR isn't an object.")
+    return deliver.pr_link(fork.subject, deliver._number(created))
+
+
+def _groups_at(
+    checkout: Path, run: Any, number: int, head: Any
+) -> list[integration_branch.Group] | str:
+    """The units' groups on a release PR's head, fetched from the subject as
+    `refs/pull/<number>/head`, or why they can't be read. The integration's repair isn't a
+    unit."""
+    if not (isinstance(head, str) and COMMIT.match(head)):
+        return "GitHub's answer gives no head commit for it"
+    ref = f"{PR_REF}{number}"
+    url = run.subject_url or github_url(run.fork.subject)
+    try:
+        _git("fetch", "--quiet", "--no-tags", url, f"+refs/pull/{number}/head:{ref}", cwd=checkout)
+        fetched = _git("rev-parse", f"{ref}^{{commit}}", cwd=checkout).strip()
+    except SubjectError as error:
+        return deliver.redact(f"its head couldn't be fetched: {error}", *run.tokens())
+    if fetched != head:
+        return f"its head is {fetched}, not {head} as GitHub said"
+    found = integration_branch.read_at(checkout, head)
+    if not isinstance(found, integration_branch.Integration):
+        return f"its head isn't an integration of the system's units: {found.why}"
+    return [g for g in found.groups if g.unit != integration_branch.NAME]
+
+
+def _tip_groups(checkout: Path, tip: str) -> list[integration_branch.Group]:
+    """The units' groups on the integration's tip, which this run built and could read."""
+    found = integration_branch.read_at(checkout, tip)
+    if not isinstance(found, integration_branch.Integration):
+        raise RuntimeError(f"the integration's tip can't be read: {found.why}")
+    return [g for g in found.groups if g.unit != integration_branch.NAME]
+
+
+def _units(groups: list[integration_branch.Group]) -> set[tuple[str, str]]:
+    """Each unit with its targets, to compare two releases by."""
+    return {(g.unit, json.dumps(canonical_targets(g.targets), sort_keys=True)) for g in groups}
+
+
+def _declined(checkout: Path, run: Any, tip: str) -> str | None:
+    """Why no release PR is opened for the tip, or None when one may be: the most recent
+    release PR was closed without being merged, by someone other than the system, and held the
+    same units for the same targets as the tip. Unknown is respected."""
+    reader = run.closed_reader()
+    try:
+        prs = closed._prs(reader, NAME)
+    except closed.Unavailable as error:
+        return f"Whether the maintainer closed the last release PR isn't known: {error}"
+    if not prs:
+        return None
+    last = max(prs, key=lambda p: p["number"])
+    if last["state"] == "open" or last["merged"]:
+        return None
+    closer = closed._closer(reader, last["number"])
+    if closer is None:
+        return None  # the system closed it itself
+    on_head = _groups_at(checkout, run, last["number"], last["head"])
+    if isinstance(on_head, str):
+        what = f"units that can't be compared, so they count as the same ({on_head})"
+    else:
+        if _units(on_head) != _units(_tip_groups(checkout, tip)):
+            return None
+        what = "the same units for the same targets"
+    said = closer[1] if closer[0] == closed.UNKNOWN else "by the maintainer"
+    return deliver.redact(
+        DECLINED.format(number=last["number"], closer=said, what=what), *run.tokens()
+    )
+
+
+def _not_releasable(
+    checkout: Path, run: Any, pr: dict[str, Any], head: Any, why: str
+) -> dict[str, Any]:
+    """The open release PR while the tip isn't releasable: closed when none of its units is
+    still selected, a batch unit outside its window counting as selected; else kept."""
+    on_head = _groups_at(checkout, run, pr["number"], head)
+    if isinstance(on_head, str):
+        reason = f"{why}. Its units can't be read: {on_head}"
+        return {"action": "kept", "pr": pr, "reason": reason[:DETAIL_LENGTH]}
+    selection = run.scan["selection"]
+    selected = {u["name"] for u in selection["units"]}
+    window_closed = not selection["batch_window"]["open"]
+    held = [g.unit for g in on_head]
+    gone = [
+        g.unit
+        for g in on_head
+        if g.unit not in selected and not (window_closed and "batch" in g.reasons)
+    ]
+    if not held or len(gone) < len(held):
+        return {"action": "kept", "pr": pr, "reason": why[:DETAIL_LENGTH]}
+    if not run.may_push():
+        return {"action": "kept", "pr": pr, "reason": NO_GUARD}
+    comment = CLOSING_COMMENT.format(
+        units=", ".join(text(u) for u in held), commit=text(run.scan["subject"]["commit"])
+    )
+    try:
+        deliver.close_pr_from(
+            run.fork,
+            run.base,
+            pr["number"],
+            BRANCH,
+            head,
+            comment,
+            run.machine_token,
+            send=run.send,
+        )
+    except deliver.DeliveryError as error:
+        return _failed(f"the release PR wasn't closed: {error}", run, pr)
+    return {"action": "closed", "pr": pr, "reason": GONE}

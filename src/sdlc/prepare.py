@@ -79,6 +79,7 @@ from sdlc import (
     integration_branch,
     marker,
     prepare_record_v2,
+    release,
     search,
     verify,
     verify_policy,
@@ -306,6 +307,8 @@ class Run:
     tools: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     # The units an error nothing here expected stopped, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
+    # What the run did with the release PR, once the integration was judged.
+    release_pr: dict[str, Any] | None = None
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
     _guard: dict[str, Any] | None = field(default=None, repr=False)
     # The state of each workflow the fork lists, by path, as the guard last read it whole.
@@ -630,6 +633,14 @@ def prepare_units(
                 integration["repair"] = kept | {"state": "not_remembered", "detail": detail}
     integration |= _searched(checkout, run, plan, integration, entries)
     integration["releasable"] = releasable(integration)
+    try:
+        run.release_pr = release.deliver_release(
+            checkout, run, entries, integration, escalations(entries, integration["guard"])
+        )
+    except Exception as error:  # recorded for the release PR, and the run fails
+        run.unexpected.append(release.NAME)
+        detail = f"an unexpected error: {type(error).__name__}"
+        run.release_pr = {"action": "failed", "error": detail}
     return integration
 
 
@@ -2328,10 +2339,8 @@ def record(
         "verification_policy": policy_source(run.verification_policy),
         "units": units,
         "integration": integration,
-        "release_pr": {
-            "action": "none",
-            "reason": "This run doesn't open a release PR: the integration isn't releasable.",
-        },
+        "release_pr": run.release_pr
+        or {"action": "none", "reason": "This run didn't get as far as the release PR."},
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
         "closing": {

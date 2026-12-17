@@ -453,7 +453,14 @@ def open_pr(
 def _open_pr(
     fork: Fork, base: str, unit_name: str, token: str, send: Send
 ) -> dict[str, Any] | None:
-    branch = branch_name(unit_name)
+    return open_pr_from(fork, base, branch_name(unit_name), token, send=send)
+
+
+def open_pr_from(
+    fork: Fork, base: str, branch: str, token: str, *, send: Send = send
+) -> dict[str, Any] | None:
+    """GitHub's answer for the one open PR from the fork's `branch` into `base`, or None when
+    there is none. Raises DeliveryError when the answer doesn't say, or names more than one."""
     head = f"{fork.account}:{branch}"
     query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
     found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
@@ -514,7 +521,21 @@ def close_pr(
     the machine account. The comment isn't posted again when the machine account's closing
     comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
     PR isn't closed, saying whether the closing comment is on it."""
-    branch = branch_name(unit_name)
+    close_pr_from(fork, base, number, branch_name(unit_name), head, comment, token, send=send)
+
+
+def close_pr_from(
+    fork: Fork,
+    base: str,
+    number: int,
+    branch: str,
+    head: str,
+    comment: str,
+    token: str,
+    *,
+    send: Send = send,
+) -> None:
+    """Close PR `number` from the fork's `branch` into `base`, as `close_pr` does."""
     url = f"{API}/repos/{fork.subject}/pulls/{number}"
     pr = _call(send, "GET", url, token)
     why = _not_ours(pr, fork, branch, base, head)

@@ -474,7 +474,13 @@ def render_integration(record: dict[str, Any]) -> str:
         f"- {text(t['name'])} {text(t['version'])} in {_short(t['image'])}" for t in record["tools"]
     ] or ["No sandbox was started."]
     release = record["release_pr"]
-    lines += ["", "## Release PR", "", f"{release['action']}: {text(release.get('reason', ''))}"]
+    said = release["action"]
+    if "pr" in release:
+        said += f", [#{release['pr']['number']}]({release['pr']['url']})"
+    if "head" in release:
+        said += f" at {release['head']}"
+    why = release.get("reason") or release.get("error")
+    lines += ["", "## Release PR", "", said + (f": {text(why)}" if why else "")]
     if record["closing"]["state"] == "not_done":
         lines += ["", f"Unit PRs not closed: {text(record['closing']['reason'])}"]
     return "\n".join(lines) + "\n"

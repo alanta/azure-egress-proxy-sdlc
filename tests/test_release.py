@@ -3,10 +3,13 @@
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub
 
-from sdlc import release
+from sdlc import closed, deliver, integration_branch, release
+from sdlc.dependabot import Response
 
 RECORDS = Path(__file__).parent / "fixtures" / "records"
 TIP = "5555555555555555555555555555555555555555"
@@ -187,3 +190,312 @@ def test_a_repaired_integration_needs_review():
     record["integration"]["repair"] = {"state": "passed", "failed_checks": ["CI result"]}
     assert release.title(record, scan()).startswith("[needs review] ")
     assert "- integration: the agent repaired the integration's CI" in release.body(record, scan())
+
+
+# Opening, updating and closing the release PR (tasks 8.1 and 8.3), on a fake GitHub.
+
+READ = "github_pat_read-only-token-for-tests"
+OLD_TIP = "4" * 40
+
+
+def group(unit, version="v0.45.0", reasons=("security",)):
+    return integration_branch.Group(
+        unit=unit,
+        commits=["1" * 40],
+        targets=[target(X_NET if unit == "go-proxy" else ASPIRE, "1", version)],
+        reasons=list(reasons),
+        repair=False,
+        steps=[],
+        derived=[],
+        review=[],
+    )
+
+
+class Fork:
+    """The factory's side of a run, with the fork's release branch and the heads' units."""
+
+    def __init__(self, monkeypatch, github, *, selected=("go-proxy",), window_open=False):
+        self.release_head = None
+        self.pushes = []
+        self.on_tip = [group("go-proxy")]
+        self.on_pr: dict[int, list | str] = {}
+        monkeypatch.setattr(release, "_fork_head", lambda checkout, run: self.release_head)
+        monkeypatch.setattr(release, "_tip_groups", lambda checkout, tip: self.on_tip)
+        monkeypatch.setattr(
+            release, "_groups_at", lambda checkout, run, number, head: self.on_pr[number]
+        )
+        scanned = scan()
+        scanned["selection"]["units"] = [
+            u for u in scanned["selection"]["units"] if u["name"] in selected
+        ]
+        scanned["selection"]["batch_window"]["open"] = window_open
+        self.guard = True
+        self.run = SimpleNamespace(
+            fork=deliver.fork_for(SUBJECT, ACCOUNT),
+            base="main",
+            machine_token=TOKEN,
+            send=github,
+            scan=scanned,
+            subject_url=None,
+            may_push=lambda: self.guard,
+            push=self.push,
+            tokens=lambda: (TOKEN, READ),
+            closed_reader=lambda: closed.Reader(
+                subject=SUBJECT,
+                subject_url="unused",
+                account=ACCOUNT,
+                base="main",
+                token=READ,
+                get=github.listing(READ),
+            ),
+        )
+
+    def push(self, checkout, branch, head, lease):
+        assert branch == "sdlc/release" and lease == self.release_head
+        self.pushes.append(head)
+        self.release_head = head
+
+
+def releasable_record():
+    record = only(prepared(), "go-proxy")
+    record["integration"]["tip"] = TIP
+    return record
+
+
+def unreleasable_record():
+    record = releasable_record()
+    record["integration"]["releasable"] = {"value": False, "waits_for": ["CI is pending"]}
+    return record
+
+
+def deliver_it(fork, record):
+    return release.deliver_release(
+        None, fork.run, record["units"], record["integration"], record["escalations"]
+    )
+
+
+def open_release_pr(github, number, sha):
+    github.add(number, "sdlc/release", title="old", body="old")
+    github.prs[number]["head"]["sha"] = sha
+    github.prs[number]["draft"] = False
+
+
+def test_a_first_releasable_tip_opens_one_pr_ready_for_review(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github)
+    record = releasable_record()
+    found = deliver_it(fork, record)
+    assert found == {
+        "action": "opened",
+        "pr": {"number": 1, "url": f"https://github.com/{SUBJECT}/pull/1"},
+        "head": TIP,
+    }
+    assert fork.pushes == [TIP]
+    [(_, _, payload)] = [w for w in github.writes() if w[0] == "POST"]
+    assert payload["head"] == f"{ACCOUNT}:sdlc/release" and payload["base"] == "main"
+    assert payload["draft"] is False
+    assert payload["title"] == release.title(record, fork.run.scan)
+    assert payload["body"] == release.body(record, fork.run.scan)
+
+
+def test_a_newer_releasable_tip_updates_the_open_pr(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github)
+    fork.release_head = OLD_TIP
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "updated" and found["pr"]["number"] == 7 and found["head"] == TIP
+    assert fork.pushes == [TIP]
+    [(method, url, payload)] = github.writes()
+    assert method == "PATCH" and url.endswith("/pulls/7") and set(payload) == {"title", "body"}
+
+
+def test_the_same_releasable_tip_leaves_the_pr_as_it_is(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github)
+    record = releasable_record()
+    deliver_it(fork, record)
+    github.prs[1]["head"]["sha"] = TIP
+    calls = len(github.writes())
+    found = deliver_it(fork, record)
+    assert found["action"] == "kept" and found["reason"] == release.SAME
+    assert len(github.writes()) == calls and fork.pushes == [TIP]
+
+
+def test_an_unreleasable_tip_leaves_the_pr_and_the_branch(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github)
+    fork.release_head = OLD_TIP
+    fork.on_pr[7] = [group("go-proxy")]
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "kept" and "CI is pending" in found["reason"]
+    assert fork.pushes == [] and github.writes() == []
+
+
+def test_an_unreleasable_tip_without_a_pr_opens_none(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github)
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "none" and "CI is pending" in found["reason"]
+    assert fork.pushes == [] and github.writes() == []
+
+
+def test_gone_units_close_the_pr_with_the_reason(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    github.prs[7]["user"] = {"login": ACCOUNT}
+    github.pinned_head = OLD_TIP
+    fork = Fork(monkeypatch, github, selected=())
+    fork.on_pr[7] = [group("go-proxy")]
+    record = unreleasable_record()
+    found = deliver_it(fork, record)
+    assert found == {
+        "action": "closed",
+        "pr": {"number": 7, "url": f"https://github.com/{SUBJECT}/pull/7"},
+        "reason": release.GONE,
+    }
+    [comment] = github.comments[7]
+    assert comment.startswith(deliver.CLOSING_MARKER) and "go-proxy" in comment
+    assert github.prs[7]["state"] == "closed"
+
+
+def test_a_batch_unit_outside_its_window_isnt_gone(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github, selected=(), window_open=False)
+    fork.on_pr[7] = [group("microsoft", reasons=("batch",))]
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "kept" and github.writes() == []
+    # Inside the window, a batch unit that isn't selected is gone.
+    fork = Fork(monkeypatch, github, selected=(), window_open=True)
+    fork.on_pr[7] = [group("microsoft", reasons=("batch",))]
+    github.pinned_head = OLD_TIP
+    assert deliver_it(fork, unreleasable_record())["action"] == "closed"
+
+
+def test_a_pr_whose_units_cant_be_read_is_kept(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github, selected=())
+    fork.on_pr[7] = "its head couldn't be fetched"
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "kept" and "can't be read" in found["reason"]
+    assert github.writes() == []
+
+
+def test_an_unreleasable_commit_never_reaches_the_release_branch(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github, selected=())
+    assert deliver_it(fork, unreleasable_record())["action"] == "none"
+    assert fork.pushes == []
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
+    assert fork.pushes == [TIP]
+
+
+def test_nothing_is_pushed_or_opened_while_the_guard_isnt_met(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github)
+    fork.guard = False
+    found = deliver_it(fork, releasable_record())
+    assert found == {"action": "none", "reason": release.NO_GUARD}
+    assert fork.pushes == [] and github.writes() == []
+
+
+def test_a_failed_open_is_recorded_as_failed(monkeypatch):
+    github = FakeGitHub(draft=False)
+    github.fail["POST"] = deliver_response(422, "A pull request already exists")
+    fork = Fork(monkeypatch, github)
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "failed" and "already exists" in found["error"]
+    assert TOKEN not in found["error"]
+
+
+def deliver_response(status, message):
+    return Response(status, {}, json.dumps({"message": message}).encode())
+
+
+def closed_by(github, number, who, sha=OLD_TIP):
+    open_release_pr(github, number, sha)
+    github.prs[number]["user"] = {"login": ACCOUNT}
+    github.pinned_head = sha
+    github.close(number, who)
+    github.pinned_head = None
+
+
+def test_the_maintainers_close_stops_a_new_pr_for_the_same_units(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, "maintainer")
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy")]
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "none"
+    assert "#7 was closed without being merged, by the maintainer" in found["reason"]
+    assert fork.pushes == [] and github.writes() == []
+
+
+def test_new_targets_bring_the_release_back(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, "maintainer")
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy", version="v0.44.0")]
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
+
+
+def test_new_units_bring_the_release_back(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, "maintainer")
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy")]
+    fork.on_tip = [group("go-proxy"), group("microsoft", reasons=("batch",))]
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
+
+
+def test_the_systems_own_close_doesnt_stop_a_new_pr(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, ACCOUNT)
+    github.comments[7] = [f"{deliver.CLOSING_MARKER}\nclosed by the system"]
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy")]
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
+
+
+def test_an_unknown_closer_is_respected(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, ACCOUNT)  # the machine account, without the system's comment
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy")]
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "none" and "isn't known" in found["reason"]
+
+
+def test_a_head_that_cant_be_read_is_respected(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, "maintainer")
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = "its head couldn't be fetched"
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "none" and "count as the same" in found["reason"]
+
+
+def test_a_reopened_release_pr_is_handled_as_open(monkeypatch):
+    github = FakeGitHub(draft=False)
+    closed_by(github, 7, "maintainer")
+    github.prs[7]["state"] = "open"  # the maintainer reopened it
+    github.prs[7]["head"]["sha"] = OLD_TIP
+    fork = Fork(monkeypatch, github)
+    fork.release_head = OLD_TIP
+    found = deliver_it(fork, releasable_record())
+    assert found["action"] == "updated" and found["pr"]["number"] == 7
+
+
+def test_a_merged_release_pr_doesnt_stop_the_next(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    github.prs[7]["user"] = {"login": ACCOUNT}
+    github.pinned_head = OLD_TIP
+    github.close(7, "maintainer", merged=True)
+    github.pinned_head = None
+    fork = Fork(monkeypatch, github)
+    fork.on_pr[7] = [group("go-proxy")]
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
