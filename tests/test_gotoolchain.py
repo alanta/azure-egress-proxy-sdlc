@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -254,3 +255,14 @@ def installed_beyond_the_base(box):
 
     base, agent = packages(native.DOTNET_IMAGE), packages(box.agent.id)
     return {name: version for name, version in agent.items() if base.get(name) != version}
+
+
+def test_the_appliers_go_image_is_the_release_local_means():
+    from sdlc.native import GO_IMAGE
+    from sdlc.sandbox import GO_VERSION
+
+    # The applier's image is tagged by its line; its digest is the release GO_VERSION names,
+    # which the agent's image copies its Go from. Bump them together.
+    assert GO_IMAGE.startswith("docker.io/library/golang:" + GO_VERSION.rsplit(".", 1)[0] + "-")
+    agent = Path(__file__).parents[1] / "src/sdlc/containers/agent/Dockerfile"
+    assert f"golang:{GO_VERSION}-" in agent.read_text()

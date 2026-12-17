@@ -448,12 +448,19 @@ def _go_toolchain(checkout: Path, edit: _Edit) -> str:
         ) from None
     found = {d: [v for k, v in directives.directives if k == d] for d in ("go", "toolchain")}
     if any(len(values) > 1 for values in found.values()):
-        raise _Stop(APPLY_FAILED, f"{edit.file} gives a directive twice", edit.target)
+        raise _Stop(
+            APPLY_FAILED, f"{edit.file} gives a directive twice", edit.target, file=edit.file
+        )
     go, line = (values[0] if values else None for values in found.values())
     accepted = {(d, v) for d, values in found.items() for v in values}
     chosen = gotoolchain.toolchain(go, line, accepted)
     if chosen.setting is None:
-        raise _Stop(APPLY_FAILED, f"go mod tidy in {edit.file}: {chosen.refused}", edit.target)
+        raise _Stop(
+            APPLY_FAILED,
+            f"go mod tidy in {edit.file}: {chosen.refused}",
+            edit.target,
+            file=edit.file,
+        )
     return chosen.setting
 
 
