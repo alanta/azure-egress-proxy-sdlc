@@ -51,6 +51,8 @@ Every change, whoever made it, SHALL be scanned again before it is accepted. It 
 
 The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive added or raised, when Go's own tooling does it while applying the update: every commit of the change that moves the directive SHALL be the deterministic applier's step, whose only edits are its targets' recorded lines before `go mod tidy` runs and its derived targets' recorded lines after it, and that step SHALL be the change's first. Who made a step SHALL be read from its commit's trailers, which only the host writes: the agent's files are taken back without `.git`, and the host commits them. The `toolchain` directive MAY also be removed, as Go's tooling removes it once it is redundant: only when the same applier step raises `go` in the same file to at least the toolchain's version. Versions SHALL be compared in Go's own version order (1.26 < 1.26rc1 < 1.26.0 < 1.26.1, and `go1.26.0` for a toolchain), or an order stricter than it that never takes a lowering for a raise, and a version that order doesn't know SHALL fail the check as unknown. Lowering either directive, any other removal of `toolchain`, adding a `go` directive the base didn't have, a move by any other step, and any other directive change SHALL fail the check. The record SHALL list every raise with its file, its directive, and its old and new versions, and every removal with no new version; a raise or removal SHALL mark the change "needs review", since CI, the Dockerfiles' Go images and developers' machines all need the newer Go.
 
+A Go module target MAY end above its planned version when Go's version selection put it there, as when another target of the unit requires a newer version of it. The check SHALL accept that only when the target's `go.mod` requirement changed its version alone, to a tagged release (not a pseudo-version) in the planned version's major, at or above the fixed version (or above the last affected version) of every advisory the target was selected for, and the version SHALL be exactly what the `go.mod` of another Go module target of the unit, in the same `go.mod` and reached, requires at that target's version. Neither module MAY be replaced in the subject's `go.mod`. That `go.mod` SHALL be read with Go's own tooling in the verification sandbox, without a credential, through the module proxy and verified against the checksum database; never from the change's own files. A `go.mod` that can't be read or verified, or a fix version that can't be ordered, SHALL leave the check unknown, never passed. Anything else SHALL fail as the target not reached. The record SHALL list each such target with its planned version, its version and the target that requires it, and the change SHALL be marked "needs review".
+
 The change SHALL be compared with the commit it was built on, so that only the unit's own commits count as its change. A change that adds a declaration of a dependency, image or action that the commit it was built on doesn't have SHALL fail the check, naming the declaration as added. The integration's repair has no targets: it SHALL pass only when no declared dependency changed, a go.mod requirement marked `// indirect` included, and no go.mod directive moved.
 
 A change that fails SHALL NOT be delivered, and the report SHALL say why.
@@ -114,6 +116,21 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 - **WHEN** a step of the agent raises the `go` directive in `go.mod`
 - **THEN** the change fails the check, naming the directive and the step
+
+#### Scenario: Go's version selection raises a target past its plan
+
+- **WHEN** a unit plans `golang.org/x/crypto` at the pseudo-version `v0.58.1-0.20261009181718-2f1f834330b2` and `golang.org/x/net` at `v0.64.0`, and `go mod tidy` takes `x/crypto` to `v0.60.0`, which the verified `go.mod` of `x/net` `v0.64.0` requires
+- **THEN** the check accepts `x/crypto` at `v0.60.0`, the record lists it as raised past its target by Go's version selection, and the change is marked "needs review"
+
+#### Scenario: A raised target no other target requires
+
+- **WHEN** a Go module target ends at a tagged release above its plan that no other target's `go.mod` requires, or at a pseudo-version, or in another major
+- **THEN** the change fails the check, the target not reached
+
+#### Scenario: The go.mod that would justify a raise can't be read
+
+- **WHEN** the module proxy or the checksum database can't give the requiring target's `go.mod`
+- **THEN** the check is unknown: the unit is left out of the run, and no marker is pushed
 
 #### Scenario: The agent adds a dependency
 
@@ -296,7 +313,7 @@ The agent MAY change a file under `.github/workflows/` only by replacing a targe
 
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version: for a security target, saying no tagged release reaches the fix; for any other target, saying it pins a commit, not a tagged release. A unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes: the agent's footprint limits where it writes, and its code changes are functional changes for the maintainer to read.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version: for a security target, saying no tagged release reaches the fix; for any other target, saying it pins a commit, not a tagged release. So SHALL a change with a target Go's version selection raised past its planned version, naming the version it went to. A unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes: the agent's footprint limits where it writes, and its code changes are functional changes for the maintainer to read.
 
 #### Scenario: The agent raises a workflow's target
 

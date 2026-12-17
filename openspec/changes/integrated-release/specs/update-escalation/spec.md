@@ -50,7 +50,7 @@ A permissions escalation SHALL be raised, and nothing SHALL be pushed to the for
 
 ### Requirement: Show breaking and functional changes for review
 
-Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, a path the diff policy flags, and modules added transitively. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
+Each "needs review" reason of a unit in the integration SHALL be a review escalation: a breaking unit, an agent's change, a Go directive raise, a pseudo-version target, a target Go's version selection raised past its plan, a path the diff policy flags, and modules added transitively. Such a unit SHALL stay in the integration and the release, and the release PR SHALL be marked and list the reasons.
 
 A module that a change adds transitively (a new `// indirect` requirement, a new go.sum module, a new transitive lock-file package) SHALL NOT hold the unit. Each unit that adds such modules SHALL give one review item, with the count of distinct modules, a module counted once per ecosystem and name, and their names as evidence. The release PR's body SHALL list them under "Review: supply chain", one line per unit with the count and the names.
 

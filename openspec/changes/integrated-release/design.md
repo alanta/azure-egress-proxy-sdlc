@@ -85,6 +85,18 @@ When only a pseudo-version reaches the fix, it is still the target. The target t
 
 That reason applies only to a security target, where selection looked for a tag that reaches the fix. A batch or lifecycle target that is a pseudo-version still carries `pseudo_version: true` and still needs review, since it pins a commit, but its reason says so without claiming that no tag reaches a fix. Whoever builds the diff policy's reasons (task 7.1) and the release PR's body (task 8.2) keeps the two apart.
 
+**Go's version selection can raise a target past its plan** (#78). When a unit has several Go module targets in one `go.mod`, one target's new version can require a newer version of another than planned: `golang.org/x/net` `v0.64.0` requires `golang.org/x/crypto` `v0.60.0`, above the pseudo-version planned for `x/crypto`. The check accepts the higher version only when:
+- the requirement changed its version alone, to a tagged release in the planned version's major;
+- it reaches every fix the target was selected for: at or above each advisory's fixed version, or above its last affected version;
+- it is exactly what another Go module target of the unit, in the same `go.mod` and reached, requires at its target version;
+- neither module is replaced in the subject's `go.mod`.
+
+The requiring `go.mod` comes from `go mod download -json` in a sandbox of its own, without a credential, through the module proxy and checked against the checksum database (the check confirms Go's settings for that with `go env`). It never comes from the change's `go.sum`, which the agent may write. A lookup that fails is unknown, never passed. An agent that picks a version itself can't meet the rule, since the version must be one an upstream `go.mod` asks for. The record lists the raise (`check.raised_targets`), and the unit gets the review reason `raised_target`.
+
+"Reaches the fix" is an ordering here, while the scan compares a candidate with the advisory's affected ranges. A later range that affects the raised version again, or an advisory the planned version wasn't affected by, isn't seen by the check. The subject's own vulnerability scan in CI runs on the integration before any release, and the next scan sees the release.
+
+**Alternatives:** let the agent pin the planned version back (fighting Go's own selection, and leaving `go.sum` inconsistent); trust the change's `go.sum` (the agent may write it); fetch the `go.mod` with code of our own on the host (a new host and hand-written verification).
+
 ### 3. Units are integrated one by one on `sdlc/integration`
 
 **Order.** Selection orders the units by their most urgent reason (security, then lifecycle, then batch), then by name. The scan record keeps the order, and "Would prepare" shows each unit's position.
