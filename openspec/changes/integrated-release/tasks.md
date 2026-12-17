@@ -229,8 +229,8 @@ Every task that changes logic gets a read-only review round after its implementa
 
 ## 9. Documentation
 
-- [ ] 9.1 Update `docs/running-a-prepare.md`: merged units and the order, the integration branch and its groups, verification and its policy and `--trial-verify`, leaving out and markers, CI and the dry run on the fork and the guard, the search, releasability, the release PR and declining it, escalations and the cap, the new outcomes, and `--date` for the scratch repository. Verify by having a fresh agent follow only that document to run a prepare on the scratch repository and explain the integration's state and a left-out unit from the report.
-- [ ] 9.2 Write ADR-0004 from the template, on integrating units on the fork and delivering one release PR, with the options of design decisions 3, 8 and 10 (PR per unit, stacked PRs, integration branch) and the maintainer's ruling. Mark ADR-0001 as partly superseded by it, and rewrite the README's decisions, slice 2 and division of responsibilities to match. Verify that the ADR links the evidence runs, and that the README no longer states anything it changes.
+- [x] 9.1 Update `docs/running-a-prepare.md`: merged units and the order, the integration branch and its groups, verification and its policy and `--trial-verify`, leaving out and markers, CI and the dry run on the fork and the guard, the search, releasability, the release PR and declining it, escalations and the cap, the new outcomes, and `--date` for the scratch repository. Verify by having a fresh agent follow only that document to run a prepare on the scratch repository and explain the integration's state and a left-out unit from the report.
+- [x] 9.2 Write ADR-0004 from the template, on integrating units on the fork and delivering one release PR, with the options of design decisions 3, 8 and 10 (PR per unit, stacked PRs, integration branch) and the maintainer's ruling. Mark ADR-0001 as partly superseded by it, and rewrite the README's decisions, slice 2 and division of responsibilities to match. Verify that the ADR links the evidence runs, and that the README no longer states anything it changes.
 
 ## 10. End-to-end
 
