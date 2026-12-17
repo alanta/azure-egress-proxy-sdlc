@@ -1,6 +1,7 @@
 """The integration branch's trailers and groups, on local git repositories."""
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -22,6 +23,8 @@ from sdlc.integration_branch import (
     stamp,
 )
 from sdlc.prepare_record import canonical_targets
+
+IDENTITY = ("alanta-factory", "4242+alanta-factory@users.noreply.github.com")
 
 GO = [
     {
@@ -114,6 +117,7 @@ def step(repo, unit, targets, what, *, role=None, scanned=None, derived=(), revi
         reasons,
         list(derived),
         review,
+        identity=IDENTITY,
     )
 
 
@@ -144,6 +148,20 @@ def test_two_units_with_a_repair_read_back_as_two_groups(repo):
     assert found.prefixes == [proxy.commits[-1], head(repo)]
     assert found.prefixes[0] == head(repo, "HEAD~1")
     assert proxy.record() == {"unit": "go-proxy", "top": proxy.top, "commits": 2, "repair": True}
+    assert proxy.identities == docker.identities == {IDENTITY}
+
+
+def test_a_group_reads_back_every_author_and_committer(repo):
+    build(repo, ("go-proxy", GO, [None, "repair"]))
+    other = {"GIT_COMMITTER_NAME": "sdlc", "GIT_COMMITTER_EMAIL": "sdlc@noreply.invalid"}
+    subprocess.run(
+        ["git", "commit", "--quiet", "--amend", "--no-edit", "--author", "sdlc <s@x.invalid>"],
+        cwd=repo,
+        check=True,
+        env=os.environ | other,
+    )
+    [group] = read_at(repo, head(repo)).groups
+    assert group.identities == {IDENTITY, ("sdlc", "s@x.invalid"), ("sdlc", "sdlc@noreply.invalid")}
 
 
 def test_a_kept_group_reads_back_its_derived_targets_and_review_reasons(repo):
@@ -274,10 +292,15 @@ def test_stamping_keeps_the_tree_and_the_subject(repo):
     (repo / "a.txt").write_text("a\n")
     branch.commit_step(repo, "Apply go-proxy", APPLY, scanned, GO, False, reasons=["batch"])
     tree, before = head(repo, "HEAD^{tree}"), head(repo)
-    stamped = stamp(repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [])
+    stamped = stamp(
+        repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [], identity=IDENTITY
+    )
     assert stamped != before and head(repo, "HEAD^{tree}") == tree
     assert git(repo, "log", "-1", "--format=%s") == "Apply go-proxy"
-    assert git(repo, "log", "-1", "--format=%an <%ae> %cn") == "sdlc <sdlc@noreply.invalid> sdlc"
+    # Committed as the machine account, whoever committed the step.
+    assert git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == "{0} <{1}>|{0} <{1}>".format(
+        *IDENTITY
+    )
     parsed = parse(git(repo, "log", "-1", "--format=%B"))
     assert parsed["unit"] == "go-proxy" and parsed["step"] == APPLY
 
@@ -311,6 +334,7 @@ def test_stamping_refuses_what_the_record_wouldnt_accept(
             reasons,
             derived,
             [],
+            identity=IDENTITY,
         )
     assert head(repo) == before
 
@@ -319,11 +343,11 @@ def test_stamping_refuses_a_commit_not_on_the_commit_it_was_built_on(repo):
     scanned = head(repo)
     # HEAD is still the scanned commit: nothing was committed for the unit.
     with pytest.raises(IntegrationError, match="isn't built on"):
-        stamp(repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [])
+        stamp(repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [], identity=IDENTITY)
     assert head(repo) == scanned
     git(repo, "commit", "--quiet", "--allow-empty", "-m", "empty")
     with pytest.raises(IntegrationError, match="changes nothing"):
-        stamp(repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [])
+        stamp(repo, "go-proxy", APPLY, scanned, scanned, GO, ["batch"], [], [], identity=IDENTITY)
 
 
 def test_upstream_text_cant_add_a_trailer():

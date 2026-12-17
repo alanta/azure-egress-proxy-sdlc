@@ -875,6 +875,8 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(integration_branch, "read", lambda *args: None)
     monkeypatch.setattr(marker, "read", lambda *args: None)
     monkeypatch.setattr(deliver, "verify", lambda fork, token, send: fork)
+    identity = ("alanta-factory", "4242+alanta-factory@users.noreply.github.com")
+    monkeypatch.setattr(deliver, "identity", lambda fork, token, send: identity)
     monkeypatch.setattr(fork_guard, "check", lambda fork, token, send, workflows=None: [])
     monkeypatch.setattr(fork_guard, "pushed", lambda checkout, commit, workflows: [])
     for name in TOKENS:
@@ -963,7 +965,14 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     [unit] = prepared["units"]
     assert unit["breaking"] and unit["outcome"] == "deferred"
     assert unit["stopped"]["detail"] == AGENT_NOT_GIVEN
-    assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
+    assert prepared["fork"] == {
+        "account": "alanta-factory",
+        "repository": "alanta-factory/demo",
+        "commit_identity": {
+            "name": "alanta-factory",
+            "email": "4242+alanta-factory@users.noreply.github.com",
+        },
+    }
     assert (directory / "record.json").exists()
     report = (directory / "prepare.md").read_text()
     assert "alanta/demo" in report and "deferred" in report

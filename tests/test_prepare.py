@@ -12,7 +12,7 @@ import re
 import subprocess
 
 import pytest
-from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub, git
+from test_deliver import ACCOUNT, IDENTITY, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
 from sdlc import check, deliver, integration_branch, marker, prepare, subject, verify
@@ -988,6 +988,7 @@ def test_a_changed_unit_list_drops_the_integration_repair(repos, checked, verifi
         [],
         [],
         [{"kind": "agent"}],
+        identity=IDENTITY,
     )
     git(clone, "push", "--quiet", "origin", "HEAD:sdlc/integration")
     assert [g.unit for g in groups_on_fork(fork_path, tmp_path).groups] == [UNIT, "integration"]
@@ -1496,6 +1497,72 @@ def test_a_group_judged_by_other_gate_rules_is_built_again(
     # Built again, its groups name this version, and the next run keeps them.
     again = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
     assert [u["joined"] for u in again] == ["kept", "kept"]
+
+
+def authors(fork_path, base, tip):
+    """The author and committer of each commit from `base` to `tip` on the fork."""
+    log = git(fork_path, "log", "--format=%an|%ae|%cn|%ce", f"{base}..{tip}")
+    return {tuple(line.split("|")) for line in log.splitlines()}
+
+
+@pytest.mark.parametrize("move_main", [False, True], ids=["same-scan", "moved"])
+def test_a_group_made_as_another_identity_reaches_the_fork_as_the_machine_accounts(
+    repos, checked, verifier, move_main
+):
+    """GitHub counts a commit whose author it can't link to an account as unattributed, and
+    a ruleset may then refuse its merge: a group made with another identity isn't kept, and
+    what the run pushes is authored and committed by the machine account."""
+    repo, fork_path = repos
+    scan = scan_of(repo, nginx=True)
+    earlier = FakeGitHub()
+    earlier.user = {"login": ACCOUNT, "id": 1}
+    run_whole(repo, fork_path, earlier, scan, verifier=verifier)
+    first = on_fork(fork_path, "sdlc/integration")
+    other = (ACCOUNT, f"1+{ACCOUNT}@users.noreply.github.com")
+    assert authors(fork_path, scan["subject"]["commit"], first) == {other + other}
+    if move_main:
+        moved(repo)
+        scan = scan_of(repo, nginx=True)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    joined = "carried" if move_main else "built"
+    assert [u["joined"] for u in record["units"]] == [joined, joined]
+    assert record["integration"]["push"]["state"] == "pushed"
+    tip = on_fork(fork_path, "sdlc/integration")
+    assert tip == record["integration"]["tip"]
+    assert authors(fork_path, scan["subject"]["commit"], tip) == {IDENTITY + IDENTITY}
+    assert record["fork"]["commit_identity"] == {"name": IDENTITY[0], "email": IDENTITY[1]}
+    # Made as the machine account, the next run keeps them.
+    again = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier)
+    assert [u["joined"] for u in again] == ["kept", "kept"]
+
+
+def test_a_marker_is_committed_as_the_machine_account(repos, checked, verifier, tmp_path):
+    repo, fork_path = repos
+    checked["passes"] = False
+    checked["failure"] = OTHER_CHANGED
+    run_once(repo, fork_path, FakeGitHub(), verifier=verifier)
+    made = on_fork(fork_path, f"sdlc/{UNIT}")
+    assert authors(fork_path, f"{made}^", made) == {IDENTITY + IDENTITY}
+
+
+@pytest.mark.parametrize(
+    ("user", "state"),
+    [({"login": "someone", "id": 1}, "failed"), ({"login": ACCOUNT}, "unknown")],
+    ids=["another-account", "unreadable"],
+)
+def test_without_the_commit_identity_nothing_is_pushed(repos, checked, verifier, user, state):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    github.user = user
+    record = run_whole(repo, fork_path, github, verifier=verifier)
+    guard = record["integration"]["guard"]
+    assert guard["state"] == state
+    assert [p["setting"] for p in guard["problems"]] == ["commit identity"]
+    assert record["integration"]["push"] == {"state": "not_attempted"}
+    assert "commit_identity" not in record["fork"]
+    [escalation] = record["escalations"]
+    assert escalation["concerns"] == {"setting": "commit identity"}
+    assert on_fork(fork_path, "sdlc/integration") is None
 
 
 def test_a_kept_breaking_unit_needs_no_agent(repos, checked, verifier):

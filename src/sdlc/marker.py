@@ -208,16 +208,18 @@ def commit(
     outcome: str,
     checks: list[str] | None = None,
     category: str | None = None,
+    *,
+    identity: tuple[str, str],
 ) -> str:
-    """Commit a marker on `base`, the scanned commit, on the checkout's `sdlc/<unit>`, and
-    return it. The working tree is put back at `base` first, so the marker changes nothing.
-    Raises MarkerError when the values aren't a marker the record accepts or git can't commit
-    it."""
+    """Commit a marker on `base`, the scanned commit, on the checkout's `sdlc/<unit>`, as
+    `identity`, the machine account (`Run.identity`), and return it. The working tree is put
+    back at `base` first, so the marker changes nothing. Raises MarkerError when the values
+    aren't a marker the record accepts or git can't commit it."""
     try:
         text = message(unit, base, targets, reasons, repair, outcome, checks, category)
     except (ValueError, TypeError) as error:
         raise MarkerError(f"not a marker: {error}") from error
-    name, email = branch.IDENTITY
+    name, email = identity
     try:
         _git("checkout", "--quiet", "--force", "-B", branch.branch_name(unit), base, cwd=checkout)
         _git("clean", "--quiet", "-ffdx", cwd=checkout)

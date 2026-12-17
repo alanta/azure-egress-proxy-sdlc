@@ -1255,7 +1255,16 @@ def test_a_go_raise_by_a_stamped_applier_step_passes(go_repo):
     # The host stamps the step with the integration branch's trailers right after its check;
     # a repair's check, or a carry's, then reads the stamped commit.
     integration_branch.stamp(
-        path, "nuget-a", APPLIER, base, base, A_TARGET, ["batch"], [], [{"kind": "directive_raise"}]
+        path,
+        "nuget-a",
+        APPLIER,
+        base,
+        base,
+        A_TARGET,
+        ["batch"],
+        [],
+        [{"kind": "directive_raise"}],
+        identity=branch.IDENTITY,
     )
     assert check(path, base, A_TARGET, None)["result"] == "passed"
     step_commit(path, base, AGENT | {"role": "repair"}, **{"notes.txt": "a repair\n"})

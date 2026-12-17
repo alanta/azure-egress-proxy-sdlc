@@ -1,7 +1,7 @@
 """A unit's marker on `sdlc/<unit>`: written, pushed by hand here, and read back from a fork."""
 
 import pytest
-from test_deliver import git
+from test_deliver import IDENTITY, git
 
 from sdlc import marker
 from sdlc.subject import Revision, checkout
@@ -36,7 +36,7 @@ def committed(repo, fork, unit=UNIT, **values):
         "outcome": "check_failed",
     } | values
     with checkout(Revision("alanta/demo", "main", base), url=str(repo), history=True) as path:
-        made = marker.commit(path, unit, base, **arguments)
+        made = marker.commit(path, unit, base, **arguments, identity=IDENTITY)
         git(path, "push", "--quiet", str(fork), f"{made}:refs/heads/sdlc/{unit}")
     return base, made
 
@@ -54,7 +54,9 @@ def test_a_marker_is_one_empty_commit_on_the_scanned_commit_that_reads_back(repo
     assert git(fork, "rev-parse", f"{made}^{{tree}}") == git(fork, "rev-parse", f"{base}^{{tree}}")
     subject_line = git(fork, "log", "-1", "--format=%s", made)
     assert subject_line == f"Record why {UNIT} was left out [skip ci]"
-    assert git(fork, "log", "-1", "--format=%an <%ae>", made) == "sdlc <sdlc@noreply.invalid>"
+    assert git(
+        fork, "log", "-1", "--format=%an <%ae>|%cn <%ce>", made
+    ) == "{0} <{1}>|{0} <{1}>".format(*IDENTITY)
     found = read(repo, fork)
     assert isinstance(found, marker.Marker)
     assert (found.tip, found.base, found.outcome, found.repair) == (
@@ -189,4 +191,4 @@ def test_commit_refuses_what_message_refuses(repos):
     base = git(repo, "rev-parse", "HEAD")
     with checkout(Revision("alanta/demo", "main", base), url=str(repo), history=True) as path:
         with pytest.raises(marker.MarkerError, match="not a marker"):
-            marker.commit(path, UNIT, base, TARGETS, ["batch"], False, "held")
+            marker.commit(path, UNIT, base, TARGETS, ["batch"], False, "held", identity=IDENTITY)

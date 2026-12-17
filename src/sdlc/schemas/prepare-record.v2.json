@@ -74,6 +74,25 @@
         },
         "repository": {
           "$ref": "#/$defs/repository"
+        },
+        "commit_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "email"
+          ],
+          "description": "The author and committer of the commits the run made: the machine account's login and GitHub noreply address, as GitHub gave them for the machine token. Absent when they couldn't be read, and then nothing was pushed.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]{1,39}$"
+            },
+            "email": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*\\+[A-Za-z0-9-]{1,39}@users\\.noreply\\.github\\.com$"
+            }
+          }
         }
       }
     },

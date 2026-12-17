@@ -99,6 +99,10 @@ class CloseFailed(DeliveryError):
         self.commented = commented
 
 
+class WrongAccount(DeliveryError):
+    """The machine token is another account's than the fork's."""
+
+
 class LeaseRefused(DeliveryError):
     """The fork's branch moved since this run read it, so the push was refused."""
 
@@ -225,6 +229,26 @@ def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     if not isinstance(default, str) or not default:
         raise DeliveryError(f"GitHub's answer for {fork.repository} has no default branch.")
     return replace(fork, default_branch=default)
+
+
+def identity(fork: Fork, token: str, *, send: Send = send) -> tuple[str, str]:
+    """The name and email the factory's commits are made with: the machine account's login and
+    its GitHub noreply address, `<id>+<login>@users.noreply.github.com`, as GitHub gives them
+    for the machine token (GET /user). GitHub links a commit with that address to the account,
+    so a commit the factory pushes counts as the account's, never as an unknown author's.
+    Raises WrongAccount when the token is another account's, and DeliveryError when the answer
+    can't be read."""
+    answer = _call(send, "GET", f"{API}/user", token)
+    if not isinstance(answer, dict):
+        raise DeliveryError("GitHub's answer for the machine token's user isn't an object.")
+    login, number = answer.get("login"), answer.get("id")
+    if not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login):
+        raise DeliveryError("GitHub's answer doesn't give the machine token's login.")
+    if login.casefold() != fork.account.casefold():
+        raise WrongAccount(f"The machine token is {login}'s, not {fork.account}'s.")
+    if type(number) is not int or number < 1:
+        raise DeliveryError("GitHub's answer doesn't give the machine account's id.")
+    return login, f"{number}+{login}@users.noreply.github.com"
 
 
 def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:

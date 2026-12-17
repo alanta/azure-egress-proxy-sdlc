@@ -268,6 +268,8 @@ UNEXPECTED_REPAIR = (
 )
 REPAIR_NOT_CARRIED = "the integration's repair couldn't be carried onto the scanned commit: {why}"
 RELEASE_WORKFLOW = "release.yml"
+# The guard's setting for the machine account's commit identity (`Run.identity`).
+IDENTITY_SETTING = "commit identity"
 
 UNIT_KEYS = ("name", "position", "reasons", "breaking", "targets", "scopes")
 
@@ -313,6 +315,8 @@ class Run:
     # What the run did with the release PR, once the integration was judged.
     release_pr: dict[str, Any] | None = None
     _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
+    # The machine account's name and noreply email, read with the guard; None until it is read.
+    _identity: tuple[str, str] | None = field(default=None, repr=False)
     _guard: dict[str, Any] | None = field(default=None, repr=False)
     # The state of each workflow the fork lists, by path, as the guard last read it whole.
     _workflows: dict[str, Any] | None = field(default=None, repr=False)
@@ -320,6 +324,14 @@ class Run:
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
     # Each go.mod read for the check, by module and version, read once.
     _go_mods: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        """The author and committer of every commit the run makes: the machine account, once
+        the guard has read it (`deliver.identity`), so that GitHub attributes what the run
+        pushes to it. Until then, or when it can't be read, the guard isn't met and nothing is
+        pushed, so a commit made meanwhile carries the system's local identity."""
+        return self._identity or branch.IDENTITY
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
@@ -418,6 +430,7 @@ class Run:
                     self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
                 )
                 self._workflows = dict(workflows) if not problems else None
+                problems += self._read_identity()
                 if problems or checkout is None or commit is None:
                     return problems
                 return fork_guard.pushed(checkout, commit, workflows)
@@ -428,6 +441,17 @@ class Run:
                 "problems": [p.record() for p in problems],
             }
         return self._guard
+
+    def _read_identity(self) -> list[fork_guard.Problem]:
+        """Read the commit identity (`deliver.identity`): a problem of the guard when it can't
+        be read, since nothing the run commits could then be pushed as the machine account's."""
+        try:
+            self._identity = deliver.identity(self.fork, self.machine_token, send=self.send)
+        except deliver.DeliveryError as error:
+            detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH] or "unknown"
+            known = isinstance(error, deliver.WrongAccount)
+            return [fork_guard.Problem(IDENTITY_SETTING, detail, known=known)]
+        return []
 
     def recheck(self, checkout: Path, tip: str) -> bool:
         """Whether the guard is still met right before the integration's tip is pushed: its
@@ -543,12 +567,14 @@ class _State:
     # it was blamed for (decision 9).
     culprit: str | None = None
     failing: list[str] = field(default_factory=list)
+    # The machine account's commit identity (`Run.identity`), None when it wasn't read.
+    identity: tuple[str, str] | None = None
 
     def keepable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit keeps: the next one from the bottom, found for the same
         scanned commit, when it is the unit's with the same targets and reasons, sits on the
-        state so far, and was judged by this version of the gate rules. None when there is
-        none."""
+        state so far, was judged by this version of the gate rules, and whose commits are all
+        the machine account's (`attributed`). None when there is none."""
         found = self.found
         if found is None or found.base != self.scanned or self.kept >= len(found.groups):
             return None
@@ -556,7 +582,17 @@ class _State:
         below = found.groups[self.kept - 1].top if self.kept else found.base
         if below != self.built_on or not _same(group, name, targets, reasons):
             return None
-        return group if group.rules == integration_branch.RULES else None
+        if group.rules != integration_branch.RULES or not self.attributed(group):
+            return None
+        return group
+
+    def attributed(self, group: integration_branch.Group) -> bool:
+        """Whether every commit of the group is authored and committed by the machine account,
+        as a commit GitHub attributes to it: a group made with another identity is built again
+        rather than kept, so that no commit the subject would count as an unknown author's
+        reaches the release PR. A carried group is stamped again, as the account. Without the
+        identity, nothing is pushed, so any group may be kept."""
+        return self.identity is None or group.identities == {self.identity}
 
     def blamable(self, name: str, targets: list[dict], reasons: list[str]) -> bool:
         """Whether the found group the search blamed is the unit's, with the same targets and
@@ -597,7 +633,7 @@ def prepare_units(
     # Read before anything is pushed, and recorded however the run goes on.
     run.guard(checkout, run.scan["subject"]["commit"])
     found = _found(checkout, run)
-    state = _State(scanned, scanned, found[2])
+    state = _State(scanned, scanned, found[2], identity=run._identity)
     plan = _search_plan(checkout, run, found[2])
     if plan is not None and plan.step.state == search.FOUND:
         state.culprit = plan.prefixes[plan.step.index]["unit"]
@@ -1057,6 +1093,8 @@ def _found_repair(
     group, below = found.groups[-1], found.groups[:-1]
     if group.rules != integration_branch.RULES:
         return None  # judged by other gate rules: dropped, and repaired again if CI fails
+    if found.base == state.scanned and not state.attributed(group):
+        return None  # made as another identity: dropped, as for other gate rules
     joined = [e for e in entries if e["outcome"] == INTEGRATED]
     if [e["name"] for e in joined] != [g.unit for g in below]:
         return None
@@ -1091,7 +1129,7 @@ def _carry_repair(
     step = group.steps[0]
     _start(checkout, built_on)
     old = integration_branch.parse(_message(checkout, group.commits[0]))
-    if not _picked(checkout, group.commits[0]):
+    if not _picked(checkout, group.commits[0], run.identity):
         _start(checkout, built_on)
         return _not_carried(step, "it doesn't apply cleanly")
     head = _git("rev-parse", "HEAD", cwd=checkout).strip()
@@ -1113,7 +1151,7 @@ def _carry_repair(
             return carried | {"state": "not_remembered", "detail": detail}
         kinds = ", ".join(sorted({f["kind"] for f in checked["failures"]}))
         return carried | _not_carried(step, REPAIR_CHECK_FAILED.format(kinds=kinds))
-    _stamp_repair(checkout, step, built_on, checked, state.scanned)
+    _stamp_repair(checkout, step, built_on, checked, state.scanned, run.identity)
     carried["verification"] = _verify(
         checkout, run, built_on, checked, {"targets": []}, run.scan["inventory"]
     )
@@ -1163,7 +1201,12 @@ def _repair_footprint(run: Run, joined: list[dict[str, Any]]) -> footprint.Footp
 
 
 def _stamp_repair(
-    checkout: Path, step: dict[str, Any], below: str, checked: dict[str, Any], scanned: str
+    checkout: Path,
+    step: dict[str, Any],
+    below: str,
+    checked: dict[str, Any],
+    scanned: str,
+    identity: tuple[str, str],
 ) -> None:
     """Stamp the integration repair's commit with its group's trailers, from its check."""
     reasons = [{"kind": "agent"}, *({"kind": "path", "path": p} for p in checked["review_paths"])]
@@ -1177,6 +1220,7 @@ def _stamp_repair(
         [],
         [],
         integration_branch.canonical_review(reasons),
+        identity=identity,
     )
 
 
@@ -1263,7 +1307,7 @@ def _repair_integration(
         kinds = ", ".join(sorted({f["kind"] for f in checked["failures"]}))
         detail = REPAIR_CHECK_FAILED.format(kinds=kinds)
         return {"repair": repair | {"state": "failed", "detail": detail}}
-    _stamp_repair(checkout, step, tip, checked, scanned)
+    _stamp_repair(checkout, step, tip, checked, scanned, run.identity)
     repair["verification"] = _verify(checkout, run, tip, checked, {"targets": []}, inventory)
     judged = _judged(repair["verification"])
     if judged is not None:
@@ -1606,7 +1650,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
         return _hold(checkout, run, entry, unit, lease, "agent step")
 
     checked = _check(checkout, run, built_on, targets, unit=unit)
-    _stamp(checkout, entry, step, built_on, checked, state.scanned)
+    _stamp(checkout, entry, step, built_on, checked, state.scanned, run.identity)
     entry["check"] = checked
     if checked["result"] != check.PASSED:
         return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
@@ -1662,7 +1706,7 @@ def _carry(
     for i, (commit, old) in enumerate(zip(group.commits, olds, strict=True)):
         if i:
             below = _git("rev-parse", "HEAD", cwd=checkout).strip()
-        if not _picked(checkout, commit):
+        if not _picked(checkout, commit, run.identity):
             _start(checkout, built_on)
             return None
         head = _git("rev-parse", "HEAD", cwd=checkout).strip()
@@ -1680,6 +1724,7 @@ def _carry(
                 unit["reasons"],
                 old["derived"],
                 old["review"],
+                identity=run.identity,
             )
     entry = entry | {"built_on": built_on, "steps": steps}
     # Judged by the copy-back's rules before the check, with the derived targets its trailers
@@ -1708,7 +1753,7 @@ def _carry(
         _start(checkout, built_on)
         return None
     entry["check"] = checked
-    _stamp(checkout, entry, steps[-1], below, checked, state.scanned)
+    _stamp(checkout, entry, steps[-1], below, checked, state.scanned, run.identity)
     inventory, _ = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
     entry["verification"] = _verify(checkout, run, built_on, checked, unit, inventory)
     verified = entry["verification"]
@@ -1773,10 +1818,11 @@ def _file_of(by_id: dict[str, dict[str, Any]], dependency: str) -> str | None:
     return (by_id.get(dependency) or {}).get("location", {}).get("file")
 
 
-def _picked(checkout: Path, commit: str) -> bool:
-    """Pick a commit onto the checkout's HEAD, as the system; False when it doesn't apply
-    cleanly or comes out empty, with the pick abandoned."""
-    name, email = branch.IDENTITY
+def _picked(checkout: Path, commit: str, identity: tuple[str, str]) -> bool:
+    """Pick a commit onto the checkout's HEAD, committed as `identity`; False when it doesn't
+    apply cleanly or comes out empty, with the pick abandoned. The pick keeps the commit's
+    author until it is stamped (`integration_branch.stamp`)."""
+    name, email = identity
     try:
         _git(
             "-c",
@@ -1941,7 +1987,7 @@ def _repair(
     below = _git("rev-parse", "HEAD^", cwd=checkout).strip()
     targets = _targets(unit)
     checked = _check(checkout, run, built_on, targets, unit=unit)
-    _stamp(checkout, entry, step, below, checked, state.scanned)
+    _stamp(checkout, entry, step, below, checked, state.scanned, run.identity)
     entry["check"] = checked
     entry.pop("verification", None)
     if checked["result"] != check.PASSED:
@@ -2024,6 +2070,7 @@ def _stamp(
     below: str,
     checked: dict[str, Any],
     scanned: str,
+    identity: tuple[str, str],
 ) -> None:
     """Stamp the step's commit with the integration branch's trailers, from its check."""
     integration_branch.stamp(
@@ -2036,6 +2083,7 @@ def _stamp(
         entry["reasons"],
         checked["derived_targets"],
         review(entry | {"check": checked}),
+        identity=identity,
     )
 
 
@@ -2305,6 +2353,7 @@ def _mark(
             entry["outcome"],
             checks=checks,
             category=category,
+            identity=run.identity,
         )
         run.push(checkout, branch_name(entry["name"]), made, lease)
     except marker.MarkerError as error:
@@ -2421,7 +2470,7 @@ def record(
         "schema_version": RECORD_VERSION,
         "scan": {"path": scan_path, "commit": scan["subject"]["commit"]},
         "subject": {"repository": run.fork.subject},
-        "fork": {"account": run.fork.account, "repository": run.fork.repository},
+        "fork": _fork_record(run),
         "prepared_at": prepared_at,
         "date": {"value": scan["selection"]["date"], "source": date_source},
         "tools": tools(run),
@@ -2439,6 +2488,14 @@ def record(
         "closed_prs": [],
         "prs_not_closed": [],
     }
+
+
+def _fork_record(run: Run) -> dict[str, Any]:
+    """The fork as the record lists it, with the commit identity once the guard read it."""
+    fork: dict[str, Any] = {"account": run.fork.account, "repository": run.fork.repository}
+    if run._identity is not None:
+        fork["commit_identity"] = {"name": run._identity[0], "email": run._identity[1]}
+    return fork
 
 
 def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:

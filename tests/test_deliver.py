@@ -17,6 +17,8 @@ from sdlc.subject import Revision, checkout
 SUBJECT = "alanta/demo"
 ACCOUNT = "alanta-factory"
 FORK = f"{ACCOUNT}/demo"
+# The machine account's commit identity, as the fake GitHub's GET /user gives it.
+IDENTITY = (ACCOUNT, f"4242+{ACCOUNT}@users.noreply.github.com")
 TOKEN = "ghp_machine-token-value-for-tests"  # noqa: S105 - a fake
 TARGETS = [{"dependency": "dockerfile:Dockerfile:python", "current": "3.12", "version": "3.15"}]
 API = "https://api.github.com"
@@ -400,6 +402,8 @@ class FakeGitHub:
         self.job_logs: dict[int, str] = {}
         # The dispatches the machine account made: (workflow, ref, inputs).
         self.dispatches: list[tuple[str, str, dict]] = []
+        # The machine token's user, as GitHub answers for it.
+        self.user: dict = {"login": ACCOUNT, "id": 4242}
 
     def add(
         self,
@@ -585,6 +589,8 @@ class FakeGitHub:
             return Response(204, {}, b"")
         if method == "GET" and path == f"/repos/{FORK}":
             return ok(self.fork)
+        if method == "GET" and path == "/user":
+            return ok(self.user)
         if method == "GET" and path == f"/repos/{FORK}/actions/permissions":
             headers = {} if self.scopes is None else {"x-oauth-scopes": self.scopes}
             return Response(200, headers, json.dumps(self.actions).encode())
@@ -675,6 +681,42 @@ def test_verify_refuses_what_isnt_the_accounts_fork_of_the_subject(change, why):
     github.fork = github.fork | change
     with pytest.raises(deliver.DeliveryError, match=why):
         verified(github)
+
+
+def test_the_commit_identity_is_the_machine_accounts_noreply_address():
+    """The id comes from GitHub, so that GitHub links the address to the account."""
+    github = FakeGitHub()
+    github.user = {"login": "Alanta-Factory", "id": 98765, "email": "private@example.com"}
+    identity = deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
+    assert identity == ("Alanta-Factory", "98765+Alanta-Factory@users.noreply.github.com")
+    assert [(m, u) for m, u, _ in github.calls] == [("GET", f"{API}/user")]
+
+
+@pytest.mark.parametrize(
+    ("user", "error", "why"),
+    [
+        ({"login": "someone", "id": 1}, deliver.WrongAccount, "is someone's, not alanta-factory"),
+        ({"login": ACCOUNT}, deliver.DeliveryError, "doesn't give the machine account's id"),
+        ({"login": ACCOUNT, "id": "1"}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"login": ACCOUNT, "id": True}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"login": ACCOUNT, "id": 0}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"id": 1}, deliver.DeliveryError, "doesn't give the machine token's login"),
+        ({"login": "a b", "id": 1}, deliver.DeliveryError, "doesn't give the machine token's"),
+        ([], deliver.DeliveryError, "isn't an object"),
+    ],
+)
+def test_a_commit_identity_github_doesnt_give_is_refused(user, error, why):
+    github = FakeGitHub()
+    github.user = user
+    with pytest.raises(error, match=why):
+        deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
+
+
+def test_an_unreadable_user_gives_no_commit_identity():
+    github = FakeGitHub()
+    github.fail["GET"] = Response(401, {}, b'{"message": "Bad credentials"}')
+    with pytest.raises(deliver.DeliveryError, match="answered 401 to GET /user"):
+        deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
 
 
 def ensure(github, title="Update docker-minor-patch", body="body\n"):

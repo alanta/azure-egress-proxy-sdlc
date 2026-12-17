@@ -32,6 +32,20 @@ Every commit of a unit's change on the integration branch SHALL carry the unit's
 - **WHEN** `sdlc/integration` has a commit without the trailers
 - **THEN** the branch is unreadable, and it is rebuilt from the scanned commit
 
+### Requirement: Commit as the machine account
+
+Every commit the run makes on the fork's branches SHALL be authored and committed as the machine account: its login and its GitHub noreply address, `<id>+<login>@users.noreply.github.com`, with the id read from GitHub for the machine token at run time. When the token's account isn't the fork's, or GitHub's answer doesn't give its login and id, the run SHALL push nothing, as for a guard setting that isn't met. A carried commit SHALL be stamped again as the machine account, and a group found with commits by any other identity SHALL NOT be kept.
+
+#### Scenario: A group made with an unattributed identity
+
+- **WHEN** a run finds `go-proxy`'s group for the same scanned commit, made with an address GitHub links to no account
+- **THEN** the group is built again, and the commits pushed to `sdlc/integration`, and from there to `sdlc/release`, are authored and committed as the machine account
+
+#### Scenario: The token is another account's
+
+- **WHEN** GitHub gives the machine token's login as another account than the fork's
+- **THEN** nothing is pushed, and the guard's problem names the commit identity
+
 ### Requirement: Leave out a unit that fails and go on
 
 A unit whose apply, check or verification fails after its one repair, or that can't be repaired, SHALL be left out of the integration. The next unit SHALL be built on the state without it. A unit left out for a definite failure SHALL get an empty marker commit on the scanned commit in its own branch `sdlc/<unit>`, recording its outcome, its targets and reasons, and whether a repair was spent. A unit left out for an unknown or transient result SHALL get no marker.
@@ -48,7 +62,7 @@ A unit whose apply, check or verification fails after its one repair, or that ca
 
 ### Requirement: Keep or carry what still holds
 
-When the integration branch exists for the same scanned commit, the run SHALL keep, from the bottom, each group that is the next candidate's, with the same targets and reasons, sits on the integration's state so far, and was judged by the current version of the gate rules, without checking or verifying it again, and build the rest. When `main` has moved, each candidate with a group of the same unit, targets and reasons on the old branch, judged by the current version of the gate rules, SHALL be carried: its commits applied onto the state so far, its agent steps judged again by the agent's containment rules, then checked and verified as a new change. A unit that can't be carried SHALL be built from scratch. The branch SHALL be pushed only when it differs from the fork's.
+When the integration branch exists for the same scanned commit, the run SHALL keep, from the bottom, each group that is the next candidate's, with the same targets and reasons, sits on the integration's state so far, was judged by the current version of the gate rules, and whose commits were all authored and committed as the machine account, without checking or verifying it again, and build the rest. When `main` has moved, each candidate with a group of the same unit, targets and reasons on the old branch, judged by the current version of the gate rules, SHALL be carried: its commits applied onto the state so far, its agent steps judged again by the agent's containment rules, then checked and verified as a new change. A unit that can't be carried SHALL be built from scratch. The branch SHALL be pushed only when it differs from the fork's.
 
 #### Scenario: Nothing changed
 

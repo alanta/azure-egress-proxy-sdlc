@@ -100,6 +100,8 @@ class Group:
     derived: list[dict[str, Any]]  # of the change as it stands at the group's top
     review: list[dict[str, Any]]  # of the change as it stands at the group's top
     rules: int | None = None  # the gate rules' version all its commits name, else None
+    # The (name, email) of each of its commits' authors and committers.
+    identities: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def top(self) -> str:
@@ -418,7 +420,16 @@ def _group(checkout: Path, commits: list[tuple[str, dict[str, Any]]]) -> Group:
         derived=top["derived"],
         review=top["review"],
         rules=top["rules"] if all(p["rules"] == top["rules"] for _, p in commits) else None,
+        identities=frozenset(i for c, _ in commits for i in _identities(checkout, c)),
     )
+
+
+def _identities(checkout: Path, commit: str) -> tuple[tuple[str, str], tuple[str, str]]:
+    """The commit's author and committer, each as (name, email)."""
+    author_name, author_email, name, email = _git(
+        "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce", commit, cwd=checkout
+    ).split("\0")
+    return (author_name, author_email), (name, email.rstrip("\n"))
 
 
 def stamp(
@@ -431,15 +442,17 @@ def stamp(
     reasons: list[str],
     derived: list[dict[str, Any]],
     review: list[dict[str, Any]],
+    *,
+    identity: tuple[str, str],
 ) -> str:
     """Rewrite the message of the checkout's HEAD, a step just committed for the unit on
     `built_on`, with the integration branch's trailers: the unit, the scanned commit `base`,
     and the derived targets and review reasons of the change as it stands, from the host's own
-    check. Its subject line and tree stay as they are; its author and committer become the
-    system's. A unit's repair is its last step, so the change carries a repair exactly when
-    this step is one. Returns the new HEAD. Raises IntegrationError when HEAD isn't a commit
-    on `built_on` that changes something, the step or the values aren't what the record
-    accepts, or git can't amend the commit."""
+    check. Its subject line and tree stay as they are; its author and committer become
+    `identity`, the machine account (`Run.identity`). A unit's repair is its last step, so
+    the change carries a repair exactly when this step is one. Returns the new HEAD. Raises
+    IntegrationError when HEAD isn't a commit on `built_on` that changes something, the step
+    or the values aren't what the record accepts, or git can't amend the commit."""
     recorded = {k: v for k, v in step.items() if k not in NOT_RECORDED}
     if not _valid(recorded | {"this_run": False, "changed_files": ["x"]}, "step"):
         raise IntegrationError("not a step the prepare record accepts")
@@ -464,7 +477,7 @@ def stamp(
         text = message(subject, unit, step, base, targets, reasons, repair, derived, review)
     except (ValueError, KeyError, TypeError) as error:
         raise IntegrationError(f"the commit can't be stamped: {error}") from error
-    name, email = branch.IDENTITY
+    name, email = identity
     try:
         _git(
             "-c",
