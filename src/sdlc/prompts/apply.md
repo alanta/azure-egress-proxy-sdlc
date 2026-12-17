@@ -20,7 +20,9 @@ How to work:
    system runs the same commands again itself after you stop, in a sandbox of its own: only
    their result counts, never what you say about them.
 5. Stop when the targets are at their versions and what you changed builds, or when you find
-   you can't get there. Leave your changes in the working tree.
+   you can't get there. Leave your changes in the working tree, and nothing a build or a test
+   wrote: build to `/dev/null` (`go build -o /dev/null ./...`), and remove any binary or other
+   output you made. A file you leave that the unit doesn't need refuses the change.
 
 Rules, which a deterministic check enforces after you finish. Breaking one makes the whole
 change fail, so stop rather than break one:

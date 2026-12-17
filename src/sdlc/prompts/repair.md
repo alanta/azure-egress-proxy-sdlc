@@ -29,7 +29,9 @@ How to work:
    their result counts, never what you say about them.
 4. Stop when what you changed builds and its tests pass, or when you find you can't get
    there, or the fix would break one of the rules below. Leave your changes in the working
-   tree.
+   tree, and nothing a build or a test wrote: build to `/dev/null` (`go build -o /dev/null
+   ./...`), and remove any binary or other output you made. A file you leave that the change
+   doesn't need refuses it.
 
 Rules, which a deterministic check enforces after you finish. Breaking one makes the whole
 repair fail, so stop rather than break one:
