@@ -812,3 +812,20 @@ def test_release_pr_ci_that_cant_be_read_is_unknown(repos, checked, verifier):
     assert found["state"] == "unknown" and found["head"] == tip
     assert found["reason"].startswith("The commit's workflow runs couldn't be read")
     assert again["release_pr"]["action"] == "kept"
+
+
+def test_a_readable_failure_on_the_subject_for_the_tip_opens_no_release_pr(
+    repos, checked, verifier
+):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)["integration"]["tip"]
+    ci_passes(github, tip)
+    github.workflow_runs.append(release(tip, status="completed", conclusion="success"))
+    github.jobs[7] = [{"name": "build", "conclusion": "success"}]
+    # Check runs belong to the commit: an earlier PR's failure there counts before opening.
+    github.check_runs[(SUBJECT, tip)] = [check_run("CI result", "failure", number=1)]
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["integration"]["releasable"]["value"] is False
+    assert record["release_pr"]["action"] == "none" and "ci" not in record["release_pr"]
+    assert not [w for w in github.writes() if w[1].endswith(f"/repos/{SUBJECT}/pulls")]

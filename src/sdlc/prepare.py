@@ -652,16 +652,21 @@ def prepare_units(
             found: Any = release.open_release_pr(run)
         except deliver.DeliveryError as error:
             found = error  # recorded as the release PR's failure
-        release_ci = _release_ci(run, found)
-        integration["releasable"] = releasable(integration, release_ci)
+        read = _release_ci(run, found, integration)
+        integration["releasable"] = releasable(integration, read.get(integration["tip"]))
         run.release_pr = release.deliver_release(
             checkout, run, entries, integration, escalations(entries, integration["guard"]), found
         )
-        run.release_pr = _with_release_ci(run, run.release_pr, release_ci)
     except Exception as error:  # recorded for the release PR, and the run fails
         run.unexpected.append(release.NAME)
         detail = f"an unexpected error: {type(error).__name__}"
         run.release_pr = {"action": "failed", "error": detail}
+    else:
+        try:
+            pr_head = release.head_of(found) if isinstance(found, dict) else None
+            run.release_pr = _with_release_ci(run, run.release_pr, pr_head, read)
+        except Exception:  # what was delivered stays recorded, and the run fails
+            run.unexpected.append(release.NAME)
     return integration
 
 
@@ -1315,32 +1320,41 @@ def _classified(run: Run, read: dict[str, Any]) -> dict[str, Any]:
     return fork_ci.classify(read, base)
 
 
-def _release_ci(run: Run, found: Any) -> dict[str, Any] | None:
-    """The open release PR's CI on the subject, on its head, read with the read-only token and
-    classified against the scanned commit's CI like the integration's (decision 9). None when
-    no release PR is open, or its head isn't known."""
+def _release_ci(run: Run, found: Any, integration: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The release PR's CI on the subject, by commit, read with the read-only token and
+    classified against the scanned commit's CI like the integration's (decision 9): on the
+    open release PR's head, and on the integration's tip when that tip is releasable without it
+    and may be pushed to the PR, since check runs belong to a commit and the tip may have some
+    already. Nothing when no release PR is open, or its head isn't known, and the tip can't be
+    delivered."""
+    heads = []
     head = release.head_of(found) if isinstance(found, dict) else None
-    if head is None:
-        return None
+    if head is not None:
+        heads.append(head)
+    tip = integration["tip"]
+    if not isinstance(found, deliver.DeliveryError) and integration["releasable"]["value"]:
+        heads.append(tip)
+    return {h: _subject_ci(run, h) for h in dict.fromkeys(heads)}
+
+
+def _subject_ci(run: Run, head: str) -> dict[str, Any]:
     read, _, _ = fork_ci.read_ci(run.fork.subject, head, run.read_token, get=run.get)
     return _classified(run, read)
 
 
 def _with_release_ci(
-    run: Run, release_pr: dict[str, Any], release_ci: dict[str, Any] | None
+    run: Run, release_pr: dict[str, Any], pr_head: str | None, read: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     """The record's `release_pr` with its CI on the subject on the PR's head: as read before
-    delivery when the head is still the same, else read again for the head delivery pushed. A
-    closed PR, or none, has none."""
+    delivery for that head, else read for the head delivery pushed. A closed PR, or none, has
+    none, nor has a kept PR whose head isn't known."""
     if release_pr["action"] not in ("kept", "opened", "updated"):
         return release_pr
-    head = release_pr.get("head") or (release_ci or {}).get("head")
+    # Kept: its head is the open PR's, read before delivery, when it was known.
+    head = release_pr.get("head") or pr_head
     if head is None:
         return release_pr
-    if release_ci is None or release_ci["head"] != head:
-        read, _, _ = fork_ci.read_ci(run.fork.subject, head, run.read_token, get=run.get)
-        release_ci = _classified(run, read)
-    return release_pr | {"ci": release_ci}
+    return release_pr | {"ci": read.get(head) or _subject_ci(run, head)}
 
 
 def _fork_pr(run: Run, *, renew: bool = False) -> dict[str, Any]:
