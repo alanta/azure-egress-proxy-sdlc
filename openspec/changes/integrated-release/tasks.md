@@ -230,7 +230,14 @@ Every task that changes logic gets a read-only review round after its implementa
   - one release PR opens on the scratch repository once both passed, and a further run changes nothing;
   - with a unit made to fail verification by hand, it is left out with a marker and the rest still reach the release PR;
   - closing the release PR as the maintainer declines its units on the next run.
-  - Not met yet. Five runs on `5b53cc3` with `--date 2027-01-04` and the trial policy, on 17-Dec-2026, until the fifth changed nothing: the guard passed every time; 9 units were integrated in order on `sdlc/integration`, each verified locally; the subject's CI ran on the fork through the PR inside it. The scanned commit already fails "Scan proxy module for reachable vulnerabilities", which blocks every release (decision 9), and `go-proxy`, the only unit that fixes it, is left out by #78, so the integration is never releasable and no release PR opens. The agent spent $0.43 over the five runs. Also found: #77 (the trial verification policy names a script the scratch repository lacks, so the runs after the first went without `--trial-verify`) and #79 (`smokescreen`'s agent change refused).
+  - Not met yet: the close and the hand-made verification failure are still to do. Runs on `5b53cc3` with `--date 2027-01-04` and the trial policy, on 17-Dec-2026, without `--trial-verify` (#77). The guard passed on every run.
+    - The first five runs integrated 9 units. The scanned commit already fails "Scan proxy module for reachable vulnerabilities", which blocks every release (decision 9), and `go-proxy`, the only unit that fixes it, was left out by #78.
+    - With #78 fixed (the check accepts `x/crypto` at `v0.60.0`, which `x/net` `v0.64.0` requires, as a raised target for review), runs 6 to 9 found:
+      - #80: the agent left a `go build` binary, so its change was refused. The prompts now ask it not to.
+      - The applier's `go mod tidy` didn't follow a `go 1.27.5` that an earlier unit raised to. Fixed.
+      - #81: after the gate rules bump, a cap below the number of agent units on the branch kept the push `left`. Runs 7 to 9 used `--max-agent-units`.
+    - Run 9 pushed 12 units. On the fork, CI passed, the vulnerability scan included. Run 10 dispatched the release dry run, which passed. Run 11 opened release PR [alanta/azure-egress-proxy-scratch#30](https://github.com/alanta/azure-egress-proxy-scratch/pull/30) on tip `2561f9a`. Run 12 changed nothing: the PR was kept, no push, no agent spend.
+    - The agent spent $1.17 over runs 1 to 12. `smokescreen` is still left out (#79).
 - [ ] 10.2 Run `sdlc prepare` against the subject's `main` with the trial policy and the trial verification policy, and again until the integration is releasable or stops changing. Approve the release PR's CI if it awaits approval. Verify that:
   - the integration holds `go-proxy`, verified locally with the record naming the Go version, and any batch units in the window;
   - the subject's CI and the release dry run passed on the fork;
