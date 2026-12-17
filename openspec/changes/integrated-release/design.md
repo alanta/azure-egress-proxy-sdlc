@@ -332,7 +332,7 @@ The five NuGet security fixes on the subject, Aspire.\*, MessagePack and Microso
 
 The validator rejects a `held` unit without its escalation, a `verify_failed` unit without a failed verification, a `verify_unknown` or `refusals_unknown` unit with a marker, a `refusals_unknown` unit without an agent step of this run whose refused hosts are unknown, a `ci_failed` unit without the search that found it, and a releasable integration without a passed CI and dry run. Earlier versions stay readable.
 
-**Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used.
+**Moving from the unit PRs.** On its first run, the system closes every open PR from its `sdlc/<unit>` branches, with a comment that names the release PR when there is one, or says the units now go through the integration branch. #139 to #142 are already closed. `sdlc prepare` gains `--date <YYYY-MM-DD>`, standing in for the scan's date in selection, so a run on the scratch repository can be inside the batch window; the record names the date used. Release ages are still measured against the earlier of the two dates, so the option never makes a release old enough sooner.
 
 ### 15. Evidence comes from code, not from the agent
 

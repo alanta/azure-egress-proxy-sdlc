@@ -102,8 +102,13 @@ class _Fix:
         return {c["version"] for c in self.reaching}
 
 
-def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any]:
-    """The units to prepare for the scanned revision, and what can't be prepared.
+def select(
+    record: dict[str, Any], policy: Policy, today: date, *, scanned: date | None = None
+) -> dict[str, Any]:
+    """The units to prepare for the scanned revision, and what can't be prepared, as on
+    `today`. Given the scan's own date, `scanned`, for a `today` that stands in for it
+    (`sdlc prepare --date`), release ages are measured against the earlier of the two, so that
+    another date moves the batch window but never makes a release old enough sooner.
 
     The policy's holds and groups are read from the record, where the scan recorded them per
     candidate, so the policy is only checked to be the one the record names.
@@ -121,14 +126,15 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
     fixes = _security_fixes(record, entries, candidates, not_prepared)
     scopes = scope.scopes(record["inventory"], record["gaps"])
     # A lifecycle unit takes over the security fixes of its dependencies, so it goes first.
-    units = _lifecycle_units(record, entries, candidates, fixes, today, not_prepared)
-    units += _security_units(fixes, entries, today)
+    aged = today if scanned is None else min(today, scanned)
+    units = _lifecycle_units(record, entries, candidates, fixes, aged, not_prepared)
+    units += _security_units(fixes, entries, aged)
     units = _merged(units, scopes)
     in_units = {t["dependency"] for unit in units for t in unit["targets"]}
     # A security reason that is only reported doesn't keep its dependency out of the batch,
     # but its batch unit names the report.
     open_reports = [r for r in not_prepared if r["reason"] == SECURITY and "dependency" in r]
-    units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared)
+    units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared, aged)
     units = sorted(_reserved(_named(units, scopes), not_prepared), key=_order)
     units = [
         {"name": u["name"], "position": i + 1} | {k: v for k, v in u.items() if k != "name"}
@@ -543,6 +549,7 @@ def _batch_units(
     open_reports: list[dict[str, Any]],
     today: date,
     not_prepared: list[dict[str, Any]],
+    aged: date | None = None,
 ) -> list[dict[str, Any]]:
     """Inside the batch window, every other dependency's newest in-scope candidate, if it is
     old enough, in units by the group the scan recorded for it.
@@ -558,6 +565,7 @@ def _batch_units(
     window = batch_window(today)
     if not window["open"]:
         return []
+    aged = today if aged is None else aged  # what release ages are measured against
     batched: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for dep_id in sorted(candidates):
         if dep_id in in_units:
@@ -566,7 +574,7 @@ def _batch_units(
         if not in_scope:
             continue
         newest = max(in_scope, key=_newness)
-        age = _age(newest, today)
+        age = _age(newest, aged)
         if age is not None and age < MINIMUM_RELEASE_AGE_DAYS:
             ready = datetime.fromisoformat(newest["released_at"]).astimezone(UTC).date()
             ready += timedelta(days=MINIMUM_RELEASE_AGE_DAYS)
@@ -586,7 +594,7 @@ def _batch_units(
             continue
         entry = entries[dep_id]
         key = ("group", newest["group"]) if "group" in newest else ("package", *_package(entry))
-        batched.setdefault(key, []).append(_target(newest, entry, today))
+        batched.setdefault(key, []).append(_target(newest, entry, aged))
 
     units = []
     for key, batch in batched.items():

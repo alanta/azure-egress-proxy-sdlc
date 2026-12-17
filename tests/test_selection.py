@@ -97,8 +97,8 @@ class Record:
         )
         return self
 
-    def select(self, today=OUTSIDE, policy=TRIAL):
-        return select(copy.deepcopy(self.record), policy, today)
+    def select(self, today=OUTSIDE, policy=TRIAL, scanned=None):
+        return select(copy.deepcopy(self.record), policy, today, scanned=scanned)
 
 
 def test_the_same_scan_is_selected_the_same_way_twice():
@@ -817,6 +817,29 @@ def test_a_release_date_after_the_scan_waits_too():
         "1.63.0's release date, 2026-11-05, is after the scan's date, so it waits for the next "
         "window, which opens on 2026-12-01."
     )
+
+
+def test_another_date_moves_the_window_but_doesnt_age_a_release():
+    # Selected as on the third, from a scan on 25 October: the window is open, but ages are
+    # measured against the scan's date, the earlier one. On it, the release of 1 November
+    # lies a week ahead, so it waits; the one of 14 October is 11 days old, and is batched.
+    scanned = date(2026, 10, 25)
+    young = outdated(
+        AZURE_CORE, "1.62.0", ("minor", "1.63.0", {"released_at": DAYS_BEFORE_THIRD[2]})
+    )
+    selection = young.select(THIRD, scanned=scanned)
+    assert selection["date"] == "2026-11-03" and selection["batch_window"]["open"]
+    assert selection["units"] == []
+    [waiting] = reports(selection, "waiting")
+    assert waiting["age_days"] == -7
+    old = outdated(
+        AZURE_CORE, "1.62.0", ("minor", "1.63.0", {"released_at": DAYS_BEFORE_THIRD[20]})
+    )
+    [unit] = old.select(THIRD, scanned=scanned)["units"]
+    assert unit["targets"][0]["age_days"] == 11
+    # A date before the scan's measures against itself.
+    [unit] = old.select(THIRD, scanned=date(2026, 11, 20))["units"]
+    assert unit["targets"][0]["age_days"] == 20
 
 
 def test_a_candidate_old_enough_later_in_this_window_doesnt_wait_for_the_next():

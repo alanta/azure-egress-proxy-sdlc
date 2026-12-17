@@ -665,8 +665,8 @@ def test_a_selection_failing_the_schema_fails_the_scan_without_a_report(
 
     real = cli.selection.select
 
-    def malformed(*args):
-        selection = real(*args)
+    def malformed(*args, **kw):
+        selection = real(*args, **kw)
         selection["units"][0]["reasons"] = ["urgent"]
         return selection
 
@@ -711,7 +711,7 @@ def test_a_selection_that_crashes_keeps_the_record_without_one(
 ):
     from sdlc import cli
 
-    def crash(*args):
+    def crash(*args, **kw):
         raise KeyError("fix_reached_by")
 
     monkeypatch.setattr(cli.selection, "select", crash)

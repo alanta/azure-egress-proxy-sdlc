@@ -319,8 +319,8 @@ def prepare_units(
 def run_scan(
     repository: str, ref: str, trial_policy: Path | None, out: Path, on: date | None = None
 ) -> Scanned:
-    """Scan the subject and select its units, as on `on` when given, else on the scan's date."""
-    """The scan's exit code, and the record's path and content when it was written."""
+    """Scan the subject and select its units, as on `on` when given, else on the scan's date;
+    return the scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
         print(f"{repository}@{ref} is {revision.commit}")
@@ -442,10 +442,9 @@ def run_scan(
     problems = assembled_problems(record)
     if not problems:
         try:
+            scan_day = datetime.fromisoformat(looked_up_at).astimezone(UTC).date()
             record["selection"] = selection.select(
-                record,
-                subject_policy,
-                on or datetime.fromisoformat(looked_up_at).astimezone(UTC).date(),
+                record, subject_policy, on or scan_day, scanned=scan_day if on else None
             )
             if on is not None:
                 record["selection"]["date_source"] = "option"
