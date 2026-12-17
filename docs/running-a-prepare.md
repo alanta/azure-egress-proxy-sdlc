@@ -248,7 +248,7 @@ prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
 The run directory is `<out>/<owner>/<name>/<commit>/<UTC time>/`, with the time as `YYYYMMDDTHHMMSSZ`. To find the newest run of the subject:
 
 ```bash
-ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1
+ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1   # for the scratch repository, use azure-egress-proxy-scratch
 ```
 
 (`sort` on the time, as the commits differ.) Runs without a prepare (a scan alone) are there too: check that the directory holds `prepare.json`.
@@ -272,7 +272,7 @@ Nothing is written when an error stops the run before the first unit is reached;
 
 ## Reading `prepare.md`
 
-- **Summary:** how many units were selected, and a count per outcome.
+- **Summary:** how many units were selected, and a count per outcome, in the words of the table under "What to do with each outcome" (for example "left out, verification failed" is `verify_failed`, "left out, CI failed" is `ci_failed`). The header names the verification policy used (the trial file or the subject's) and the date used; a spent agent budget shows that the agent was given units, so `--max-agent-units 0` can be told from the report.
 - **Integration:** where the run stands. Read it first.
   - *Branch*, *Tip* and the scanned commit; how the branch was found (`built on an earlier scanned commit` means `main` moved and the branch was rebuilt);
   - *Guard*: passed, or the settings that differ;
@@ -306,7 +306,9 @@ An unknown is reported as unknown: a CI state, a PR list or a proxy log that cou
 | `held` | An escalation holds it out of the release (see [Escalations](#escalations)). | Resolve the escalation outside the factory. |
 | `closed_by_maintainer` | The release PR was closed without merging for the same units and targets. | Nothing: the system respects it. Reopen the PR to take it back. |
 
-A `[needs review]` unit stays in the release. Read it as you would a change from a stranger.
+A unit with *Needs review* reasons stays in the release. The reasons: `agent` (the agent made part of the change), breaking, a Go directive raise, a pseudo-version target (no tagged release reaches the fix), a path the diff policy flags (such as workflows or scripts), and modules added transitively ("review: supply chain"). Read such a unit as you would a change from a stranger.
+
+A report of a large run is long: find the sections with `grep -n '^## \|^### ' prepare.md`. CI of the tip that is `unknown` with no check runs means GitHub hasn't started it yet (or the fork's workflows aren't active, see the guard); run again after a few minutes, and check the fork's Actions tab if it stays so.
 
 ## Undoing and unblocking
 
