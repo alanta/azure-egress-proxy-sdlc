@@ -281,22 +281,43 @@ CLOSING_COMMENT = (
 )
 
 
+def open_release_pr(run: Any) -> dict[str, Any] | None:
+    """GitHub's answer for the open release PR, or None when there is none. Raises
+    DeliveryError when the answer doesn't say."""
+    return deliver.open_pr_from(run.fork, run.base, BRANCH, run.machine_token, send=run.send)
+
+
+def head_of(found: dict[str, Any]) -> str | None:
+    """An open release PR's head commit, as GitHub's answer gives it, or None."""
+    head = deliver._at(found, "head", "sha")
+    return head if isinstance(head, str) and COMMIT.match(head) else None
+
+
+# `deliver_release` reads the open release PR itself unless it is given what was read.
+_READ = object()
+
+
 def deliver_release(
     checkout: Path,
     run: Any,
     units: list[dict[str, Any]],
     integration: dict[str, Any],
     escalations: list[dict[str, Any]],
+    found: Any = _READ,
 ) -> dict[str, Any]:
     """Open, update, keep or close the release PR, and the record's `release_pr`. A releasable
     tip is pushed to `sdlc/release` and gets the one open release PR, ready for review, unless
     the maintainer closed the last one for the same units and targets. An unreleasable tip
     leaves the open PR as it is, unless none of its units is still selected: then it is
-    closed. Nothing is pushed, opened or closed while the fork's guard isn't met."""
+    closed. Nothing is pushed, opened or closed while the fork's guard isn't met. `found` is
+    the open release PR as `open_release_pr` read it, or the DeliveryError it raised."""
     record = {"units": units, "integration": integration, "escalations": escalations}
     fork = run.fork
     try:
-        found = deliver.open_pr_from(fork, run.base, BRANCH, run.machine_token, send=run.send)
+        if found is _READ:
+            found = open_release_pr(run)
+        if isinstance(found, deliver.DeliveryError):
+            raise found
         pr = None if found is None else deliver.pr_link(fork.subject, deliver._number(found))
     except deliver.DeliveryError as error:
         return _failed(f"the open release PR couldn't be read: {error}", run)

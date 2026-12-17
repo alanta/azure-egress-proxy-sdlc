@@ -73,6 +73,17 @@ def releasable(record):
     return record
 
 
+# The release PR's CI on the subject while its workflow runs await approval.
+PENDING_RELEASE_CI = {
+    "state": "pending",
+    "head": TIP,
+    "check_runs": [],
+    "awaiting_approval": True,
+    "reason": "awaiting approval",
+    "failed_checks": [],
+}
+
+
 def test_valid_record_passes(record):
     assert validate(record) == []
 
@@ -675,6 +686,25 @@ def a_permissions_escalation(r):
             "a release PR on another commit than the tip",
             lambda r: releasable(r)["release_pr"].update(head="9" * 40),
             "$.release_pr.head: not the integration's tip",
+        ),
+        (
+            "CI on the subject for a release PR that was closed",
+            lambda r: r.update(
+                release_pr={
+                    "action": "closed",
+                    "pr": r["release_pr"]["pr"],
+                    "reason": "gone",
+                    "ci": PENDING_RELEASE_CI,
+                }
+            ),
+            "$.release_pr.ci: only an open release PR has CI on the subject",
+        ),
+        (
+            "CI on the subject of another commit than the release PR's head",
+            lambda r: releasable(r)["release_pr"].update(
+                ci=PENDING_RELEASE_CI | {"head": "9" * 40}
+            ),
+            "$.release_pr.ci.head: not the release PR's head",
         ),
         (
             "spending that isn't the steps' costs",

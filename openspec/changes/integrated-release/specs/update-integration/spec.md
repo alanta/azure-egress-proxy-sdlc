@@ -156,12 +156,17 @@ Every result a decision rests on, a change's check, its local verification, the 
 
 ### Requirement: Decide when the integration is releasable
 
-The integration SHALL be releasable only when it holds at least one unit, every check on its tip on the fork is complete and none failed, the release dry run on its tip succeeded, and no failure blocks the release. Anything unknown or pending SHALL make it not releasable, and the record SHALL say what it waits for.
+The integration SHALL be releasable only when it holds at least one unit, every check on its tip on the fork is complete and none failed, the release dry run on its tip succeeded, no failure blocks the release, and no GitHub Actions check of the open release PR on the subject failed on that same tip. Anything unknown or pending SHALL make it not releasable, and the record SHALL say what it waits for.
 
 #### Scenario: CI passed, dry run pending
 
 - **WHEN** every check on the tip passed and the dry run is still running
 - **THEN** the integration isn't releasable, and the record says it waits for the dry run
+
+#### Scenario: The release PR's CI failed on the tip
+
+- **WHEN** the release PR's head is the integration's tip, and a GitHub Actions check of its CI on the subject failed
+- **THEN** the integration isn't releasable, the record says the release PR's CI failed on the tip, and the release PR is left as it is
 
 #### Scenario: Nothing to release
 

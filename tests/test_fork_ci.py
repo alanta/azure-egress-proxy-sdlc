@@ -708,3 +708,107 @@ def test_a_failed_check_against_its_base_run(base, kind):
     on_base = {"name": "build", "status": "completed", "app": "github-actions"} | base
     found = fork_ci.classify({"state": "failed", "head": "a" * 40, "check_runs": [run]}, [on_base])
     assert found["failed_checks"][0]["base"] == kind
+
+
+# The release PR's CI on the subject (task 10.3, #82).
+
+AIKIDO = {"slug": "aikido-pr-checks"}
+
+
+def opened_release(repo, fork_path, github, verifier):
+    """Run until the integration is releasable and the release PR opens: its record and tip."""
+    tip = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)["integration"]["tip"]
+    ci_passes(github, tip)
+    github.workflow_runs.append(release(tip, status="completed", conclusion="success"))
+    github.jobs[7] = [{"name": "build", "conclusion": "success"}]
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert record["release_pr"]["action"] == "opened"
+    return record, tip
+
+
+def test_the_opened_release_prs_ci_on_the_subject_is_read_for_its_head(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    record, tip = opened_release(repo, fork_path, github, verifier)
+    # Nothing has run on it yet: unknown, never passed.
+    assert record["release_pr"]["ci"] == {
+        "state": "unknown",
+        "head": tip,
+        "check_runs": [],
+        "reason": ci.NO_RUNS,
+        "failed_checks": [],
+    }
+    ci_passes(github, tip, SUBJECT)
+    again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    assert again["release_pr"]["action"] == "kept"
+    assert again["release_pr"]["ci"]["state"] == "passed"
+    assert again["release_pr"]["ci"]["head"] == tip
+    assert again["integration"]["releasable"] == {"value": True, "waits_for": []}
+    shown = prepare_report.render(again)
+    assert f"Its CI on the subject:\n\n- CI: passed on commit {tip}" in shown
+
+
+def test_a_release_pr_failure_is_grouped_against_mains_ci(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    record, tip = opened_release(repo, fork_path, github, verifier)
+    scanned = record["scan"]["commit"]
+    github.check_runs[(SUBJECT, tip)] = [
+        check_run("Lint workflows", "failure", number=1),
+        check_run(GOVULNCHECK, "failure", number=2),
+        check_run("CI result", number=3),
+        check_run("Aikido Security", "failure", number=4, suite=200, app=AIKIDO),
+    ]
+    github.check_runs[(SUBJECT, scanned)] = [
+        check_run("Lint workflows", number=1),
+        check_run(GOVULNCHECK, "failure", number=2),
+    ]
+    pushed = len([c for c in github.calls if c[0] != "GET"])
+    again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = again["release_pr"]["ci"]
+    assert found["state"] == "failed" and found["base"] == {"state": "read"}
+    assert {c["name"]: (c["base"], c["readable"]) for c in found["failed_checks"]} == {
+        "Lint workflows": ("new", True),
+        GOVULNCHECK: ("pre_existing", True),
+        "Aikido Security": ("base_unknown", False),
+    }
+    # A readable failure on the tip counts against it; the PR is kept as it is.
+    assert again["integration"]["releasable"]["value"] is False
+    assert again["integration"]["releasable"]["waits_for"] == [
+        prepare.WAITS_RELEASE_CI.format(checks=f"Lint workflows, {GOVULNCHECK}")
+    ]
+    assert again["release_pr"]["action"] == "kept"
+    assert len([c for c in github.calls if c[0] != "GET"]) == pushed
+    shown = prepare_report.render(again)
+    assert f"- CI: failed on commit {tip}" in shown
+    assert "  - unreadable: Aikido Security (base unknown)" in shown
+    assert f"  - {fork_ci.PRE_EXISTING}: {GOVULNCHECK} (pre existing)" in shown
+
+
+def test_release_pr_ci_awaiting_approval_is_pending(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    _, tip = opened_release(repo, fork_path, github, verifier)
+    github.check_runs[(SUBJECT, tip)] = [
+        check_run("Aikido Security", "failure", number=4, suite=200, app=AIKIDO)
+    ]
+    github.check_suites[(SUBJECT, tip)] = [
+        {"conclusion": "action_required", "app": {"slug": "github-actions"}}
+    ]
+    again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = again["release_pr"]["ci"]
+    assert found["state"] == "pending" and found["awaiting_approval"] is True
+    assert ci.AWAITING_APPROVAL in found["reason"]
+
+
+def test_release_pr_ci_that_cant_be_read_is_unknown(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    _, tip = opened_release(repo, fork_path, github, verifier)
+    ci_passes(github, tip, SUBJECT)
+    github.read_fail[f"/repos/{SUBJECT}/actions/runs"] = Response(403, {}, b'{"message": "no"}')
+    again = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    found = again["release_pr"]["ci"]
+    assert found["state"] == "unknown" and found["head"] == tip
+    assert found["reason"].startswith("The commit's workflow runs couldn't be read")
+    assert again["release_pr"]["action"] == "kept"

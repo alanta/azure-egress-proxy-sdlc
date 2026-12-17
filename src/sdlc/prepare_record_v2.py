@@ -853,6 +853,10 @@ def _release_problems(record: dict[str, Any]) -> list[str]:
         if release["head"] != integration["tip"]:
             problems.append("$.release_pr.head: not the integration's tip")
     if "ci" in release:
+        if release["action"] not in ("kept", "opened", "updated") or "pr" not in release:
+            problems.append("$.release_pr.ci: only an open release PR has CI on the subject")
+        elif "head" in release and release["ci"]["head"] != release["head"]:
+            problems.append("$.release_pr.ci.head: not the release PR's head")
         problems += _ci_problems(release["ci"], "$.release_pr.ci")
         problems += failed_check_problems(release["ci"], "$.release_pr.ci")
     return problems

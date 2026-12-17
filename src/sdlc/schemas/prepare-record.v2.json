@@ -3176,7 +3176,7 @@
         },
         "ci": {
           "$ref": "#/$defs/ci",
-          "description": "The release PR's CI on the subject."
+          "description": "The open release PR's CI on the subject, on its head, read with the read-only token, each failed check classified against the scanned commit's CI. Absent when the PR was closed or none is open."
         }
       },
       "allOf": [

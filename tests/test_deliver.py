@@ -391,6 +391,10 @@ class FakeGitHub:
         # (each with head_sha, event, path, status, conclusion and id), and each run's jobs.
         self.check_runs: dict[tuple[str, str], list[dict]] = {}
         self.workflow_runs: list[dict] = []
+        # The subject's workflow runs, as for the fork, and check suites by repository and
+        # commit.
+        self.subject_workflow_runs: list[dict] = []
+        self.check_suites: dict[tuple[str, str], list[dict]] = {}
         self.jobs: dict[int, list[dict]] = {}
         # A job's log by its id, as the read token gets it: GitHub answers 404 for any other.
         self.job_logs: dict[int, str] = {}
@@ -478,15 +482,17 @@ class FakeGitHub:
             if found:
                 repository, sha, kind = found.groups()
                 if kind == "suites":
-                    return ok({"total_count": 0, "check_suites": []})
+                    suites = self.check_suites.get((repository, sha), [])
+                    return ok({"total_count": len(suites), "check_suites": suites})
                 runs = self.check_runs.get((repository, sha), [])
                 return ok({"total_count": len(runs), "check_runs": runs})
-            if path == f"/repos/{FORK}/actions/runs":
+            if path in (f"/repos/{FORK}/actions/runs", f"/repos/{SUBJECT}/actions/runs"):
                 query = parse_qs(parts.query)
                 assert "event" not in query
+                on_fork = path == f"/repos/{FORK}/actions/runs"
                 runs = [
-                    self.workflow_run(r)
-                    for r in self.workflow_runs
+                    self.workflow_run(r, FORK if on_fork else SUBJECT)
+                    for r in (self.workflow_runs if on_fork else self.subject_workflow_runs)
                     if r["head_sha"] == query["head_sha"][0]
                 ]
                 return ok({"total_count": len(runs), "workflow_runs": runs})
@@ -521,12 +527,12 @@ class FakeGitHub:
 
         return get
 
-    def workflow_run(self, run):
+    def workflow_run(self, run, repository=FORK):
         """A workflow run as GitHub lists it."""
         number = run["id"]
         return {
             "check_suite_id": 9000 + number,
-            "html_url": f"https://github.com/{FORK}/actions/runs/{number}",
+            "html_url": f"https://github.com/{repository}/actions/runs/{number}",
             "conclusion": None,
             "head_branch": "sdlc/integration",
         } | run
@@ -607,7 +613,8 @@ class FakeGitHub:
                 # GitHub filters on the head's owner too, but a test may add others.
                 and (owner == ACCOUNT or pr["head"]["repo"]["owner"]["login"] == owner)
             ]
-            return ok(found)
+            # A PR a test gave no head commit has the fork branch's, as GitHub gives it.
+            return ok([pr if "sha" in pr["head"] else self.view(pr) for pr in found])
         if method == "POST" and path == f"/repos/{SUBJECT}/pulls":
             number = max(self.prs, default=0) + 1
             owner, branch = payload["head"].split(":")

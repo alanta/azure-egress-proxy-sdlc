@@ -45,7 +45,7 @@ The release PR's title SHALL be `[needs review] ` when any change in it needs re
 
 ### Requirement: Compare failed checks with the base's CI
 
-For a failed CI on the integration, the run SHALL read the CI of the scanned commit on the subject, with the read-only credential, using each check name's latest run. Each failed check SHALL be recorded as pre-existing when the same check failed on the base, new when it passed there, and base unknown otherwise; and as readable when it is a GitHub Actions check whose output the system can read, unreadable otherwise. Unreadable base CI SHALL make every failed check base unknown.
+For a failed CI on the integration or on the release PR, the run SHALL read the CI of the scanned commit on the subject, with the read-only credential, using each check name's latest run. Each failed check SHALL be recorded as pre-existing when the same check failed on the base, new when it passed there, and base unknown otherwise; and as readable when it is a GitHub Actions check whose output the system can read, unreadable otherwise. Unreadable base CI SHALL make every failed check base unknown.
 
 #### Scenario: A failure main already has
 
@@ -157,7 +157,7 @@ When the most recent release PR was closed without being merged, and the system 
 
 ### Requirement: Read CI results back
 
-Each run SHALL read the check results of the integration's tip and of the prefix under test from the fork, and the release dry run of the tip, with the read-only credential, the latest run of each check name counting. Each SHALL be recorded as passed, failed, pending or unknown. CI that awaits the maintainer's approval SHALL be recorded as pending, saying so, and SHALL NOT be recorded as passed because other checks passed, nor as failed because another app's check failed. A result that couldn't be read SHALL be recorded as unknown, with the reason, never as passed or pending.
+Each run SHALL read the check results of the integration's tip and of the prefix under test from the fork, the release dry run of the tip, and the check results of the open release PR's head on the subject, with the read-only credential, the latest run of each check name counting. Each SHALL be recorded as passed, failed, pending or unknown. CI that awaits the maintainer's approval SHALL be recorded as pending, saying so, and SHALL NOT be recorded as passed because other checks passed, nor as failed because another app's check failed. A result that couldn't be read SHALL be recorded as unknown, with the reason, never as passed or pending.
 
 #### Scenario: A check is still running
 
@@ -183,6 +183,21 @@ Each run SHALL read the check results of the integration's tip and of the prefix
 
 - **WHEN** reading the fork's checks fails
 - **THEN** the integration's CI is recorded as unknown, with the reason
+
+#### Scenario: The release PR's CI on the subject
+
+- **WHEN** a run keeps, opens or updates the release PR
+- **THEN** the record's release PR has its CI on the subject for the PR's head, passed, failed, pending or unknown, with each failed check classified against the scanned commit's CI, and the report shows it
+
+#### Scenario: The release PR's CI awaits approval
+
+- **WHEN** GitHub holds the workflow runs on the release PR's head until the maintainer approves them
+- **THEN** the release PR's CI is recorded as pending, saying it awaits approval
+
+#### Scenario: The release PR's CI can't be read
+
+- **WHEN** reading the release PR's workflow runs or checks on the subject fails
+- **THEN** the release PR's CI is recorded as unknown, with the reason, never as passed
 
 ### Requirement: Report every unit's outcome
 
