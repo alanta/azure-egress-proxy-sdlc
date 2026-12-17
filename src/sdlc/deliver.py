@@ -1,5 +1,7 @@
-"""Deliver a checked change: push its branch to the machine account's fork, and open or update
-its draft PR on the subject (design decision 6).
+"""Deliver to GitHub: push the units' marker branches and the factory's own branches to the
+machine account's fork, open, close and read PRs, and dispatch a workflow there. The release
+PR is built on these in `release`. The per-unit draft PRs of `end-to-end-update` (`ensure_pr`,
+`title`, `body`) are no longer opened by a run (integrated-release).
 
 Only the machine account's token is used, and only at run time. Git gets it from a credential
 helper given with `-c` for github.com only, which reads it from the environment of the one git
@@ -8,18 +10,19 @@ disk or a log. No other process gets it, or any other token (`subject.child_env`
 the token's value taken out before it is recorded.
 
 What may be pushed is checked in code before git runs (`guard`): one commit, to
-`refs/heads/sdlc/<unit>` of the machine account's own fork of the subject, at the fork's URL;
-never the subject itself, and never the fork's default branch. A push replaces the fork's branch
-only as a lease on the head this run read from it, so a branch that moved in the meantime is
-left alone and the push fails.
+`refs/heads/sdlc/<unit>` or one of the factory's own branches of the machine account's own fork
+of the subject, at the fork's URL; never the subject itself, and never the fork's default
+branch. A push replaces the fork's branch only as a lease on the head this run read from it, so
+a branch that moved in the meantime is left alone and the push fails.
 
-PRs are opened on the subject from `<account>:sdlc/<unit>`, always as drafts. An open PR is
-found by that head, and only its title and body are ever changed: delivery never reopens,
-un-drafts, approves or merges a PR. It closes one only after GitHub confirms that the machine
-account opened it, from the unit's branch on its fork, into the base branch, and that it is
-still open at the head the run read (`close_pr`). The body is rendered from the records with
-the reports' escaping, since names, versions and advisories come from upstream, and is cut to
-stay under GitHub's size limit.
+PRs are opened from a branch of the fork, and only their title and body are ever changed:
+delivery never reopens, un-drafts, approves or merges a PR. It closes a PR on the subject only
+after GitHub confirms that the machine account opened it, from the expected branch on its fork,
+into the base branch, and that it is still open at the head the run read (`close_pr`,
+`close_pr_from`). A PR inside the fork is closed only when its head and base are the expected
+branches of the fork (`close_fork_pr`).
+A body is rendered from the records with the reports' escaping, since names, versions and
+advisories come from upstream, and is cut to stay under GitHub's size limit.
 """
 
 import http.client

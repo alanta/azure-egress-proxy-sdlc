@@ -224,4 +224,4 @@ Each run SHALL produce a prepare record conforming to a versioned schema, and a 
 
 **Reason**: The maintainer ruled that no partial work reaches `main`: units are integrated on the fork, and only a releasable whole is delivered, as one release PR.
 
-**Migration**: "Keep one release PR" and "Title and describe the release PR from the record" replace it. The first run closes the open unit PRs, naming the release PR ("Close PRs whose unit is gone"). Marker commits stay on `sdlc/<unit>`, as `update-integration` says.
+**Migration**: "Keep one release PR" and "Title and describe the release PR from the record" replace it. The open PRs of the units' branches are left as they are, and the record says they weren't closed ("Close PRs whose unit is gone"). Marker commits stay on `sdlc/<unit>`, as `update-integration` says.

@@ -81,7 +81,7 @@ vX.Y.(Z+1)-0.yyyymmddhhmmss-abcdef123456
 
 Each form may end in `+incompatible`. Only Go module versions can be pseudo-versions.
 
-When only a pseudo-version reaches the fix, it is still the target. The target then carries `pseudo_version: true`, and the diff policy marks the change `[needs review]`, with "no tagged release reaches the fix" as the reason. A security fix shouldn't wait for a tag, and a reviewer should see that it pins a commit.
+When only a pseudo-version reaches the fix, it is still the target. The target then carries `pseudo_version: true`, and the diff policy marks the change as needing review, with "no tagged release reaches the fix" as the reason. A security fix shouldn't wait for a tag, and a reviewer should see that it pins a commit.
 
 That reason applies only to a security target, where selection looked for a tag that reaches the fix. A batch or lifecycle target that is a pseudo-version still carries `pseudo_version: true` and still needs review, since it pins a commit, but its reason says so without claiming that no tag reaches a fix. Whoever builds the diff policy's reasons (task 7.1) and the release PR's body (task 8.2) keeps the two apart.
 
@@ -102,7 +102,7 @@ The requiring `go.mod` comes from `go mod download -json` in a sandbox of its ow
 **Order.** Selection orders the units by their most urgent reason (security, then lifecycle, then batch), then by name. The scan record keeps the order, and "Would prepare" shows each unit's position.
 
 **Candidates.** A run's candidates are the selected units in order, minus:
-- units declined by the maintainer (decision 10);
+- units whose PR from before the integration the maintainer closed, for the same targets (`closed_by_maintainer`, decision 14);
 - units with a marker for the same scanned commit, targets and reasons: already attempted, left out or held (decisions 4 and 11);
 - units the run can't give the agent: deferred by `--max-agent-units`, as today, or once the run's spending cap is reached (decision 11). A unit whose group is kept or carried (decision 7) needs no agent, so it stays a candidate;
 - units without an applier (`no_applier_yet`).
@@ -273,7 +273,7 @@ The culprit is left out with outcome `ci_failed` and a marker on `sdlc/<unit>` n
 - the integration has at least one unit;
 - every check on its tip is complete and none failed, on the fork;
 - the release dry run on its tip succeeded;
-- no unit in it is held or declined (they never join, by decision 3).
+- no unit in it is held or closed by the maintainer (they never join, by decision 3).
 
 **Opening and updating.** When the tip is releasable and differs from `sdlc/release`, the run force-pushes the tip to `sdlc/release` and opens one PR from it into the subject's `main`, or updates the open one. The PR is opened ready for review, not as a draft: what it holds has already passed. The run never approves or merges it.
 
@@ -436,7 +436,7 @@ None.
 
 - [One release PR puts every update behind the slowest one] → A unit that fails is left out instead of holding the rest, and a held one is listed, not waited for. The release PR is updated as soon as a new releasable commit exists.
 - [A release takes several runs: push, CI, dry run, then the PR] → Runs are started by hand today. Each run advances what it can, and the record says what it waits for.
-- [A lifecycle reason makes the whole merged unit breaking, so the agent also does its routine security bumps] → More agent work, and always `[needs review]`. Runs will show whether the applier should do the routine part first.
+- [A lifecycle reason makes the whole merged unit breaking, so the agent also does its routine security bumps] → More agent work, and always needs review. Runs will show whether the applier should do the routine part first.
 - [Cherry-picking a carried unit onto a new `main` can give a change that passes the check for the wrong reason] → It is checked and verified as a new change, and CI runs on the result.
 - [A flaky check can make the search blame an innocent unit] → It is retried as soon as `main` moves, and the record names the checks it was blamed for.
 - [The scanned commit is assumed to pass the failing set] → Only checks that aren't `pre_existing` are in it. A `base_unknown` check that actually fails on `main` can make the search blame the first unit; the record shows it, and it is retried on the next `main`.
@@ -452,7 +452,7 @@ None.
 2. The maintainer re-enables Actions on both forks with the guard of decision 8, by the commands documented in `docs/running-a-prepare.md`. Until then, every run finds the guard unmet and pushes nothing.
 3. The factory opens the subject PR for `release.yml`'s snapshot images. The dry run covers the binaries until it merges.
 4. Records move to `scan-record.v4` and the next prepare record version. Older records stay readable.
-5. The first run closes the factory's open unit PRs and builds `sdlc/integration`. Old unit branches stay on the fork; their next marker replaces their content.
+5. The first run builds `sdlc/integration` and leaves the factory's open unit PRs as they are (decision 14). Old unit branches stay on the fork; their next marker replaces their content.
 6. The maintainer can adopt the trial verification policy as `.github/update-verify.json5`. Until then, `--trial-verify` supplies it.
 7. **Rollback:** disable Actions on the fork again and run the previous version. It closes the release PR's units as unknown branches by its own rules; `sdlc/integration`, `sdlc/base`, `sdlc/trial` and `sdlc/release` stay on the fork unused.
 
