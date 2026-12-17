@@ -2145,3 +2145,177 @@ jobs:
 
 def test_lines_inside_multi_line_scalars_are_found():
     assert checking.block_lines(WORKFLOW_BLOCKS) == {7, 8, 9, 10, 13, 15, 16, 19, 20, 23, 27, 28}
+
+
+# Go's version selection raising a target past its planned version (#78): the go-proxy unit of
+# the scratch run of 5b53cc3 planned x/crypto at a pseudo-version, and x/net v0.64.0, which
+# requires x/crypto v0.60.0, took it there.
+X_CRYPTO = f"gomod:{GO_MOD}:golang.org/x/crypto"
+CRYPTO_PSEUDO = "v0.58.1-0.20261009181718-2f1f834330b2"
+NET_GO_MOD = """module golang.org/x/net
+
+go 1.25.0
+
+require (
+\tgolang.org/x/crypto v0.60.0
+\tgolang.org/x/sys v0.50.0
+)
+"""
+
+
+def x_module(name, version):
+    return declared(
+        GO_MOD, f"golang.org/x/{name}", version, manager="gomod", datasource="go", depType="require"
+    )
+
+
+def raise_case(crypto="v0.60.0", net="v0.64.0"):
+    before = inventory(x_module("crypto", "v0.55.0"), x_module("net", "v0.58.0"))
+    after = inventory(x_module("crypto", crypto), x_module("net", net))
+    targets = [
+        target(X_CRYPTO, "v0.55.0", CRYPTO_PSEUDO),
+        target(X_NET, "v0.58.0", "v0.64.0"),
+    ]
+    return before, after, targets
+
+
+class GoMods:
+    """Answers a go.mod by module and version; anything else can't be read."""
+
+    def __init__(self, mods=None, error=None):
+        self.mods = {("golang.org/x/net", "v0.64.0"): NET_GO_MOD} if mods is None else mods
+        self.error = error
+        self.asked = []
+
+    def __call__(self, module, version):
+        self.asked.append((module, version))
+        if self.error:
+            raise Unavailable(self.error)
+        if (module, version) not in self.mods:
+            raise Unavailable(f"no go.mod for {module}@{version}")
+        return self.mods[module, version]
+
+
+FIXES = {X_CRYPTO: (CRYPTO_PSEUDO, "v0.56.0"), X_NET: ("v0.60.0", "v0.64.0")}
+
+
+def raise_checked(crypto="v0.60.0", net="v0.64.0", *, go_mods=None, fixes=FIXES):
+    before, after, targets = raise_case(crypto, net)
+    _, failures, _, _ = compare(before, after, targets)
+    reader = go_mods if go_mods is not None else GoMods()
+    return checking.raised_targets(
+        before, after, targets, failures, checking.GoSelection(fixes, reader)
+    )
+
+
+def test_a_target_gos_version_selection_raised_is_accepted_and_listed():
+    failures, raised = raise_checked()
+    assert failures == []
+    assert raised == [
+        {
+            "dependency": X_CRYPTO,
+            "planned": CRYPTO_PSEUDO,
+            "version": "v0.60.0",
+            "required_by": {"dependency": X_NET, "version": "v0.64.0"},
+        }
+    ]
+    validator = Draft202012Validator(schema("2")["$defs"]["check"]["properties"]["raised_targets"])
+    assert list(validator.iter_errors(raised)) == []
+
+
+def test_without_a_go_selection_a_raised_target_is_not_reached():
+    before, after, targets = raise_case()
+    _, failures, _, _ = compare(before, after, targets)
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)]
+
+
+@pytest.mark.parametrize(
+    "crypto",
+    [
+        # A pseudo-version, even one a target would require: not a tagged release.
+        "v0.60.1-0.20261101000000-abcdefabcdef",
+        # A pre-release.
+        "v0.61.0-rc.1",
+        # Another major.
+        "v1.0.0",
+        # Below the planned version.
+        "v0.58.0",
+    ],
+)
+def test_a_raise_to_anything_but_a_tagged_release_above_the_plan_isnt_accepted(crypto):
+    mods = {("golang.org/x/net", "v0.64.0"): NET_GO_MOD.replace("v0.60.0", crypto)}
+    go_mods = GoMods(mods)
+    failures, raised = raise_checked(crypto, go_mods=go_mods)
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+    assert go_mods.asked == []
+
+
+def test_a_version_no_target_requires_isnt_accepted():
+    # What an agent picking a version itself looks like: a tagged release above the plan that
+    # no other target's go.mod asks for.
+    failures, raised = raise_checked("v0.61.0")
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+
+
+def test_a_raise_below_a_fix_the_target_was_selected_for_isnt_accepted():
+    fixes = FIXES | {X_CRYPTO: (CRYPTO_PSEUDO, "v0.61.0")}
+    failures, raised = raise_checked(fixes=fixes)
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+    # A fix with no version to compare can't be shown reached either.
+    failures, raised = raise_checked(fixes=FIXES | {X_CRYPTO: (None,)})
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+
+
+def test_only_a_target_the_change_reached_can_require_the_raise():
+    # x/net stopped short of its target: its go.mod at the target says nothing about the change.
+    go_mods = GoMods()
+    failures, raised = raise_checked(net="v0.63.0", go_mods=go_mods)
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO), (TARGET_NOT_REACHED, X_NET)]
+    assert raised == [] and go_mods.asked == []
+
+
+def test_a_go_mod_that_cant_be_read_leaves_the_raise_unknown():
+    failures, raised = raise_checked(go_mods=GoMods(error="the proxy refused the request"))
+    assert kinds(failures) == [(UNKNOWN, X_CRYPTO)] and raised == []
+    assert "the proxy refused the request" in failures[0]["detail"]
+
+
+def test_a_go_mod_that_doesnt_parse_leaves_the_raise_unknown():
+    mods = {("golang.org/x/net", "v0.64.0"): "require golang.org/x/crypto\n"}
+    failures, raised = raise_checked(go_mods=GoMods(mods))
+    assert kinds(failures) == [(UNKNOWN, X_CRYPTO)] and raised == []
+
+
+def test_a_raise_that_changed_more_than_the_version_isnt_accepted():
+    before, after, targets = raise_case()
+    indirect = declared(
+        GO_MOD, "golang.org/x/crypto", "v0.60.0", manager="gomod", datasource="go", depType="x"
+    )
+    after = inventory(*changed(list(after.entries.items()), X_CRYPTO, indirect[1]))
+    _, failures, _, _ = compare(before, after, targets)
+    failures, raised = checking.raised_targets(
+        before, after, targets, failures, checking.GoSelection(FIXES, GoMods())
+    )
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+
+
+def test_check_accepts_a_raised_target_only_with_a_go_selection(repo, monkeypatch):
+    path, _ = repo
+    (path / "proxy").mkdir()
+    commit(path, **{GO_MOD: "module example.com/proxy\n"})
+    base = git(path, "rev-parse", "HEAD").strip()
+    commit(path, **{GO_MOD: "module example.com/proxy\n\ngo 1.25.14\n"})
+    before, after, targets = raise_case()
+    monkeypatch.setattr(
+        checking, "inventory_at", lambda checkout, at, policy: before if at == base else after
+    )
+    result = check(path, base, targets, None)
+    assert kinds(result["failures"]) == [(TARGET_NOT_REACHED, X_CRYPTO)]
+    assert "raised_targets" not in result
+
+    selection = checking.GoSelection(FIXES, GoMods())
+    result = check(path, base, targets, None, go_selection=selection)
+    assert result["result"] == "passed", result["failures"]
+    assert result["needs_review"] is True
+    assert [r["version"] for r in result["raised_targets"]] == ["v0.60.0"]
+    assert valid(result) == []

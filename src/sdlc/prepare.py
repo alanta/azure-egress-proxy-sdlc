@@ -297,6 +297,9 @@ class Run:
     verification_policy: verify_policy.VerifyPolicy = verify_policy.NO_POLICY
     # How a change is verified; tests give a fake.
     verifier: Callable[..., verify.Verified] = verify.verify
+    # How the check reads a Go module's go.mod at a version (check.GoSelection); tests give a
+    # fake.
+    go_mod_reader: Callable[..., str] = verify.go_mod_at
     # Where git fetches the subject from, for the head of a PR the maintainer closed.
     subject_url: str | None = None
     # How many units this run gave the agent, and what its agent steps cost: None once a
@@ -315,9 +318,20 @@ class Run:
     _workflows: dict[str, Any] | None = field(default=None, repr=False)
     # The inventory of each commit changes are built on, by commit, made once.
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
+    # Each go.mod read for the check, by module and version, read once.
+    _go_mods: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
+
+    def go_mod(self, module: str, version: str) -> str:
+        """A module's go.mod at a version, verified by Go's own tooling, read once a run.
+        Raises check.Unavailable when it can't be read; that isn't kept."""
+        if (module, version) not in self._go_mods:
+            self._go_mods[module, version] = self.go_mod_reader(
+                module, version, withheld=self.tokens()
+            )
+        return self._go_mods[module, version]
 
     def counted_runner(
         self,
@@ -1542,7 +1556,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     if step.get("refused_hosts"):
         return _hold(checkout, run, entry, unit, lease, "agent step")
 
-    checked = _check(checkout, run, built_on, targets)
+    checked = _check(checkout, run, built_on, targets, unit=unit)
     _stamp(checkout, entry, step, built_on, checked, state.scanned)
     entry["check"] = checked
     if checked["result"] != check.PASSED:
@@ -1624,7 +1638,7 @@ def _carry(
     if _refused_again(checkout, run, unit, group.derived, picked, state.scanned, built_on):
         _start(checkout, built_on)
         return None
-    checked = _check(checkout, run, built_on, targets)
+    checked = _check(checkout, run, built_on, targets, unit=unit)
     if checked["result"] != check.PASSED:
         if not any(f["kind"] != check.UNKNOWN for f in checked["failures"]):
             # Unknown isn't a failure: the unit is left out of this run, and nothing of the
@@ -1877,7 +1891,7 @@ def _repair(
         return _hold(checkout, run, entry | {"repair": repair}, unit, lease, "repair")
     below = _git("rev-parse", "HEAD^", cwd=checkout).strip()
     targets = _targets(unit)
-    checked = _check(checkout, run, built_on, targets)
+    checked = _check(checkout, run, built_on, targets, unit=unit)
     _stamp(checkout, entry, step, below, checked, state.scanned)
     entry["check"] = checked
     entry.pop("verification", None)
@@ -1926,7 +1940,8 @@ def _join(checkout: Path, entry: dict[str, Any], state: _State) -> dict[str, Any
 
 def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """Each reason the unit's change needs review (decision 10): a breaking unit, an agent's
-    step, a Go directive raise, a pseudo-version target, each path the diff policy flags, and
+    step, a Go directive raise, a pseudo-version target, a target Go's version selection raised
+    past its planned version, each path the diff policy flags, and
     the modules it adds transitively, listed for review rather than held (the maintainer's
     decision 5), in the integration branch's canonical order."""
     reasons: list[dict[str, Any]] = []
@@ -1941,6 +1956,10 @@ def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
         {"kind": "pseudo_version", "dependency": t["dependency"]}
         for t in entry["targets"]
         if t.get("pseudo_version")
+    ]
+    reasons += [
+        {"kind": "raised_target", "dependency": r["dependency"], "version": r["version"]}
+        for r in checked.get("raised_targets", [])
     ]
     reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
     modules = prepare_record_v2.added_modules(checked)
@@ -1978,9 +1997,15 @@ def _check(
     targets: list[dict[str, Any]],
     *,
     integration: bool = False,
+    unit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The check of the checkout's HEAD against the commit it was built on; `integration` for
-    the integration's repair, which has no targets."""
+    the integration's repair, which has no targets. A unit's check may accept a Go module
+    target that Go's version selection raised past its planned version, with the fixed versions
+    of the unit's advisories (check.raised_targets)."""
+    extra: dict[str, Any] = {"integration": True} if integration else {}
+    if unit is not None:
+        extra["go_selection"] = go_selection(run, unit)
     try:
         return check.check(
             checkout,
@@ -1988,7 +2013,7 @@ def _check(
             targets,
             run.policy,
             base_inventory=run.base_inventory(checkout, built_on),
-            **({"integration": True} if integration else {}),
+            **extra,
         )
     except SubjectError as error:
         return _unknown_check(f"git couldn't read the change to check it: {error}")
@@ -2020,6 +2045,15 @@ def _verify(
     for tool in verified.tools:
         run.tool(tool["name"], tool["version"], tool["image"])
     return verified.record
+
+
+def go_selection(run: Run, unit: dict[str, Any]) -> check.GoSelection:
+    """What the check needs to accept a raised Go module target of the unit: the fixed
+    versions its advisories name, by dependency, and the run's go.mod reader."""
+    fixes: dict[str, list[str]] = {}
+    for advisory in unit.get("evidence", {}).get("advisories", []):
+        fixes.setdefault(advisory["dependency"], []).append(advisory.get("fixed_version"))
+    return check.GoSelection({k: tuple(v) for k, v in fixes.items()}, run.go_mod)
 
 
 def _unknown_check(detail: str) -> dict[str, Any]:
@@ -2308,6 +2342,11 @@ def _evidence(reason: dict[str, Any]) -> str:
         )
     if reason["kind"] == "pseudo_version":
         return f"pseudo_version: {reason['dependency']} pins a commit"
+    if reason["kind"] == "raised_target":
+        return (
+            f"raised_target: {reason['dependency']} raised past its target to "
+            f"{reason['version']} by Go's version selection"
+        )
     detail = reason.get("path") or reason.get("dependency")
     return f"{reason['kind']}: {detail}" if detail else reason["kind"]
 

@@ -838,7 +838,7 @@
         },
         "needs_review": {
           "type": "boolean",
-          "description": "Whether the change needs review: it changes a path the diff policy names, or raises a go.mod version directive."
+          "description": "Whether the change needs review: it changes a path the diff policy names, raises a go.mod version directive, or has a target Go's version selection raised."
         },
         "review_paths": {
           "$ref": "#/$defs/paths",
@@ -924,6 +924,53 @@
         "derived_targets": {
           "$ref": "#/$defs/derived_targets",
           "description": "The declarations of the Go toolchain that a go directive raise in this change moves to the new line, as the check worked them out from its own base inventory and the raises it accepted."
+        },
+        "raised_targets": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Present when the check accepted a Go module target that Go's version selection raised past its planned version (#78): a tagged release in the planned version's major, at or above every fix the target was selected for, and exactly what the go.mod of another Go module target of the unit, in the same go.mod and reached, requires at that target's version, read with Go's own tooling and verified against the checksum database.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dependency",
+              "planned",
+              "version",
+              "required_by"
+            ],
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "planned": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "required_by": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "dependency",
+                  "version"
+                ],
+                "properties": {
+                  "dependency": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "allOf": [
@@ -1629,10 +1676,11 @@
             "agent",
             "directive_raise",
             "pseudo_version",
+            "raised_target",
             "path",
             "transitive_modules"
           ],
-          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
+          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, a Go module target that Go's version selection raised past its planned version, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
         },
         "path": {
           "type": "string",
@@ -1652,6 +1700,11 @@
             "maxLength": 220
           },
           "description": "For transitive_modules: each module the change adds transitively, once per ecosystem and name, as `ecosystem:name`, sorted."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For raised_target: the version Go's version selection raised the target to."
         }
       },
       "allOf": [
@@ -1680,7 +1733,10 @@
           "if": {
             "properties": {
               "kind": {
-                "const": "pseudo_version"
+                "enum": [
+                  "pseudo_version",
+                  "raised_target"
+                ]
               }
             }
           },
@@ -1714,6 +1770,27 @@
             "not": {
               "required": [
                 "modules"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "raised_target"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "version"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "version"
               ]
             }
           }

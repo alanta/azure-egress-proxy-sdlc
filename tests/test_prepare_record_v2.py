@@ -1188,3 +1188,56 @@ def test_a_guard_failing_right_before_the_release_push_keeps_earlier_pushes_vali
         "head": found["integration"]["tip"],
     }
     assert any("$.release_pr.action" in p for p in validate(found))
+
+
+CRYPTO = "gomod:proxy/go.mod:golang.org/x/crypto"
+RAISED = {
+    "dependency": CRYPTO,
+    "planned": "v0.58.1-0.20261009181718-2f1f834330b2",
+    "version": "v0.60.0",
+    "required_by": {"dependency": "gomod:proxy/go.mod:golang.org/x/net", "version": "v0.64.0"},
+}
+RAISED_REVIEW = {"kind": "raised_target", "dependency": CRYPTO, "version": "v0.60.0"}
+
+
+def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
+    actions = unit(record, "actions-minor-patch")
+    actions["check"]["raised_targets"] = [RAISED]
+    actions["review"].insert(0, RAISED_REVIEW)
+    assert validate(record) == []
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (lambda u: u["check"].update(raised_targets=[RAISED]), "not the targets its check found"),
+        (lambda u: u["review"].append(RAISED_REVIEW), "not the targets its check found"),
+        (
+            lambda u: (
+                u["check"].update(raised_targets=[RAISED]),
+                u["review"].append(RAISED_REVIEW | {"version": "v0.61.0"}),
+            ),
+            "not the targets its check found",
+        ),
+        (lambda u: u["review"].append({"kind": "raised_target", "dependency": CRYPTO}), "version"),
+        (lambda u: u["review"].append({"kind": "breaking", "version": "v1.0.0"}), "version"),
+        (lambda u: u["check"].update(raised_targets=[]), "raised_targets"),
+    ],
+)
+def test_a_raised_target_is_listed_exactly_when_the_check_found_it(record, change, expected):
+    change(unit(record, "actions-minor-patch"))
+    problems = validate(record)
+    assert any(expected in p for p in problems), problems
+
+
+def test_the_report_says_which_target_go_raised_and_why(record):
+    from sdlc.prepare_report import render
+
+    test_a_target_gos_version_selection_raised_is_listed_for_review(record)
+    out = render(record)
+    assert (
+        "raised past target by Go's version selection: "
+        f"{CRYPTO} v0.58.1-0.20261009181718-2f1f834330b2 → v0.60.0, which "
+        "gomod:proxy/go.mod:golang.org/x/net at v0.64.0 requires"
+    ) in out
+    assert f"raised by Go's version selection to v0.60.0 ({CRYPTO})" in out

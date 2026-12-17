@@ -148,6 +148,8 @@ def checked(monkeypatch):
         "raises": [],
         "integration": [],
         "transitive": [],
+        "selections": [],
+        "raised": [],
     }
 
     def fake_check(
@@ -159,9 +161,12 @@ def checked(monkeypatch):
         head="HEAD",
         base_inventory=None,
         integration=False,
+        go_selection=None,
     ):
         assert base_inventory == f"inventory of {base}"
         assert not (integration and targets)
+        assert (go_selection is None) == integration
+        verdict["selections"].append(go_selection)
         verdict["heads"].append((git(checkout_path, "rev-parse", head), base))
         verdict["integration"].append(integration)
         paths = check.changed_paths(checkout_path, base, git(checkout_path, "rev-parse", head))
@@ -173,11 +178,11 @@ def checked(monkeypatch):
             "failures": [] if passes else [verdict["failure"]],
             "changed_paths": paths,
             "transitive_changes": verdict["transitive"],
-            "needs_review": bool(review or verdict["raises"]),
+            "needs_review": bool(review or verdict["raises"] or verdict["raised"]),
             "review_paths": review,
             "directive_raises": verdict["raises"],
             "derived_targets": verdict["derived"],
-        }
+        } | ({"raised_targets": verdict["raised"]} if verdict["raised"] else {})
 
     monkeypatch.setattr(prepare.check, "check", fake_check)
     monkeypatch.setattr(prepare.check, "inventory_at", lambda path, at, pol: f"inventory of {at}")
@@ -1728,3 +1733,56 @@ def test_with_too_little_left_an_agent_unit_is_deferred_and_a_routine_one_goes_o
         "minimum_usd": 0.5,
         "spent_usd": 0,
     }
+
+
+# A target Go's version selection raised past its planned version (#78)
+
+
+def test_a_raised_target_joins_needing_review_with_the_units_fixes(repos, checked):
+    repo, fork_path = repos
+    raised = {
+        "dependency": DEP,
+        "planned": "3.15-alpine",
+        "version": "3.16-alpine",
+        "required_by": {"dependency": "gomod:go.mod:example.com/b", "version": "v1.2.0"},
+    }
+    checked["raised"] = [raised]
+    scan = scan_of(repo)
+    scan["selection"]["units"][0]["evidence"] = {
+        "advisories": [
+            {"advisory": "GO-1", "dependency": DEP, "fixed_version": "3.14", "source": "osv"},
+            {"advisory": "GO-2", "dependency": DEP, "fixed_version": None, "source": "osv"},
+        ]
+    }
+    record = run_whole(repo, fork_path, FakeGitHub(), scan)
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated"
+    assert {"kind": "raised_target", "dependency": DEP, "version": "3.16-alpine"} in unit["review"]
+    [selection] = checked["selections"]
+    assert selection.fixes == {DEP: ("3.14", None)}
+    tip = on_fork(fork_path, "sdlc/integration")
+    assert '"kind":"raised_target"' in git(fork_path, "log", "-1", "--format=%B", tip)
+
+
+def test_the_run_reads_each_go_mod_once_and_never_keeps_a_failure():
+    asked = []
+
+    def reader(module, version, *, withheld):
+        asked.append((module, version, withheld))
+        if len(asked) == 1:
+            raise check.Unavailable("not now")
+        return "module m\n"
+
+    run = prepare.Run(
+        scan={},
+        policy=None,
+        fork=None,
+        base="main",
+        machine_token=TOKEN,
+        read_token=READ_TOKEN,
+        go_mod_reader=reader,
+    )
+    with pytest.raises(check.Unavailable):
+        run.go_mod("m", "v1.0.0")
+    assert run.go_mod("m", "v1.0.0") == run.go_mod("m", "v1.0.0") == "module m\n"
+    assert asked == [("m", "v1.0.0", (TOKEN, READ_TOKEN))] * 2

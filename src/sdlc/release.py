@@ -99,6 +99,11 @@ def review_text(reason: dict[str, Any], secured: set[str]) -> str:
             else "it pins a commit"
         )
         return f"pseudo-version target {text(dependency)}: {why}"
+    if kind == "raised_target":
+        return (
+            f"{text(reason['dependency'])} went past its target to {text(reason['version'])}: "
+            "Go's version selection raised it, since another target requires that version"
+        )
     if kind == "transitive_modules":
         return f"adds {count(len(reason['modules']), 'module')} transitively (supply chain)"
     if kind == "path":

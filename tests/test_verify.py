@@ -1,4 +1,5 @@
 import inspect
+import json
 import os
 import re
 import shutil
@@ -868,3 +869,105 @@ def test_an_incomplete_go_sum_fails_go_mod_tidy_diff(tmp_path):
     assert re.fullmatch(r"go1\.27\.\d+", record["go"][0]["version"])
     assert record["refused_hosts"] == []
     assert {t["name"] for t in verified.tools} >= {"go", "python3"}
+
+
+# go_mod_at: a go.mod read with Go's own tooling in the sandbox, for the check (#78).
+GO_ENV = {
+    "GOMODCACHE": "/home/agent/go/pkg/mod",
+    "GOPROXY": "https://proxy.golang.org,direct",
+    "GOSUMDB": "sum.golang.org",
+    "GONOSUMDB": "",
+    "GONOPROXY": "",
+    "GOPRIVATE": "",
+    "GOINSECURE": "",
+    "GOFLAGS": "",
+}
+NET_MOD = "/home/agent/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.64.0.mod"
+DOWNLOADED = {
+    "Path": "golang.org/x/net",
+    "Version": "v0.64.0",
+    "GoMod": NET_MOD,
+    "GoModSum": "h1:" + "A" * 43 + "=",
+}
+
+
+def lookup_box(env=None, downloaded=None, text="module golang.org/x/net\n"):
+    return FakeBox(
+        {
+            "go env -json": Result(0, json.dumps(GO_ENV | (env or {})), ""),
+            "go mod download -json": Result(0, json.dumps(DOWNLOADED | (downloaded or {})), ""),
+            "cat --": Result(0, text, ""),
+        }
+    )
+
+
+def test_a_go_mod_is_read_with_gos_tooling_without_a_credential():
+    box = lookup_box()
+    make = factory(box)
+    text = verify.go_mod_at("golang.org/x/net", "v0.64.0", withheld=["secret"], box=make)
+    assert text == "module golang.org/x/net\n"
+    assert [c[0] for c in box.calls] == [
+        ["go", "env", "-json", "GOMODCACHE", *verify.GO_LOOKUP_ENV],
+        ["go", "mod", "download", "-json", "golang.org/x/net@v0.64.0"],
+        ["cat", "--", NET_MOD],
+    ]
+    assert all(c[2] == {"GOTOOLCHAIN": "local"} for c in box.calls)
+    assert make.withheld == ["secret"]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"GOSUMDB": "off"},
+        {"GONOSUMDB": "golang.org"},
+        {"GOPRIVATE": "*"},
+        {"GOINSECURE": "golang.org"},
+        {"GOFLAGS": "-insecure"},
+        {"GOPROXY": "direct"},
+        {"GOPROXY": "https://example.com"},
+    ],
+)
+def test_a_go_mod_go_wouldnt_verify_is_unavailable(env):
+    with pytest.raises(verify.Unavailable, match="wouldn't verify"):
+        verify.go_mod_at("golang.org/x/net", "v0.64.0", box=factory(lookup_box(env)))
+
+
+@pytest.mark.parametrize(
+    "downloaded",
+    [
+        {"Error": "verifying module: checksum mismatch"},
+        {"GoModSum": ""},
+        {"Version": "v0.65.0"},
+        {"Path": "golang.org/x/crypto"},
+        {"GoMod": "/etc/passwd"},
+        {"GoMod": "/home/agent/go/pkg/mod/cache/download/../../x/@v/v0.64.0.mod"},
+        {"GoMod": NET_MOD.replace("v0.64.0.mod", "v0.63.0.mod")},
+    ],
+)
+def test_a_download_go_doesnt_report_verified_is_unavailable(downloaded):
+    box = lookup_box(downloaded=downloaded)
+    with pytest.raises(verify.Unavailable, match="couldn't be read"):
+        verify.go_mod_at("golang.org/x/net", "v0.64.0", box=factory(box))
+    assert not any(c[0][0] == "cat" for c in box.calls)
+
+
+def test_a_failing_command_or_sandbox_is_unavailable():
+    box = FakeBox({"go mod download": Result(1, "", "proxy refused secret\n")})
+    box.answers["go env -json"] = Result(0, json.dumps(GO_ENV), "")
+    with pytest.raises(verify.Unavailable) as raised:
+        verify.go_mod_at("golang.org/x/net", "v0.64.0", withheld=["secret"], box=factory(box))
+    assert "go exited 1" in str(raised.value) and "secret" not in str(raised.value)
+    box = FakeBox({"go env": SandboxError("no sandbox")})
+    with pytest.raises(verify.Unavailable, match="no sandbox"):
+        verify.go_mod_at("golang.org/x/net", "v0.64.0", box=factory(box))
+
+
+@pytest.mark.parametrize(
+    "module, version",
+    [("-x", "v1.0.0"), ("golang.org/../x", "v1.0.0"), ("a b", "v1.0.0"), ("a", "1.0.0"), ("a", "")],
+)
+def test_only_a_module_path_and_version_are_looked_up(module, version):
+    box = lookup_box()
+    with pytest.raises(verify.Unavailable, match="not a module"):
+        verify.go_mod_at(module, version, box=factory(box))
+    assert box.calls == []

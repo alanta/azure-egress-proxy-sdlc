@@ -70,6 +70,10 @@ FAILURES = {
     "lock_drift": "lock drift",
     "unknown": "unknown",
 }
+# Why an agent attempt failed, as the step's `failed` says; version 2 adds verify_failed.
+ATTEMPTS_FAILED = {k: why for k, (_, why) in FAILED_ATTEMPTS.items()} | {
+    "verify_failed": "the agent's change failed its verification"
+}
 
 
 def render(record: dict[str, Any]) -> str:
@@ -280,7 +284,7 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
         f"    - {files}",
     ]
     if "failed" in step:
-        lines.append(f"    - attempt failed: {FAILED_ATTEMPTS[step['failed']][1]}")
+        lines.append(f"    - attempt failed: {ATTEMPTS_FAILED[step['failed']]}")
     # What the proxy refused is the agent's text: the run's report shows it, a PR body doesn't.
     if run and "refused_hosts" in step:
         refused = step["refused_hosts"]
@@ -310,9 +314,17 @@ def _check(check: dict[str, Any]) -> list[str]:
     for r in check["directive_raises"]:
         said = "Go directive" if r["to"] is None else "Go directive raised"
         lines.append(f"  - {said}: {raise_text(r, check['directive_raises'])}")
+    for r in check.get("raised_targets", []):
+        lines.append(
+            f"  - raised past target by Go's version selection: {text(r['dependency'])} "
+            f"{text(r['planned'])} \u2192 {text(r['version'])}, which "
+            f"{text(r['required_by']['dependency'])} at {text(r['required_by']['version'])} "
+            "requires"
+        )
     if check["needs_review"]:
         why = [_paths(check["review_paths"])] if check["review_paths"] else []
         why += ["the Go directive raise"] if check["directive_raises"] else []
+        why += ["the raised target"] if check.get("raised_targets") else []
         lines.append(f"  - needs review: {'; '.join(why)}")
     return lines
 
@@ -684,5 +696,7 @@ def _evidence(reason: dict[str, Any]) -> str:
     if reason["kind"] == "transitive_modules":
         modules = reason["modules"]
         return f"review: supply chain ({count(len(modules), 'module')}: {', '.join(modules)})"
+    if reason["kind"] == "raised_target":
+        return f"raised by Go's version selection to {reason['version']} ({reason['dependency']})"
     detail = reason.get("path") or reason.get("dependency")
     return f"{reason['kind']} ({detail})" if detail else reason["kind"]

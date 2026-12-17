@@ -47,6 +47,7 @@ is unknown when none failed but one is unknown, the refusals are unknown, or it 
 and passed otherwise.
 """
 
+import json
 import os
 import re
 import shutil
@@ -664,6 +665,96 @@ class _SandboxBox:
 
     def tools(self) -> list[dict[str, str]]:
         return self._box.tools()
+
+
+# What Go's own tooling must be set to for a go.mod it downloads to be verified: the module
+# proxy, the checksum database, and nothing left out of either or let through unverified.
+GO_LOOKUP_ENV = {
+    "GOPROXY": ("https://proxy.golang.org,direct", "https://proxy.golang.org"),
+    "GOSUMDB": ("sum.golang.org",),
+    "GONOSUMDB": ("",),
+    "GONOPROXY": ("",),
+    "GOPRIVATE": ("",),
+    "GOINSECURE": ("",),
+    "GOFLAGS": ("",),
+}
+# A module path and a version, as go.mod writes them, safe as one argument of the go command.
+MODULE_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~/-]{0,250}", re.ASCII)
+MODULE_VERSION = re.compile(r"v[0-9][0-9A-Za-z.+-]{0,127}", re.ASCII)
+LOOKUP_SECONDS = 300
+
+
+def go_mod_at(
+    module: str,
+    version: str,
+    *,
+    withheld: Sequence[str] = (),
+    box: BoxFactory | None = None,
+) -> str:
+    """The go.mod of `module` at `version`, as `go mod download -json` fetches it in a sandbox
+    of its own, without a credential, through the module proxy, verified against the checksum
+    database. Raises Unavailable when it can't be read, or when Go's settings in the image
+    would let it go unverified."""
+    if not MODULE_PATH.fullmatch(module or "") or ".." in module.split("/"):
+        raise Unavailable(f"not a module path to look up: {str(module)[:80]!r}")
+    if not MODULE_VERSION.fullmatch(version or ""):
+        raise Unavailable(f"not a module version to look up: {str(version)[:80]!r}")
+    kept = tuple(v for v in withheld if v)
+    where = f"{module}@{version}"
+    try:
+        with (
+            tempfile.TemporaryDirectory(prefix="sdlc-gomod-") as work,
+            (box or sandbox_box)(kept) as runner,
+        ):
+
+            def go(*command: str) -> str:
+                ran = runner.run(
+                    Path(work),
+                    list(command),
+                    directory=".",
+                    settings={"GOTOOLCHAIN": "local"},
+                    timeout=LOOKUP_SECONDS,
+                )
+                if ran.returncode != 0:
+                    output = clean(ran.stderr or ran.stdout, kept).strip()[-REASON // 2 :]
+                    raise Unavailable(f"{command[0]} exited {ran.returncode}: {output}")
+                return ran.stdout
+
+            env = _json_object(go("go", "env", "-json", "GOMODCACHE", *GO_LOOKUP_ENV))
+            for name, allowed in GO_LOOKUP_ENV.items():
+                if env.get(name) not in allowed:
+                    raise Unavailable(f"Go's {name} in the sandbox wouldn't verify {where}")
+            cache = env.get("GOMODCACHE")
+            downloaded = _json_object(go("go", "mod", "download", "-json", where))
+            if downloaded.get("Error"):
+                raise Unavailable(clean(str(downloaded["Error"]), kept)[: REASON // 2])
+            path = downloaded.get("GoMod")
+            if (
+                downloaded.get("Path") != module
+                or downloaded.get("Version") != version
+                or not str(downloaded.get("GoModSum", "")).startswith("h1:")
+                or not isinstance(cache, str)
+                or not cache.startswith("/")
+                or not isinstance(path, str)
+                or not path.startswith(f"{cache}/cache/download/")
+                or not path.endswith(f"/@v/{version}.mod")
+                or ".." in path.split("/")
+            ):
+                raise Unavailable(f"go mod download didn't report the verified go.mod of {where}")
+            return go("cat", "--", path)
+    except (SandboxError, OSError, Unavailable) as error:
+        why = clean(str(error), kept)[: REASON // 2]
+        raise Unavailable(f"the go.mod of {where} couldn't be read: {why}") from error
+
+
+def _json_object(output: str) -> dict[str, Any]:
+    try:
+        found = json.loads(output)
+    except ValueError as error:
+        raise Unavailable("the go command's output isn't JSON") from error
+    if not isinstance(found, dict):
+        raise Unavailable("the go command's output isn't a JSON object")
+    return found
 
 
 @contextmanager

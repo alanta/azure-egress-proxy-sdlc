@@ -555,3 +555,10 @@ def test_a_run_older_than_the_pr_cant_close_it(monkeypatch):
     found = deliver_it(fork, unreleasable_record())
     assert found["action"] == "kept" and "can't tell whether its units are gone" in found["reason"]
     assert github.writes() == []
+
+
+def test_a_raised_target_is_said_to_be_raised_by_gos_version_selection():
+    reason = {"kind": "raised_target", "dependency": "gomod:go.mod:x/crypto", "version": "v0.60.0"}
+    said = release.review_text(reason, set())
+    assert "gomod:go.mod:x/crypto" in said and "v0.60.0" in said
+    assert "Go's version selection" in said

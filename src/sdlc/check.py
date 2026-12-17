@@ -76,7 +76,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -85,7 +85,17 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import branch, consistency, derive, gover, integration_branch, renovate, shown
+from sdlc import (
+    branch,
+    consistency,
+    derive,
+    gomodver,
+    gover,
+    integration_branch,
+    pseudo,
+    renovate,
+    shown,
+)
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -226,6 +236,17 @@ class GoMod:
 
 
 @dataclass(frozen=True)
+class GoSelection:
+    """What the check needs to accept a Go module target that Go's version selection raised
+    past its planned version (#78): the fixed versions each target was selected for, by its
+    id, and a module's go.mod at a version, as Go's own tooling reads it, verified against the
+    checksum database (`verify.go_mod_at`). The reader raises Unavailable when it can't."""
+
+    fixes: dict[str, tuple[str, ...]]
+    go_mod: Callable[[str, str], str]
+
+
+@dataclass(frozen=True)
 class Inventory:
     entries: dict[str, Entry]
     drift: frozenset[Drift]
@@ -245,6 +266,7 @@ def check(
     head: str = "HEAD",
     base_inventory: Inventory | None = None,
     integration: bool = False,
+    go_selection: GoSelection | None = None,
 ) -> dict[str, Any]:
     """Check the change at `head` in the checkout against `base`, the commit it was built on,
     for a unit with these targets. Returns the prepare record's `check`.
@@ -255,7 +277,8 @@ def check(
     integration's repair, which has no targets: it passes only when no declared dependency
     changed, `// indirect` requirements included, and no go.mod directive moved. Raises
     SubjectError when git can't read the two commits, since then not even the changed paths are
-    known, and ValueError for an integration repair given targets.
+    known, and ValueError for an integration repair given targets. `go_selection`, when given,
+    lets a Go module target end above its planned version as `raised_targets` says.
     """
     if integration and targets:
         raise ValueError("the integration's repair has no targets, yet some were given")
@@ -264,6 +287,7 @@ def check(
     compared: list[str] = []
     raises: list[dict[str, Any]] = []
     derived: list[dict[str, Any]] = []
+    raised: list[dict[str, Any]] = []
     try:
         if not targets and not integration:
             raise Unavailable("the unit has no targets to check")
@@ -284,6 +308,8 @@ def check(
         compared, failures, moved, raises = compare(
             before, after, targets, derived, integration=integration
         )
+        if go_selection is not None and not integration:
+            failures, raised = raised_targets(before, after, targets, failures, go_selection)
         if undecided is not None:
             failures = _toolchain_unknown(failures, before, targets) + undecided
         failures += tooling
@@ -294,17 +320,18 @@ def check(
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
     failures = _described(checkout, base_commit, paths, failures)
-    return {
+    checked = {
         "result": FAILED if failures else PASSED,
         "compared": compared,
         "failures": failures,
         "changed_paths": paths,
         "transitive_changes": moved,
-        "needs_review": bool(review or raises),
+        "needs_review": bool(review or raises or raised),
         "review_paths": review,
         "directive_raises": raises,
         "derived_targets": derived,
     }
+    return checked | ({"raised_targets": raised} if raised else {})
 
 
 def _described(
@@ -1140,6 +1167,115 @@ def compare(
             }
         )
     return compared, failures, moved, raises
+
+
+def raised_targets(
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    failures: list[dict[str, Any]],
+    selection: GoSelection,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The failures, with a Go module target that ended above its planned version accepted
+    when Go's version selection put it there (#78), and the targets accepted so.
+
+    Such a target is accepted only when its go.mod requirement changed its version alone, to a
+    tagged release (not a pseudo-version) in the planned version's major, at or above every
+    fixed version the target was selected for, and exactly the version that the go.mod of
+    another Go module target in the same go.mod requires at that target's version, a target
+    the change did reach. An agent picking a version itself can't meet that. A go.mod that
+    can't be read leaves the target unknown, unless another target's go.mod accepts it."""
+    by_target = {
+        t["dependency"]: t
+        for t in targets
+        if isinstance(t, dict) and isinstance(t.get("dependency"), str)
+    }
+    failing = Counter(f.get("dependency") for f in failures)
+    kept: list[dict[str, Any]] = []
+    raised: list[dict[str, Any]] = []
+    for failure in failures:
+        dep_id = failure.get("dependency")
+        target = by_target.get(dep_id) if failure["kind"] == TARGET_NOT_REACHED else None
+        if target is None or failing[dep_id] != 1:
+            kept.append(failure)
+            continue
+        accepted, unknown = _raised(dep_id, target, base, branch, by_target, failing, selection)
+        if accepted is not None:
+            raised.append(accepted)
+        else:
+            kept.append(unknown or failure)
+    return kept, sorted(raised, key=lambda r: r["dependency"])
+
+
+def _go_requirement(entry: Entry | None) -> bool:
+    """Whether the entry is a module a go.mod requires, rather than a version directive."""
+    return (
+        entry is not None
+        and entry.origin == DECLARED
+        and entry.ecosystem == pseudo.GO_MODULE
+        and entry.directive is None
+        and PurePosixPath(entry.file).name == GO_MOD
+    )
+
+
+def _raised(
+    dep_id: str,
+    target: dict[str, Any],
+    base: Inventory,
+    branch: Inventory,
+    by_target: dict[str, dict[str, Any]],
+    failing: Counter,
+    selection: GoSelection,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The record of a target Go's version selection raised, else the unknown failure when a
+    go.mod that would tell couldn't be read; neither when it isn't one."""
+    before, after = base.entries.get(dep_id), branch.entries.get(dep_id)
+    planned = target.get("version")
+    if not _go_requirement(before) or not _go_requirement(after):
+        return None, None
+    end = after.facts.get("currentValue")
+    if (
+        after.facts.get("currentDigest")
+        or not gomodver.is_release(end)
+        or _target(dep_id, end, before, after)
+        or gomodver.major(end) != gomodver.major(planned)
+        or gomodver.compare(end, planned) != 1
+    ):
+        return None, None
+    for fixed in selection.fixes.get(dep_id, ()):
+        if gomodver.compare(end, fixed) not in (0, 1):
+            return None, None
+    unread: list[str] = []
+    for other_id, other in sorted(by_target.items()):
+        required = base.entries.get(other_id)
+        if (
+            other_id == dep_id
+            or failing[other_id]
+            or not _go_requirement(required)
+            or required.file != before.file
+            or not isinstance(other.get("version"), str)
+        ):
+            continue
+        try:
+            text = selection.go_mod(required.name, other["version"])
+            requirements = parse_go_mod_text(text, f"{required.name}@{other['version']}")
+        except Unavailable as error:
+            unread.append(str(error))
+            continue
+        if any(m == before.name and v == end for m, v, _ in requirements.requirements):
+            return {
+                "dependency": dep_id,
+                "planned": planned,
+                "version": end,
+                "required_by": {"dependency": other_id, "version": other["version"]},
+            }, None
+    if unread:
+        return None, _unknown(
+            f"{before.name} in {before.file} is at {end}, above its target {planned}; whether "
+            f"another target requires it is unknown: {'; '.join(unread)}",
+            dependency=dep_id,
+        )
+    return None, None
 
 
 def _go_mods(

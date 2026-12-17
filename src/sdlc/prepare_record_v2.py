@@ -274,8 +274,12 @@ def check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> li
     ):
         problems.append(f"{path}.review_paths: not the changed paths that need review")
     raises = check["directive_raises"]
-    if check["needs_review"] != bool(check["review_paths"] or raises):
-        problems.append(f"{path}.needs_review: disagrees with review_paths and directive_raises")
+    if check["needs_review"] != bool(
+        check["review_paths"] or raises or check.get("raised_targets")
+    ):
+        problems.append(
+            f"{path}.needs_review: disagrees with review_paths, directive_raises and raised_targets"
+        )
     seen: set[tuple[str, str]] = set()
     for j, raised_one in enumerate(raises):
         problems += _raise_problems(raised_one, check, seen, f"{path}.directive_raises[{j}]")
@@ -433,7 +437,8 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
 def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
     """Each reason the unit needs review is one the record shows, and each it shows is
     listed: a breaking unit, an agent step, a pseudo-version target, and, where its check is
-    recorded, a Go directive raise and each path the diff policy flags."""
+    recorded, a Go directive raise, a target Go's version selection raised, and each path the
+    diff policy flags."""
     if "review" not in unit:
         return []
     kinds = [r["kind"] for r in unit["review"]]
@@ -453,6 +458,12 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
         problems.append(f"{path}.review: not the unit's pseudo-version targets")
     check = unit.get("check")
     if check is not None:
+        raised = {(r["dependency"], r["version"]) for r in check.get("raised_targets", [])}
+        listed_raised = {
+            (r["dependency"], r["version"]) for r in unit["review"] if r["kind"] == "raised_target"
+        }
+        if raised != listed_raised:
+            problems.append(f"{path}.review: not the targets its check found raised")
         if ("directive_raise" in kinds) != bool(check["directive_raises"]):
             problems.append(f"{path}.review: directive_raise is listed exactly when it holds")
         paths = {r["path"] for r in unit["review"] if r["kind"] == "path"}
