@@ -1156,3 +1156,35 @@ def test_the_appliers_step_lists_the_derived_targets_it_moved(record):
     assert validate(record) == []
     step["derived_targets"] = []
     assert any("is not valid under any of the given schemas" in p for p in validate(record))
+
+
+def test_a_guard_failing_right_before_the_release_push_keeps_earlier_pushes_valid(record):
+    found = releasable(record)
+    found["integration"]["push"] = {"state": "not_needed"}
+    problem = {"setting": "workflow .github/workflows/new.yml", "detail": "it would run"}
+    found["integration"]["guard"] = {"state": "failed", "problems": [problem], "rechecked": True}
+    found["escalations"].append(
+        {
+            "category": "permissions",
+            "concerns": {"setting": problem["setting"]},
+            "reason": "A setting of the fork's guard isn't met.",
+            "evidence": [problem["detail"]],
+            "holds": "pushes",
+        }
+    )
+    found["release_pr"] = {
+        "action": "none",
+        "reason": "Nothing is pushed while the guard isn't met.",
+    }
+    assert validate(found) == []
+    # Not read again: the push happened with the guard failing.
+    del found["integration"]["guard"]["rechecked"]
+    assert any("$.integration.push" in p for p in validate(found))
+    # A release PR opened or updated once the guard failed never passes.
+    found["integration"]["guard"]["rechecked"] = True
+    found["release_pr"] = {
+        "action": "updated",
+        "pr": {"number": 151, "url": "https://github.com/alanta/azure-egress-proxy/pull/151"},
+        "head": found["integration"]["tip"],
+    }
+    assert any("$.release_pr.action" in p for p in validate(found))

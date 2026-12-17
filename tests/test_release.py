@@ -221,16 +221,18 @@ class Fork:
         self.on_pr: dict[int, list | str] = {}
         monkeypatch.setattr(release, "_fork_head", lambda checkout, run: self.release_head)
         monkeypatch.setattr(release, "_tip_groups", lambda checkout, tip: self.on_tip)
-        monkeypatch.setattr(
-            release, "_groups_at", lambda checkout, run, number, head: self.on_pr[number]
-        )
+        monkeypatch.setattr(release, "_groups_at", self.groups_at)
         scanned = scan()
         scanned["selection"]["units"] = [
             u for u in scanned["selection"]["units"] if u["name"] in selected
         ]
         scanned["selection"]["batch_window"]["open"] = window_open
         self.guard = True
+        self.guard_again = True  # the guard as read again right before the push
+        self.rechecked = []
+        self.built_on = scanned["subject"]["commit"]
         self.run = SimpleNamespace(
+            recheck=self.recheck,
             fork=deliver.fork_for(SUBJECT, ACCOUNT),
             base="main",
             machine_token=TOKEN,
@@ -249,6 +251,17 @@ class Fork:
                 get=github.listing(READ),
             ),
         )
+
+    def groups_at(self, checkout, run, number, head):
+        """The integration on a PR's head: built on `self.built_on`, the scanned commit."""
+        found = self.on_pr[number]
+        if isinstance(found, str):
+            return found
+        return integration_branch.Integration(OLD_TIP, self.built_on, found)
+
+    def recheck(self, checkout, tip):
+        self.rechecked.append(tip)
+        return self.guard and self.guard_again
 
     def push(self, checkout, branch, head, lease):
         assert branch == "sdlc/release" and lease == self.release_head
@@ -499,3 +512,46 @@ def test_a_merged_release_pr_doesnt_stop_the_next(monkeypatch):
     fork = Fork(monkeypatch, github)
     fork.on_pr[7] = [group("go-proxy")]
     assert deliver_it(fork, releasable_record())["action"] == "opened"
+
+
+def test_the_guard_is_read_again_right_before_the_release_push(monkeypatch):
+    github = FakeGitHub(draft=False)
+    fork = Fork(monkeypatch, github)
+    fork.guard_again = False
+    found = deliver_it(fork, releasable_record())
+    assert found == {"action": "none", "reason": release.NO_GUARD}
+    assert fork.rechecked == [TIP] and fork.pushes == [] and github.writes() == []
+    # The same tip already on sdlc/release isn't pushed again, so it isn't read again.
+    fork = Fork(monkeypatch, github)
+    fork.release_head = TIP
+    assert deliver_it(fork, releasable_record())["action"] == "opened"
+    assert fork.rechecked == [] and fork.pushes == []
+
+
+def test_the_release_pr_is_opened_so_only_the_factory_moves_its_branch(monkeypatch):
+    github = FakeGitHub(draft=False)
+    deliver_it(Fork(monkeypatch, github), releasable_record())
+    [(_, _, payload)] = github.writes()
+    assert payload["maintainer_can_modify"] is False
+
+
+def test_a_scan_without_dependencies_cant_close_the_pr(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github, selected=())
+    fork.run.scan["inventory"] = []
+    fork.on_pr[7] = [group("go-proxy")]
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "kept" and "no dependencies at all" in found["reason"]
+    assert github.writes() == []
+
+
+def test_a_run_older_than_the_pr_cant_close_it(monkeypatch):
+    github = FakeGitHub(draft=False)
+    open_release_pr(github, 7, OLD_TIP)
+    fork = Fork(monkeypatch, github, selected=())
+    fork.built_on = "9" * 40  # not the scanned commit, and not in the (absent) checkout
+    fork.on_pr[7] = [group("go-proxy")]
+    found = deliver_it(fork, unreleasable_record())
+    assert found["action"] == "kept" and "can't tell whether its units are gone" in found["reason"]
+    assert github.writes() == []

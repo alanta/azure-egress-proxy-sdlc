@@ -608,7 +608,10 @@ def _no_push_problems(record: dict[str, Any]) -> list[str]:
         return []
     integration = record["integration"]
     problems = []
-    for branch in ("push", "base_branch"):
+    # A guard found failing when read again, right before the integration or sdlc/release is
+    # pushed, says nothing of what was pushed before then, with the guard met.
+    earlier = () if integration["guard"].get("rechecked") else ("push", "base_branch")
+    for branch in earlier:
         if integration.get(branch, {}).get("state", "not_attempted") != "not_attempted":
             problems.append(f"$.integration.{branch}: pushed or tried, yet nothing may be pushed")
     if integration.get("search", {}).get("state") == "testing":

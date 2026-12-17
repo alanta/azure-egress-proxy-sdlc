@@ -292,9 +292,9 @@ def deliver_release(
     fork = run.fork
     try:
         found = deliver.open_pr_from(fork, run.base, BRANCH, run.machine_token, send=run.send)
+        pr = None if found is None else deliver.pr_link(fork.subject, deliver._number(found))
     except deliver.DeliveryError as error:
         return _failed(f"the open release PR couldn't be read: {error}", run)
-    pr = None if found is None else deliver.pr_link(fork.subject, deliver._number(found))
     head = None if found is None else deliver._at(found, "head", "sha")
     releasable = integration["releasable"]
     if not releasable["value"]:
@@ -312,6 +312,10 @@ def deliver_release(
     try:
         lease = _fork_head(checkout, run)
         if lease != tip:
+            # The guard is read again, with the tip's workflow files, right before the push,
+            # as before every push of the integration (`Run.recheck`).
+            if not run.recheck(checkout, tip):
+                return {"action": "kept", "pr": pr, "reason": NO_GUARD} if pr else _none(NO_GUARD)
             run.push(checkout, BRANCH, tip, lease)
     except deliver.DeliveryError as error:
         return _failed(f"{BRANCH} wasn't pushed: {error}", run, pr)
@@ -362,6 +366,8 @@ def _open(run: Any, pr_title: str, pr_body: str) -> dict[str, Any]:
         "head": f"{fork.account}:{BRANCH}",
         "base": run.base,
         "draft": False,
+        # Only the factory moves sdlc/release: a push by anyone else would be force-pushed over.
+        "maintainer_can_modify": False,
     }
     url = f"{deliver.API}/repos/{fork.subject}/pulls"
     created = deliver._call(run.send, "POST", url, run.machine_token, payload, ok=(201,))
@@ -372,10 +378,9 @@ def _open(run: Any, pr_title: str, pr_body: str) -> dict[str, Any]:
 
 def _groups_at(
     checkout: Path, run: Any, number: int, head: Any
-) -> list[integration_branch.Group] | str:
-    """The units' groups on a release PR's head, fetched from the subject as
-    `refs/pull/<number>/head`, or why they can't be read. The integration's repair isn't a
-    unit."""
+) -> integration_branch.Integration | str:
+    """The integration on a release PR's head, fetched from the subject as
+    `refs/pull/<number>/head`, or why it can't be read."""
     if not (isinstance(head, str) and COMMIT.match(head)):
         return "GitHub's answer gives no head commit for it"
     ref = f"{PR_REF}{number}"
@@ -390,6 +395,11 @@ def _groups_at(
     found = integration_branch.read_at(checkout, head)
     if not isinstance(found, integration_branch.Integration):
         return f"its head isn't an integration of the system's units: {found.why}"
+    return found
+
+
+def _unit_groups(found: integration_branch.Integration) -> list[integration_branch.Group]:
+    """The units' groups: the integration's repair isn't a unit."""
     return [g for g in found.groups if g.unit != integration_branch.NAME]
 
 
@@ -427,13 +437,37 @@ def _declined(checkout: Path, run: Any, tip: str) -> str | None:
     if isinstance(on_head, str):
         what = f"units that can't be compared, so they count as the same ({on_head})"
     else:
-        if _units(on_head) != _units(_tip_groups(checkout, tip)):
+        if _units(_unit_groups(on_head)) != _units(_tip_groups(checkout, tip)):
             return None
         what = "the same units for the same targets"
     said = closer[1] if closer[0] == closed.UNKNOWN else "by the maintainer"
     return deliver.redact(
         DECLINED.format(number=last["number"], closer=said, what=what), *run.tokens()
     )
+
+
+def _cant_tell(checkout: Path, run: Any, base: str) -> str | None:
+    """Why this run can't tell whether the release PR's units are gone, or None when it can:
+    a scan that found no dependencies at all, or a run older than the PR, whose head was built
+    on a commit that isn't the scanned commit or one of its ancestors."""
+    if not run.scan["inventory"]:
+        return "The scan found no dependencies at all, so it can't tell whether its units are gone."
+    scanned = run.scan["subject"]["commit"]
+    if base != scanned and not _at_or_before(checkout, base, scanned):
+        return (
+            "Its head was built on a commit that isn't the scanned commit or one of its "
+            "ancestors, so this run can't tell whether its units are gone."
+        )
+    return None
+
+
+def _at_or_before(checkout: Path, commit: str, scanned: str) -> bool:
+    """Whether a commit is one of the scanned commit's ancestors."""
+    try:
+        _git("merge-base", "--is-ancestor", commit, scanned, cwd=checkout)
+    except SubjectError:
+        return False
+    return True
 
 
 def _not_releasable(
@@ -445,13 +479,17 @@ def _not_releasable(
     if isinstance(on_head, str):
         reason = f"{why}. Its units can't be read: {on_head}"
         return {"action": "kept", "pr": pr, "reason": reason[:DETAIL_LENGTH]}
+    stale = _cant_tell(checkout, run, on_head.base)
+    if stale is not None:
+        return {"action": "kept", "pr": pr, "reason": f"{why}. {stale}"[:DETAIL_LENGTH]}
     selection = run.scan["selection"]
     selected = {u["name"] for u in selection["units"]}
     window_closed = not selection["batch_window"]["open"]
-    held = [g.unit for g in on_head]
+    groups = _unit_groups(on_head)
+    held = [g.unit for g in groups]
     gone = [
         g.unit
-        for g in on_head
+        for g in groups
         if g.unit not in selected and not (window_closed and "batch" in g.reasons)
     ]
     if not held or len(gone) < len(held):
