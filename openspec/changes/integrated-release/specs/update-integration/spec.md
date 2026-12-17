@@ -34,7 +34,7 @@ Every commit of a unit's change on the integration branch SHALL carry the unit's
 
 ### Requirement: Commit as the machine account
 
-Every commit the run makes on the fork's branches SHALL be authored and committed as the machine account: its login and its GitHub noreply address, `<id>+<login>@users.noreply.github.com`, with the id read from GitHub for the machine token at run time. When the token's account isn't the fork's, or GitHub's answer doesn't give its login and id, the run SHALL push nothing, as for a guard setting that isn't met. A carried commit SHALL be stamped again as the machine account, and a group found with commits by any other identity SHALL NOT be kept.
+Every commit the run makes on the fork's branches SHALL be authored and committed as the machine account: its login and its GitHub noreply address, `<id>+<login>@users.noreply.github.com`, with the id read from GitHub for the machine token at run time. When the token's account isn't the fork's, or GitHub's answer doesn't give its login and id, the run SHALL push nothing, as for a guard setting that isn't met. A carried commit SHALL be stamped again as the machine account. While the run may push, a group found for the same scanned commit with commits by any other identity SHALL NOT be kept, and SHALL NOT hold back the push of the branch built without it.
 
 #### Scenario: A group made with an unattributed identity
 

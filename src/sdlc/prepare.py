@@ -591,7 +591,7 @@ class _State:
         as a commit GitHub attributes to it: a group made with another identity is built again
         rather than kept, so that no commit the subject would count as an unknown author's
         reaches the release PR. A carried group is stamped again, as the account. Without the
-        identity, nothing is pushed, so any group may be kept."""
+        identity, or the guard, nothing is pushed, so any group may be kept."""
         return self.identity is None or group.identities == {self.identity}
 
     def blamable(self, name: str, targets: list[dict], reasons: list[str]) -> bool:
@@ -633,7 +633,9 @@ def prepare_units(
     # Read before anything is pushed, and recorded however the run goes on.
     run.guard(checkout, run.scan["subject"]["commit"])
     found = _found(checkout, run)
-    state = _State(scanned, scanned, found[2], identity=run._identity)
+    # Without a guard met nothing is pushed, so nothing is built again for its identity.
+    identity = run._identity if run.may_push() else None
+    state = _State(scanned, scanned, found[2], identity=identity)
     plan = _search_plan(checkout, run, found[2])
     if plan is not None and plan.step.state == search.FOUND:
         state.culprit = plan.prefixes[plan.step.index]["unit"]
@@ -1479,9 +1481,18 @@ def _moved_on(checkout: Path, run: Run, tip: str) -> str | None:
 def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:
     """The units this run left out for a reason that may pass (deferred, unknown, an error, or
     a marker that wasn't pushed) whose group, for the same targets and reasons, the branch
-    found on the fork holds."""
+    found on the fork holds, where a later run could still keep or carry it: a group judged by
+    other gate rules, or found for the same scanned commit with commits by another identity,
+    is built again anyway, so holding the branch back for it would only rebuild it, with the
+    agent, run after run."""
     if state.found is None:
         return []
+    usable = [
+        g
+        for g in state.found.groups
+        if g.rules == integration_branch.RULES
+        and (state.found.base != state.scanned or state.attributed(g))
+    ]
     held = []
     for entry in entries:
         outcome = entry["outcome"]
@@ -1490,9 +1501,7 @@ def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:
             and (entry.get("marker") or {}).get("state") != "pushed"
         )
         targets = _targets(entry)
-        if passing and any(
-            _same(g, entry["name"], targets, entry["reasons"]) for g in state.found.groups
-        ):
+        if passing and any(_same(g, entry["name"], targets, entry["reasons"]) for g in usable):
             held.append(entry["name"])
     return held
 

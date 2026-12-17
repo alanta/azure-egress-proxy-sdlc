@@ -1536,6 +1536,61 @@ def test_a_group_made_as_another_identity_reaches_the_fork_as_the_machine_accoun
     assert [u["joined"] for u in again] == ["kept", "kept"]
 
 
+def test_a_unit_deferred_doesnt_hold_back_a_group_made_as_another_identity(
+    repos, checked, verifier
+):
+    """A group that can't be kept for its identity is built again by every run, so a unit
+    deferred this run mustn't keep the old branch on the fork: the next run would only build
+    it again, with the agent."""
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True, nginx=True)
+    earlier = FakeGitHub()
+    earlier.user = {"login": ACCOUNT, "id": 1}
+    run_whole(repo, fork_path, earlier, scan, verifier=verifier, runner=Fake(agent_bump))
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, max_agents=0)
+    assert [u["outcome"] for u in record["units"]] == ["deferred", "integrated"]
+    assert record["integration"]["push"]["state"] == "pushed"
+    tip = on_fork(fork_path, "sdlc/integration")
+    assert authors(fork_path, scan["subject"]["commit"], tip) == {IDENTITY + IDENTITY}
+
+
+def test_a_failed_guard_builds_nothing_again_for_its_identity(repos, checked, verifier):
+    repo, fork_path = repos
+    scan = scan_of(repo, nginx=True)
+    earlier = FakeGitHub()
+    earlier.user = {"login": ACCOUNT, "id": 1}
+    run_whole(repo, fork_path, earlier, scan, verifier=verifier)
+    github = FakeGitHub()
+    github.workflows.append({"path": ".github/workflows/deploy-2.yml", "state": "active"})
+    units = run_once(repo, fork_path, github, scan, verifier=verifier)
+    assert [u["joined"] for u in units] == ["kept", "kept"]
+
+
+def test_a_group_is_attributed_only_when_every_commit_is_the_machine_accounts():
+    from dataclasses import replace
+
+    from sdlc.prepare import _State
+
+    state = _State("a", "a", identity=IDENTITY)
+    group = integration_branch.Group(
+        "integration",
+        ["b"],
+        [],
+        [],
+        True,
+        [],
+        [],
+        [],
+        rules=integration_branch.RULES,
+        identities=frozenset({("sdlc", "sdlc@noreply.invalid")}),
+    )
+    assert not state.attributed(group)
+    assert state.attributed(replace(group, identities=frozenset({IDENTITY})))
+    assert _State("a", "a").attributed(group)  # without the identity, nothing is pushed
+
+
 def test_a_marker_is_committed_as_the_machine_account(repos, checked, verifier, tmp_path):
     repo, fork_path = repos
     checked["passes"] = False
