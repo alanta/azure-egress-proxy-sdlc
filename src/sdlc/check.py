@@ -235,14 +235,23 @@ class GoMod:
     directives: tuple[tuple[str, str], ...]
 
 
+class Fix(NamedTuple):
+    """An advisory's fix, as a unit's evidence gives it: its fixed version, else the last
+    version it affects."""
+
+    fixed: str | None
+    last_affected: str | None = None
+
+
 @dataclass(frozen=True)
 class GoSelection:
     """What the check needs to accept a Go module target that Go's version selection raised
-    past its planned version (#78): the fixed versions each target was selected for, by its
-    id, and a module's go.mod at a version, as Go's own tooling reads it, verified against the
-    checksum database (`verify.go_mod_at`). The reader raises Unavailable when it can't."""
+    past its planned version (#78): the fixes of the advisories each target was selected for,
+    by its id, and a module's go.mod at a version, as Go's own tooling reads it, verified
+    against the checksum database (`verify.go_mod_at`). The reader raises Unavailable when it
+    can't."""
 
-    fixes: dict[str, tuple[str, ...]]
+    fixes: dict[str, tuple[Fix, ...]]
     go_mod: Callable[[str, str], str]
 
 
@@ -316,6 +325,7 @@ def check(
         target_lines = _target_lines(before, [*targets, *derived])
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
+        raised = []
         target_lines = {}
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
@@ -1180,11 +1190,19 @@ def raised_targets(
     when Go's version selection put it there (#78), and the targets accepted so.
 
     Such a target is accepted only when its go.mod requirement changed its version alone, to a
-    tagged release (not a pseudo-version) in the planned version's major, at or above every
-    fixed version the target was selected for, and exactly the version that the go.mod of
-    another Go module target in the same go.mod requires at that target's version, a target
-    the change did reach. An agent picking a version itself can't meet that. A go.mod that
-    can't be read leaves the target unknown, unless another target's go.mod accepts it."""
+    tagged release (not a pseudo-version) in the planned version's major, at or above the
+    fixed version (or above the last affected version) of every advisory the target was
+    selected for, and exactly the version that the go.mod of another Go module target in the
+    same go.mod requires at that target's version, a target the change did reach. An agent
+    picking a version itself can't meet that. Neither module may be replaced in the subject's
+    go.mod, since Go then selects from another go.mod than the one read here. A go.mod that
+    can't be read, or a fix that can't be ordered, leaves the target unknown, unless another
+    target's go.mod accepts it.
+
+    "Reaches the fix" is an ordering here, while the scan compares a candidate with the
+    advisory's affected ranges: a later range that affects the raised version again, or an
+    advisory the planned version wasn't affected by, isn't seen by the check. The subject's
+    own vulnerability scan in CI and the next scan see them."""
     by_target = {
         t["dependency"]: t
         for t in targets
@@ -1205,6 +1223,16 @@ def raised_targets(
         else:
             kept.append(unknown or failure)
     return kept, sorted(raised, key=lambda r: r["dependency"])
+
+
+def _go_replaced(base: Inventory, file: str, module: str) -> bool:
+    """Whether the go.mod replaces the module, at any version, or can't be read to tell."""
+    go_mod = base.go_mods.get(file)
+    if go_mod is None:
+        return True
+    return any(
+        name == "replace" and words.split()[:1] == [module] for name, words in go_mod.directives
+    )
 
 
 def _go_requirement(entry: Entry | None) -> bool:
@@ -1242,10 +1270,26 @@ def _raised(
         or gomodver.compare(end, planned) != 1
     ):
         return None, None
-    for fixed in selection.fixes.get(dep_id, ()):
-        if gomodver.compare(end, fixed) not in (0, 1):
-            return None, None
+    if _go_replaced(base, before.file, before.name):
+        return None, None
     unread: list[str] = []
+    for fix in selection.fixes.get(dep_id, ()):
+        if fix.fixed is not None:
+            reached = gomodver.compare(end, fix.fixed)
+            if reached == -1:
+                return None, None
+        else:
+            reached = gomodver.compare(end, fix.last_affected) if fix.last_affected else None
+            if reached in (-1, 0):
+                return None, None
+        if reached is None:
+            unread.append(f"its fix {fix.fixed or fix.last_affected} can't be ordered")
+    if unread:
+        return None, _unknown(
+            f"{before.name} in {before.file} is at {end}, above its target {planned}; whether "
+            f"it reaches every fix is unknown: {'; '.join(unread)}",
+            dependency=dep_id,
+        )
     for other_id, other in sorted(by_target.items()):
         required = base.entries.get(other_id)
         if (
@@ -1254,6 +1298,7 @@ def _raised(
             or not _go_requirement(required)
             or required.file != before.file
             or not isinstance(other.get("version"), str)
+            or _go_replaced(base, required.file, required.name)
         ):
             continue
         try:

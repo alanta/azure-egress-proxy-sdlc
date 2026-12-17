@@ -1200,8 +1200,23 @@ RAISED = {
 RAISED_REVIEW = {"kind": "raised_target", "dependency": CRYPTO, "version": "v0.60.0"}
 
 
-def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
+def raised_unit(record):
+    """actions-minor-patch, given the targets of #78 to raise one by another."""
     actions = unit(record, "actions-minor-patch")
+    actions["targets"] += [
+        {"dependency": CRYPTO, "current": "v0.55.0", "version": RAISED["planned"]},
+        {
+            "dependency": RAISED["required_by"]["dependency"],
+            "current": "v0.58.0",
+            "version": "v0.64.0",
+        },
+    ]
+    actions["check"]["compared"] += [CRYPTO, RAISED["required_by"]["dependency"]]
+    return actions
+
+
+def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
+    actions = raised_unit(record)
     actions["check"]["raised_targets"] = [RAISED]
     actions["review"].insert(0, RAISED_REVIEW)
     assert validate(record) == []
@@ -1222,10 +1237,28 @@ def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
         (lambda u: u["review"].append({"kind": "raised_target", "dependency": CRYPTO}), "version"),
         (lambda u: u["review"].append({"kind": "breaking", "version": "v1.0.0"}), "version"),
         (lambda u: u["check"].update(raised_targets=[]), "raised_targets"),
+        (
+            lambda u: (
+                u["check"].update(raised_targets=[RAISED | {"planned": "v0.59.0"}]),
+                u["review"].append(RAISED_REVIEW),
+            ),
+            "not a target raised by another target the change reached",
+        ),
+        (
+            lambda u: (
+                u["check"].update(
+                    raised_targets=[
+                        RAISED | {"required_by": {"dependency": CRYPTO, "version": "v0.60.0"}}
+                    ]
+                ),
+                u["review"].append(RAISED_REVIEW),
+            ),
+            "not a target raised by another target the change reached",
+        ),
     ],
 )
 def test_a_raised_target_is_listed_exactly_when_the_check_found_it(record, change, expected):
-    change(unit(record, "actions-minor-patch"))
+    change(raised_unit(record))
     problems = validate(record)
     assert any(expected in p for p in problems), problems
 

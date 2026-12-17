@@ -2169,9 +2169,10 @@ def x_module(name, version):
     )
 
 
-def raise_case(crypto="v0.60.0", net="v0.64.0"):
-    before = inventory(x_module("crypto", "v0.55.0"), x_module("net", "v0.58.0"))
-    after = inventory(x_module("crypto", crypto), x_module("net", net))
+def raise_case(crypto="v0.60.0", net="v0.64.0", *directives):
+    mods = go_mod(("module", "example.com/proxy"), *directives)
+    before = inventory(x_module("crypto", "v0.55.0"), x_module("net", "v0.58.0"), go_mods=mods)
+    after = inventory(x_module("crypto", crypto), x_module("net", net), go_mods=mods)
     targets = [
         target(X_CRYPTO, "v0.55.0", CRYPTO_PSEUDO),
         target(X_NET, "v0.58.0", "v0.64.0"),
@@ -2196,11 +2197,14 @@ class GoMods:
         return self.mods[module, version]
 
 
-FIXES = {X_CRYPTO: (CRYPTO_PSEUDO, "v0.56.0"), X_NET: ("v0.60.0", "v0.64.0")}
+FIXES = {
+    X_CRYPTO: (checking.Fix(CRYPTO_PSEUDO), checking.Fix("v0.56.0")),
+    X_NET: (checking.Fix("v0.60.0"), checking.Fix("v0.64.0")),
+}
 
 
-def raise_checked(crypto="v0.60.0", net="v0.64.0", *, go_mods=None, fixes=FIXES):
-    before, after, targets = raise_case(crypto, net)
+def raise_checked(crypto="v0.60.0", net="v0.64.0", *directives, go_mods=None, fixes=FIXES):
+    before, after, targets = raise_case(crypto, net, *directives)
     _, failures, _, _ = compare(before, after, targets)
     reader = go_mods if go_mods is not None else GoMods()
     return checking.raised_targets(
@@ -2257,13 +2261,28 @@ def test_a_version_no_target_requires_isnt_accepted():
     assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
 
 
-def test_a_raise_below_a_fix_the_target_was_selected_for_isnt_accepted():
-    fixes = FIXES | {X_CRYPTO: (CRYPTO_PSEUDO, "v0.61.0")}
-    failures, raised = raise_checked(fixes=fixes)
+@pytest.mark.parametrize(
+    "fix",
+    [checking.Fix("v0.61.0"), checking.Fix(None, "v0.60.0"), checking.Fix(None, "v0.61.0")],
+)
+def test_a_raise_that_doesnt_reach_a_fix_the_target_was_selected_for_isnt_accepted(fix):
+    failures, raised = raise_checked(fixes=FIXES | {X_CRYPTO: (checking.Fix(CRYPTO_PSEUDO), fix)})
     assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
-    # A fix with no version to compare can't be shown reached either.
-    failures, raised = raise_checked(fixes=FIXES | {X_CRYPTO: (None,)})
-    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+
+
+def test_a_raise_above_the_last_affected_version_reaches_the_fix():
+    failures, raised = raise_checked(fixes={X_CRYPTO: (checking.Fix(None, "v0.59.0"),)})
+    assert failures == [] and [r["version"] for r in raised] == ["v0.60.0"]
+
+
+@pytest.mark.parametrize(
+    "fix", [checking.Fix(None), checking.Fix("0.56.0"), checking.Fix(None, "x")]
+)
+def test_a_fix_that_cant_be_ordered_leaves_the_raise_unknown(fix):
+    go_mods = GoMods()
+    failures, raised = raise_checked(fixes={X_CRYPTO: (fix,)}, go_mods=go_mods)
+    assert kinds(failures) == [(UNKNOWN, X_CRYPTO)] and raised == []
+    assert go_mods.asked == []
 
 
 def test_only_a_target_the_change_reached_can_require_the_raise():
@@ -2291,7 +2310,9 @@ def test_a_raise_that_changed_more_than_the_version_isnt_accepted():
     indirect = declared(
         GO_MOD, "golang.org/x/crypto", "v0.60.0", manager="gomod", datasource="go", depType="x"
     )
-    after = inventory(*changed(list(after.entries.items()), X_CRYPTO, indirect[1]))
+    after = inventory(
+        *changed(list(after.entries.items()), X_CRYPTO, indirect[1]), go_mods=after.go_mods
+    )
     _, failures, _, _ = compare(before, after, targets)
     failures, raised = checking.raised_targets(
         before, after, targets, failures, checking.GoSelection(FIXES, GoMods())
@@ -2319,3 +2340,47 @@ def test_check_accepts_a_raised_target_only_with_a_go_selection(repo, monkeypatc
     assert result["needs_review"] is True
     assert [r["version"] for r in result["raised_targets"]] == ["v0.60.0"]
     assert valid(result) == []
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [
+        ("replace", "golang.org/x/net => example.com/fork/net v0.64.0"),
+        ("replace", "golang.org/x/crypto v0.55.0 => ./crypto"),
+    ],
+)
+def test_a_module_the_subject_replaces_cant_justify_a_raise(replace):
+    go_mods = GoMods()
+    failures, raised = raise_checked("v0.60.0", "v0.64.0", replace, go_mods=go_mods)
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+    assert go_mods.asked == []
+
+
+def test_a_target_of_another_go_mod_cant_justify_a_raise():
+    other = "tools/go.mod"
+    net = declared(
+        other, "golang.org/x/net", "v0.58.0", manager="gomod", datasource="go", depType="require"
+    )
+    raised_net = (net[0], replaced(net[1], facts=net[1].facts | {"currentValue": "v0.64.0"}))
+    mods = go_mod(("module", "example.com/proxy")) | {other: GoMod((), (("module", "t"),))}
+    before = inventory(x_module("crypto", "v0.55.0"), net, go_mods=mods)
+    after = inventory(x_module("crypto", "v0.60.0"), raised_net, go_mods=mods)
+    targets = [target(X_CRYPTO, "v0.55.0", CRYPTO_PSEUDO), target(net[0], "v0.58.0", "v0.64.0")]
+    _, failures, _, _ = compare(before, after, targets)
+    go_mods = GoMods()
+    failures, raised = checking.raised_targets(
+        before, after, targets, failures, checking.GoSelection(FIXES, go_mods)
+    )
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO)] and raised == []
+    assert go_mods.asked == []
+
+
+def test_a_target_with_more_than_one_failure_isnt_accepted():
+    before, after, targets = raise_case()
+    _, failures, _, _ = compare(before, after, targets)
+    failures.append(checking._other(X_CRYPTO, "something else changed too"))
+    failures, raised = checking.raised_targets(
+        before, after, targets, failures, checking.GoSelection(FIXES, GoMods())
+    )
+    assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO), (OTHER_CHANGED, X_CRYPTO)]
+    assert raised == []

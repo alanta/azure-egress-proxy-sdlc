@@ -2048,11 +2048,12 @@ def _verify(
 
 
 def go_selection(run: Run, unit: dict[str, Any]) -> check.GoSelection:
-    """What the check needs to accept a raised Go module target of the unit: the fixed
-    versions its advisories name, by dependency, and the run's go.mod reader."""
-    fixes: dict[str, list[str]] = {}
+    """What the check needs to accept a raised Go module target of the unit: the fixes its
+    advisories name, by dependency, and the run's go.mod reader."""
+    fixes: dict[str, list[check.Fix]] = {}
     for advisory in unit.get("evidence", {}).get("advisories", []):
-        fixes.setdefault(advisory["dependency"], []).append(advisory.get("fixed_version"))
+        fix = check.Fix(advisory.get("fixed_version"), advisory.get("last_affected"))
+        fixes.setdefault(advisory["dependency"], []).append(fix)
     return check.GoSelection({k: tuple(v) for k, v in fixes.items()}, run.go_mod)
 
 

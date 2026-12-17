@@ -464,6 +464,7 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
         }
         if raised != listed_raised:
             problems.append(f"{path}.review: not the targets its check found raised")
+        problems += _raised_problems(unit, check, path)
         if ("directive_raise" in kinds) != bool(check["directive_raises"]):
             problems.append(f"{path}.review: directive_raise is listed exactly when it holds")
         paths = {r["path"] for r in unit["review"] if r["kind"] == "path"}
@@ -502,6 +503,27 @@ def added_modules(check: dict[str, Any]) -> list[str]:
             name = f"(a name that isn't shown, {digest})"
         found.add(f"{ecosystem}:{name}")
     return sorted(found)
+
+
+def _raised_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
+    """Each target the check found raised is a target of the unit, at its planned version,
+    required by another of its targets at that target's version, and neither has a failure."""
+    planned = {t["dependency"]: t["version"] for t in unit["targets"]}
+    failed = {f.get("dependency") for f in check["failures"]}
+    problems = []
+    for i, raised in enumerate(check.get("raised_targets", [])):
+        by = raised["required_by"]
+        if (
+            planned.get(raised["dependency"]) != raised["planned"]
+            or by["dependency"] == raised["dependency"]
+            or planned.get(by["dependency"]) != by["version"]
+            or {raised["dependency"], by["dependency"]} & failed
+        ):
+            problems.append(
+                f"{path}.check.raised_targets[{i}]: not a target raised by another target the "
+                "change reached"
+            )
+    return problems
 
 
 def _review_key(reason: dict[str, Any]) -> tuple[str, str]:
