@@ -18,7 +18,9 @@ from sdlc.prepare_record import DETAIL_LENGTH, canonical_targets
 from sdlc.report import count, text
 from sdlc.subject import COMMIT, SubjectError, _git, github_url
 
-NEEDS_REVIEW = deliver.NEEDS_REVIEW
+# The title starts with a gitmoji, as the subject's history does. It never says "needs review":
+# the title becomes the squash commit's subject on the subject's main; the body says it.
+TITLE_MARK = "\u2b06\ufe0f "
 # A title's names and versions keep only these characters, each cut to NAME_LIMIT.
 _UNSAFE = re.compile(r"[^A-Za-z0-9._/@:+-]")
 NAME_LIMIT = 80
@@ -62,7 +64,7 @@ def _safe(value: str) -> str:
 
 
 def title(record: dict[str, Any], scan: dict[str, Any]) -> str:
-    """`[needs review] ` where it applies, then `Update <package> to <version>`, naming the
+    """`TITLE_MARK`, then `Update <package> to <version>`, naming the
     first package of the units' targets by name, with `and <n> more` for the other distinct
     packages. Derived targets don't count."""
     entries = {d["id"]: d for d in scan["inventory"]}
@@ -71,7 +73,7 @@ def title(record: dict[str, Any], scan: dict[str, Any]) -> str:
         for u in released(record)
         for t in u["targets"]
     )
-    mark = NEEDS_REVIEW if needs_review(record) else ""
+    mark = TITLE_MARK
     if not moves:
         return f"{mark}Update dependencies"[:TITLE_LIMIT]
     name, version, _ = moves[0]
@@ -152,14 +154,7 @@ def body(record: dict[str, Any], scan: dict[str, Any]) -> str:
     selected = {u["name"]: u for u in scan["selection"]["units"]}
     view = report._View(scan)
     subject = scan["subject"]
-    lines = [
-        f"Prepared by the SDLC system from a scan of {text(subject['repository'])} at "
-        f"{text(subject['commit'])}. This is the integration's releasable commit "
-        f"{text(integration['tip'])}: each unit below passed its check and local verification, "
-        "and the subject's CI and the release dry run passed on the system's fork. The "
-        "maintainer decides whether to merge it; the system never merges or approves it.",
-        "",
-    ]
+    lines: list[str] = []
     reviews = [
         (u["name"], [review_text(r, _secured(selected.get(u["name"]))) for r in u["review"]])
         for u in units
@@ -168,10 +163,17 @@ def body(record: dict[str, Any], scan: dict[str, Any]) -> str:
     if _repaired(record):
         reviews.append((integration_branch.NAME, ["the agent repaired the integration's CI"]))
     if reviews:
-        lines += ["**Needs review:**", ""]
+        lines += ["## Needs review", ""]
         lines += [f"- {text(name)}: {'; '.join(why)}" for name, why in reviews]
         lines.append("")
-
+    lines += [
+        f"Prepared by the SDLC system from a scan of {text(subject['repository'])} at "
+        f"{text(subject['commit'])}. This is the integration's releasable commit "
+        f"{text(integration['tip'])}: each unit below passed its check and local verification, "
+        "and the subject's CI and the release dry run passed on the system's fork. The "
+        "maintainer decides whether to merge it; the system never merges or approves it.",
+        "",
+    ]
     lines += ["## Units", ""]
     for unit in units:
         chosen = selected.get(unit["name"])

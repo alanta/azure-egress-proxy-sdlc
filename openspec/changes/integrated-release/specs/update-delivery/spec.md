@@ -21,17 +21,17 @@ The system SHALL have at most one open release PR on the subject, from `sdlc/rel
 
 ### Requirement: Title and describe the release PR from the record
 
-The release PR's title SHALL be `[needs review] ` when any change in it needs review, then `Update <package> to <version>`, naming the first package among its units' targets in order of package name, the Go directive as `Go`, with `and <n> more` counting the other distinct packages; derived targets SHALL NOT count. Names, versions and the title SHALL be bounded and limited to a safe set of characters. The body SHALL be rendered from the record: each unit with its reasons, evidence, targets and derived targets, who made the change and each "needs review" reason; the modules added transitively, under "Review: supply chain", one line per unit with the count and the names; the validation; the units left out with their outcomes; and the held escalations.
+The release PR's title SHALL start with the gitmoji `⬆️ ` and SHALL NOT say "needs review", since it becomes the squash commit's subject on the subject's `main`; then `Update <package> to <version>`, naming the first package among its units' targets in order of package name, the Go directive as `Go`, with `and <n> more` counting the other distinct packages; derived targets SHALL NOT count. Names, versions and the title SHALL be bounded and limited to a safe set of characters. The body SHALL be rendered from the record, opening with a "Needs review" heading and each "needs review" reason when any applies: each unit with its reasons, evidence, targets and derived targets, who made the change; the modules added transitively, under "Review: supply chain", one line per unit with the count and the names; the validation; the units left out with their outcomes; and the held escalations.
 
 #### Scenario: The title of a release with one module unit
 
 - **WHEN** the release PR holds only `go-proxy`, which moves Go to 1.27.5 and three Go modules and needs review
-- **THEN** it is titled `[needs review] Update Go to 1.27.5 and 3 more`, and its body names the unit `go-proxy`
+- **THEN** it is titled `⬆️ Update Go to 1.27.5 and 3 more`, and its body names the unit `go-proxy`
 
 #### Scenario: The title of a routine release
 
 - **WHEN** the release PR holds one routine unit that moves only `golang.org/x/net` to `v0.64.0`
-- **THEN** it is titled `Update golang.org/x/net to v0.64.0`
+- **THEN** it is titled `⬆️ Update golang.org/x/net to v0.64.0`
 
 #### Scenario: The body lists what was left out and what is held
 

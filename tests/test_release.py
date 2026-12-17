@@ -81,7 +81,7 @@ def only(record, *names):
 def test_a_routine_release_of_one_package():
     record = only(prepared(), "microsoft")
     record["units"][[u["name"] for u in record["units"]].index("microsoft")]["review"] = []
-    assert release.title(record, scan()) == "Update Aspire.AppHost.Sdk to 13.6.1"
+    assert release.title(record, scan()) == "\u2b06\ufe0f Update Aspire.AppHost.Sdk to 13.6.1"
 
 
 def test_go_proxys_title_names_go_first_and_counts_the_rest():
@@ -102,7 +102,7 @@ def test_go_proxys_title_names_go_first_and_counts_the_rest():
             "raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.27.5"},
         }
     ]
-    assert release.title(record, scan()) == "[needs review] Update Go to 1.27.5 and 3 more"
+    assert release.title(record, scan()) == "\u2b06\ufe0f Update Go to 1.27.5 and 3 more"
 
 
 def test_a_package_in_two_files_counts_once():
@@ -111,7 +111,7 @@ def test_a_package_in_two_files_counts_once():
     unit["targets"].append(
         target("nuget:src/Other/Other.csproj:Aspire.AppHost.Sdk", "13.5.0", "13.6.1")
     )
-    assert release.title(record, scan()) == "[needs review] Update Aspire.AppHost.Sdk to 13.6.1"
+    assert release.title(record, scan()) == "\u2b06\ufe0f Update Aspire.AppHost.Sdk to 13.6.1"
 
 
 def test_unsafe_characters_are_replaced_and_long_names_cut():
@@ -120,8 +120,8 @@ def test_unsafe_characters_are_replaced_and_long_names_cut():
     unit["review"] = []
     unit["targets"] = [target("npm:package.json:a b`<x>[y](z)" + "n" * 200, "1", "2 3\n")]
     title = release.title(record, scan())
-    assert title.startswith("Update a_b__x__y__z_n")
-    name = title.removeprefix("Update ").split(" to ")[0]
+    assert title.startswith("\u2b06\ufe0f Update a_b__x__y__z_n")
+    name = title.removeprefix("\u2b06\ufe0f Update ").split(" to ")[0]
     assert len(name) == release.NAME_LIMIT
     assert title.endswith(" to 2_3_")
     unit["targets"] += [target(f"npm:package.json:p{i}", "1", "2") for i in range(3)]
@@ -131,7 +131,8 @@ def test_unsafe_characters_are_replaced_and_long_names_cut():
 def test_the_body_lists_units_reasons_modules_validation_left_out_and_held():
     body = release.body(prepared(), scan())
     assert TIP in body
-    assert "**Needs review:**" in body
+    assert body.startswith("## Needs review\n")
+    assert body.index("## Needs review") < body.index("Prepared by the SDLC")
     assert "- go-proxy: a breaking update; the agent made part of the change; raises a Go " in body
     assert "### go-proxy" in body and "### microsoft" in body
     # The scan's evidence and targets come along: x/net's advisory.
@@ -188,7 +189,7 @@ def test_a_repaired_integration_needs_review():
     release.released(record)[0]["review"] = []
     assert not release.needs_review(record)
     record["integration"]["repair"] = {"state": "passed", "failed_checks": ["CI result"]}
-    assert release.title(record, scan()).startswith("[needs review] ")
+    assert "needs review" not in release.title(record, scan()).lower()
     assert "- integration: the agent repaired the integration's CI" in release.body(record, scan())
 
 

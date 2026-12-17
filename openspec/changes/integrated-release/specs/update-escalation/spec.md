@@ -62,7 +62,7 @@ A module that a change adds transitively (a new `// indirect` requirement, a new
 #### Scenario: A lifecycle move
 
 - **WHEN** `go-proxy` joins the integration with the lifecycle reason, applied by the agent
-- **THEN** it stays in the release, the release PR is titled with `[needs review]`, and its body lists the breaking unit and the agent's change as reasons
+- **THEN** it stays in the release, the release PR's body opens with them under "Needs review", and lists the breaking unit and the agent's change as reasons
 
 ### Requirement: Defer agent work above the spending cap
 
