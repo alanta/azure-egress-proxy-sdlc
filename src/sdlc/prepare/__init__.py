@@ -58,6 +58,13 @@ says.
 Nothing is pushed until the fork's guard is met (`Run.guard`). Every unit ends with an outcome,
 and an error nothing here expected is recorded for its unit, by its type only, and the run goes
 on with the next unit, on the state without it.
+
+"Decision N" in this package and in `sdlc.search` is design decision N of
+`openspec/changes/archive/2026-12-18-integrated-release/design.md`. The stages live in their
+own modules: `unit` (one unit), `carry` (keep or carry a found group), `fork` (push, CI, dry
+run, releasable), `integration_repair`, `sdlc.search` (the search) and `records` (the record);
+`run` holds what a run works with, and `reasons` its outcomes and reasons. docs/code-map.md
+maps the rest.
 """
 
 from collections.abc import Callable

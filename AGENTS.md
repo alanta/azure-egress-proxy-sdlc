@@ -35,7 +35,7 @@ uv run ruff check && uv run ruff format --check
 uv run sdlc scan --help
 ```
 
-How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
+Where things live in `src/sdlc`: [docs/code-map.md](docs/code-map.md). How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
 
 Pitfalls already solved in the Renovate integration (see the comments in `src/sdlc/renovate.py` and `src/sdlc/config/scan.renovate.json5`):
 - Renovate's local mode reads only git-tracked files, so the trial policy is committed into the throwaway checkout.
