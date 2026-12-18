@@ -17,4 +17,4 @@
 
 ## 5. Scratch run
 
-- [ ] 5.1 Run one prepare against the scratch repository with `--date 2027-01-04`. Verify: it behaves as before: groups that still hold are kept, and nothing unexpected is pushed or recorded.
+- [x] 5.1 Run one prepare against the scratch repository with `--date 2027-01-04`. Verify: it behaves as before: groups that still hold are kept, and nothing unexpected is pushed or recorded.
