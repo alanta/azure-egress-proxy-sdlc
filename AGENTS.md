@@ -30,7 +30,7 @@ Python 3.12+ with [uv](https://docs.astral.sh/uv/). Use Python for new tooling, 
 
 ```bash
 uv sync
-uv run pytest
+uv run pytest                    # all; -m "not image" leaves out the tests that run containers
 uv run ruff check && uv run ruff format --check
 uv run sdlc scan --help
 ```

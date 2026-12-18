@@ -849,6 +849,7 @@ def runtime_works() -> bool:
     return subprocess.run([runtime, "info"], capture_output=True, check=False).returncode == 0
 
 
+@pytest.mark.image
 @pytest.mark.skipif(not runtime_works(), reason="no container runtime available")
 def test_an_incomplete_go_sum_fails_go_mod_tidy_diff(tmp_path):
     path = tmp_path / "s"
