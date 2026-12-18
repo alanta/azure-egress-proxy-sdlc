@@ -17,6 +17,8 @@ from sdlc.subject import Revision, checkout
 SUBJECT = "alanta/demo"
 ACCOUNT = "alanta-factory"
 FORK = f"{ACCOUNT}/demo"
+# The machine account's commit identity, as the fake GitHub's GET /user gives it.
+IDENTITY = (ACCOUNT, f"4242+{ACCOUNT}@users.noreply.github.com")
 TOKEN = "ghp_machine-token-value-for-tests"  # noqa: S105 - a fake
 TARGETS = [{"dependency": "dockerfile:Dockerfile:python", "current": "3.12", "version": "3.15"}]
 API = "https://api.github.com"
@@ -297,6 +299,23 @@ def test_the_guard_accepts_the_systems_own_push(origin):
     fork = fork_of(origin[1])
     deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", None)
     deliver.guard(fork, fork.url, f"{HEAD}:{GUARDED}", "b" * 40)
+    for branch in ("integration", "base", "trial", "release"):
+        deliver.guard(fork, fork.url, f"{HEAD}:refs/heads/sdlc/{branch}", None)
+
+
+@pytest.mark.parametrize("branch", ["sdlc/main", "sdlc/Integration", "sdlc/integration/x"])
+def test_the_guard_refuses_a_branch_neither_a_units_nor_the_factorys(origin, branch):
+    fork = replace(fork_of(origin[1]), default_branch="sdlc/main")
+    with pytest.raises(deliver.PushRefused):
+        deliver.guard(fork, fork.url, f"{HEAD}:refs/heads/{branch}", None)
+
+
+def test_the_integration_branch_is_pushed_to_the_fork(origin):
+    repo, fork_path = origin
+    fork = fork_of(fork_path)
+    head = git(repo, "rev-parse", "HEAD")
+    deliver.push_branch(repo, fork, "sdlc/integration", head, None, TOKEN)
+    assert git(fork_path, "rev-parse", "refs/heads/sdlc/integration") == head
 
 
 def test_a_refused_push_never_runs_git(origin, calls):
@@ -333,14 +352,30 @@ class FakeGitHub:
         self.draft = draft
         self.fork = fork or {
             "full_name": FORK,
-            "owner": {"login": ACCOUNT},
+            "owner": {"login": ACCOUNT, "type": "User"},
             "fork": True,
             "parent": {"full_name": SUBJECT},
             "default_branch": "main",
         }
         self.fail: dict[str, Response] = {}
-        # The fork's Actions permissions, as GitHub answers for them.
-        self.actions = {"enabled": False, "sha_pinning_required": False}
+        # The fork's guarded settings, as GitHub answers for them: by default, the guard's.
+        self.actions = {"enabled": True, "sha_pinning_required": True}
+        self.workflow_token = {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False,
+        }
+        self.workflows = [
+            {"path": ".github/workflows/ci.yml", "state": "active"},
+            {"path": ".github/workflows/release.yml", "state": "active"},
+            {"path": ".github/workflows/deploy.yml", "state": "disabled_manually"},
+        ]
+        self.counts = {
+            "actions/secrets": 0,
+            "dependabot/secrets": 0,
+            "actions/variables": 0,
+            "environments": 0,
+        }
+        self.scopes: str | None = "repo, workflow"  # the machine token's, as GitHub says
         # A comment is its body, written by the machine account, or (author, body).
         self.comments: dict[int, list[str | tuple[str, str]]] = {}
         # How many items the scan's listings give a page; None gives them all at once.
@@ -352,6 +387,23 @@ class FakeGitHub:
         self.events: dict[int, list[dict]] = {}
         # Answers the scan's token gets instead, by a part of the URL's path.
         self.read_fail: dict[str, Response] = {}
+        # The PRs inside the fork, by number, as GitHub shows them.
+        self.fork_prs: dict[int, dict] = {}
+        # Check runs by repository and commit, as GitHub lists them; workflow runs on the fork
+        # (each with head_sha, event, path, status, conclusion and id), and each run's jobs.
+        self.check_runs: dict[tuple[str, str], list[dict]] = {}
+        self.workflow_runs: list[dict] = []
+        # The subject's workflow runs, as for the fork, and check suites by repository and
+        # commit.
+        self.subject_workflow_runs: list[dict] = []
+        self.check_suites: dict[tuple[str, str], list[dict]] = {}
+        self.jobs: dict[int, list[dict]] = {}
+        # A job's log by its id, as the read token gets it: GitHub answers 404 for any other.
+        self.job_logs: dict[int, str] = {}
+        # The dispatches the machine account made: (workflow, ref, inputs).
+        self.dispatches: list[tuple[str, str, dict]] = []
+        # The machine token's user, as GitHub answers for it.
+        self.user: dict = {"login": ACCOUNT, "id": 4242}
 
     def add(
         self,
@@ -420,7 +472,7 @@ class FakeGitHub:
         """GitHub's lists of PRs, and of a PR's events and comments, read with the scan's
         token. Without a head, only open PRs are asked for."""
 
-        def get(url, token):
+        def get(url, token, **limits):
             assert token == read_token
             parts = urlsplit(url)
             path = parts.path
@@ -428,6 +480,36 @@ class FakeGitHub:
                 if part in path:
                     return answer
             number = path.split("/")[-2] if "/issues/" in path else None
+            found = re.fullmatch(
+                r"/repos/([^/]+/[^/]+)/commits/([0-9a-f]{40})/check-(runs|suites)", path
+            )
+            if found:
+                repository, sha, kind = found.groups()
+                if kind == "suites":
+                    suites = self.check_suites.get((repository, sha), [])
+                    return ok({"total_count": len(suites), "check_suites": suites})
+                runs = self.check_runs.get((repository, sha), [])
+                return ok({"total_count": len(runs), "check_runs": runs})
+            if path in (f"/repos/{FORK}/actions/runs", f"/repos/{SUBJECT}/actions/runs"):
+                query = parse_qs(parts.query)
+                assert "event" not in query
+                on_fork = path == f"/repos/{FORK}/actions/runs"
+                runs = [
+                    self.workflow_run(r, FORK if on_fork else SUBJECT)
+                    for r in (self.workflow_runs if on_fork else self.subject_workflow_runs)
+                    if r["head_sha"] == query["head_sha"][0]
+                ]
+                return ok({"total_count": len(runs), "workflow_runs": runs})
+            found = re.fullmatch(f"/repos/{FORK}/actions/jobs/([0-9]+)/logs", path)
+            if found:
+                log = self.job_logs.get(int(found.group(1)))
+                if log is None:
+                    return Response(404, {}, b'{"message": "Not Found"}')
+                return Response(200, {}, log.encode())
+            found = re.fullmatch(f"/repos/{FORK}/actions/runs/([0-9]+)/jobs", path)
+            if found:
+                jobs = self.jobs.get(int(found.group(1)), [])
+                return ok({"total_count": len(jobs), "jobs": jobs})
             if path == f"/repos/{SUBJECT}/issues/{number}/events":
                 return self.paged(parts, self.events.get(int(number), []))
             if path == f"/repos/{SUBJECT}/issues/{number}/comments":
@@ -449,6 +531,22 @@ class FakeGitHub:
 
         return get
 
+    def workflow_run(self, run, repository=FORK):
+        """A workflow run as GitHub lists it."""
+        number = run["id"]
+        return {
+            "check_suite_id": 9000 + number,
+            "html_url": f"https://github.com/{repository}/actions/runs/{number}",
+            "conclusion": None,
+            "head_branch": "sdlc/integration",
+        } | run
+
+    def fork_pr_view(self, pr):
+        return pr | {
+            "head": {"ref": pr["head"], "repo": {"full_name": FORK}},
+            "base": {"ref": pr["base"], "repo": {"full_name": FORK}},
+        }
+
     def __call__(self, method, url, token, payload=None):
         assert token == TOKEN
         self.calls.append((method, url, payload))
@@ -456,10 +554,58 @@ class FakeGitHub:
             return self.fail[method]
         parts = urlsplit(url)
         path = parts.path
+        if path == f"/repos/{FORK}/pulls" and method == "GET":
+            query = parse_qs(parts.query)
+            owner, head = query["head"][0].split(":")
+            assert owner == ACCOUNT
+            return ok(
+                [
+                    self.fork_pr_view(pr)
+                    for pr in self.fork_prs.values()
+                    if pr["state"] == query["state"][0]
+                    and pr["head"] == head
+                    and pr["base"] == query["base"][0]
+                ]
+            )
+        if path == f"/repos/{FORK}/pulls" and method == "POST":
+            number = max(self.fork_prs, default=0) + 1
+            self.fork_prs[number] = {
+                "number": number,
+                "state": "open",
+                "title": payload["title"],
+                "body": payload["body"],
+                "head": payload["head"],
+                "base": payload["base"],
+            }
+            return Response(201, {}, json.dumps(self.fork_pr_view(self.fork_prs[number])).encode())
+        found = re.fullmatch(f"/repos/{FORK}/pulls/([0-9]+)", path)
+        if found and method == "PATCH":
+            pr = self.fork_prs[int(found.group(1))]
+            pr.update(payload)
+            return ok(self.fork_pr_view(pr))
+        found = re.fullmatch(f"/repos/{FORK}/actions/workflows/([^/]+)/dispatches", path)
+        if found and method == "POST":
+            self.dispatches.append((found.group(1), payload["ref"], payload["inputs"]))
+            return Response(204, {}, b"")
         if method == "GET" and path == f"/repos/{FORK}":
             return ok(self.fork)
+        if method == "GET" and path == "/user":
+            return ok(self.user)
         if method == "GET" and path == f"/repos/{FORK}/actions/permissions":
-            return ok(self.actions)
+            headers = {} if self.scopes is None else {"x-oauth-scopes": self.scopes}
+            return Response(200, headers, json.dumps(self.actions).encode())
+        if method == "GET" and path == f"/repos/{FORK}/actions/permissions/workflow":
+            return ok(self.workflow_token)
+        if method == "GET" and path == f"/repos/{FORK}/actions/workflows":
+            page = int(parse_qs(parts.query).get("page", ["1"])[0])
+            size = int(parse_qs(parts.query).get("per_page", ["30"])[0])
+            listed = self.workflows[(page - 1) * size :][:size]
+            return ok({"total_count": len(self.workflows), "workflows": listed})
+        for what, count in self.counts.items():
+            if method == "GET" and path == f"/repos/{FORK}/{what}":
+                key = what.rpartition("/")[2]
+                size = int(parse_qs(parts.query).get("per_page", ["30"])[0])
+                return ok({"total_count": count, key: [{"name": "X"}] * min(count, size)})
         if method == "GET" and path == f"/repos/{SUBJECT}/pulls":
             query = parse_qs(parts.query)
             owner, branch = query["head"][0].split(":")
@@ -473,7 +619,8 @@ class FakeGitHub:
                 # GitHub filters on the head's owner too, but a test may add others.
                 and (owner == ACCOUNT or pr["head"]["repo"]["owner"]["login"] == owner)
             ]
-            return ok(found)
+            # A PR a test gave no head commit has the fork branch's, as GitHub gives it.
+            return ok([pr if "sha" in pr["head"] else self.view(pr) for pr in found])
         if method == "POST" and path == f"/repos/{SUBJECT}/pulls":
             number = max(self.prs, default=0) + 1
             owner, branch = payload["head"].split(":")
@@ -534,6 +681,42 @@ def test_verify_refuses_what_isnt_the_accounts_fork_of_the_subject(change, why):
     github.fork = github.fork | change
     with pytest.raises(deliver.DeliveryError, match=why):
         verified(github)
+
+
+def test_the_commit_identity_is_the_machine_accounts_noreply_address():
+    """The id comes from GitHub, so that GitHub links the address to the account."""
+    github = FakeGitHub()
+    github.user = {"login": "Alanta-Factory", "id": 98765, "email": "private@example.com"}
+    identity = deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
+    assert identity == ("Alanta-Factory", "98765+Alanta-Factory@users.noreply.github.com")
+    assert [(m, u) for m, u, _ in github.calls] == [("GET", f"{API}/user")]
+
+
+@pytest.mark.parametrize(
+    ("user", "error", "why"),
+    [
+        ({"login": "someone", "id": 1}, deliver.WrongAccount, "is someone's, not alanta-factory"),
+        ({"login": ACCOUNT}, deliver.DeliveryError, "doesn't give the machine account's id"),
+        ({"login": ACCOUNT, "id": "1"}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"login": ACCOUNT, "id": True}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"login": ACCOUNT, "id": 0}, deliver.DeliveryError, "doesn't give the machine acc"),
+        ({"id": 1}, deliver.DeliveryError, "doesn't give the machine token's login"),
+        ({"login": "a b", "id": 1}, deliver.DeliveryError, "doesn't give the machine token's"),
+        ([], deliver.DeliveryError, "isn't an object"),
+    ],
+)
+def test_a_commit_identity_github_doesnt_give_is_refused(user, error, why):
+    github = FakeGitHub()
+    github.user = user
+    with pytest.raises(error, match=why):
+        deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
+
+
+def test_an_unreadable_user_gives_no_commit_identity():
+    github = FakeGitHub()
+    github.fail["GET"] = Response(401, {}, b'{"message": "Bad credentials"}')
+    with pytest.raises(deliver.DeliveryError, match="answered 401 to GET /user"):
+        deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
 
 
 def ensure(github, title="Update docker-minor-patch", body="body\n"):
@@ -873,24 +1056,3 @@ def test_the_body_mentions_no_one_and_links_no_issue():
     body = deliver.body(prepared(), selected, record)
     assert "@&#8203;octocat" in body and "@&#8203;y" in body and "a/b#&#8203;1" in body
     assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)
-
-
-@pytest.mark.parametrize(
-    ("answer", "said"),
-    [
-        ({"enabled": True}, "GitHub Actions is on"),
-        ({}, "GitHub Actions is not known"),
-        ([], "GitHub Actions is not known"),
-        (None, "isn't known: GitHub answered 404"),
-    ],
-)
-def test_actions_must_be_confirmed_off_on_the_fork(answer, said):
-    github = FakeGitHub()
-    fork = verified(github)
-    deliver.actions_off(fork, TOKEN, send=github)
-    if answer is None:
-        github.fail["GET"] = Response(404, {}, b'{"message": "Not Found"}')
-    else:
-        github.actions = answer
-    with pytest.raises(deliver.DeliveryError, match=said):
-        deliver.actions_off(fork, TOKEN, send=github)

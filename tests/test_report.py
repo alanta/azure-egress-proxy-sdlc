@@ -132,6 +132,28 @@ def full(record):
             "reachability": "unknown",
         },
     ]
+    # A policy group that takes the name reserved for the integration's repair.
+    record["inventory"].append(
+        {
+            "id": "nuget:Directory.Packages.props:Polly",
+            "ecosystem": "nuget",
+            "name": "Polly",
+            "current": "8.6.0",
+            "origin": "declared",
+            "location": {"file": "Directory.Packages.props"},
+            "lookup": {"state": "outdated"},
+        }
+    )
+    record["candidates"].append(
+        {
+            "dependency": "nuget:Directory.Packages.props:Polly",
+            "update_type": "minor",
+            "version": "8.7.0",
+            "classification": "in_scope",
+            "group": "integration",
+            "released_at": "2026-09-01T08:00:00+00:00",
+        }
+    )
     trial = Policy(record["policy"], "{}", "{}")
     today = datetime.fromisoformat(record["scanned_at"]).astimezone(UTC).date()
     record["selection"] = select(record, trial, today)
@@ -223,7 +245,7 @@ def test_the_report_names_what_the_spec_requires(record):
         "| Update policy | trial file policies/azure-egress-proxy.renovate.json5, supplied for "
         "this scan |"
     ) in rendered
-    assert "| Record schema | version 3 |" in rendered
+    assert "| Record schema | version 4 |" in rendered
 
 
 def test_the_report_reads_nothing_but_the_record():
@@ -576,6 +598,8 @@ def drop_security_units(record):
     """The units that cite advisories, for a test that takes the advisories away."""
     selection = record["selection"]
     selection["units"] = [u for u in selection["units"] if "advisories" not in u["evidence"]]
+    for position, unit in enumerate(selection["units"], 1):
+        unit["position"] = position
 
 
 def would_prepare(rendered):
@@ -589,10 +613,13 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
     )
     assert "opens 2026-11-01" in section
     assert "- **Minimum release age for batch updates:** 7 days" in section
-    assert "### lifecycle-go-1.25\n\n- **Reason:** lifecycle\n- **Breaking:** yes" in section
+    assert (
+        "### go-proxy\n\n- **Position:** 1 of 2\n- **Reason:** security, lifecycle\n"
+        "- **Breaking:** yes\n"
+        "- **Scopes:** Go module at proxy" in section
+    )
     assert "| go | proxy/go.mod:3 | 1.25.14 | minor | 1.27.2 | 33 days old |" in section
     assert "- Lifecycle: go 1.25 is end of life, 2026-08-19; still supported: 1.26, 1.27" in section
-    assert "- **Reason:** security\n- **Breaking:** no" in section
     assert (
         "| golang.org/x/net | proxy/go.mod | v0.40.0 | minor | v0.45.0 | age unknown |" in section
     )
@@ -600,19 +627,37 @@ def test_the_selection_shows_each_unit_with_its_targets_and_evidence(record):
         "- Advisory GO-2026-6100 on golang.org/x/net v0.40.0 (proxy/go.mod): fixed in v0.41.0"
         in (section)
     )
-    assert "- **Reason:** batch" in section
+    assert "### microsoft\n\n- **Position:** 2 of 2\n- **Reason:** batch\n- **Breaking:** no\n" in (
+        section
+    )
+    assert "In the order they would be integrated: by their most urgent reason" in section
+    assert "- **Scopes:** NuGet packages under the root" in section
     assert (
         "| Aspire.AppHost.Sdk | src/AppHost/AppHost.csproj:1 | 13.5.4 | minor | 13.6.1 | "
         "25 days old |" in section
     )
     assert "- Batch window: days 1 to 7 of every month; minimum release age 7 days" in section
     summary = summary_item(render(record), "Would prepare")
-    assert "3 units (1 breaking)" in summary and "3 reasons not prepared" in summary
+    assert "2 units (1 breaking)" in summary and "3 reasons not prepared" in summary
     assert "the batch window is open on 2026-10-05, the next one opens 2026-11-01" in summary
+
+
+def test_a_pseudo_version_target_says_it_is_one(record):
+    [target] = [t for t in record["selection"]["units"][0]["targets"] if "x/net" in t["dependency"]]
+    target |= {"version": "v0.45.1-0.20261009181718-2f1f834330b2", "pseudo_version": True}
+    section = would_prepare(render(record))
+    assert (
+        "| golang.org/x/net | proxy/go.mod | v0.40.0 | minor | "
+        "v0.45.1-0.20261009181718-2f1f834330b2 (pseudo-version) | age unknown |" in section
+    )
 
 
 def test_the_selection_says_what_it_could_not_prepare(full):
     section = would_prepare(render(full))
+    assert (
+        "#### Name reserved for the factory\n\n- **Polly 8.6.0 (Directory.Packages.props):** "
+        "The policy's group integration would be a unit named integration" in section
+    )
     for title in report.NOT_PREPARED.values():
         assert f"#### {title}\n" in section
     assert "- **Microsoft.OpenApi 2.12.2 (Directory.Packages.props):" not in section  # no unit
@@ -636,7 +681,7 @@ def test_the_selection_says_so_when_there_is_nothing_to_prepare(record_from):
 
 
 def test_the_selection_marks_a_collision_and_a_release_after_the_scan(record):
-    unit = record["selection"]["units"][2]
+    unit = record["selection"]["units"][1]
     unit["name_collision"] = True
     unit["targets"][0]["age_days"] = -2
     record["selection"]["not_prepared"].append(
@@ -655,7 +700,7 @@ def test_the_selection_marks_a_collision_and_a_release_after_the_scan(record):
 
 
 def test_a_batch_unit_shows_the_open_security_reports_of_its_dependencies(record):
-    batch = record["selection"]["units"][2]
+    batch = record["selection"]["units"][1]
     dep_id = batch["targets"][0]["dependency"]
     reference = {
         "kind": "fix_held",
@@ -682,7 +727,7 @@ def test_a_batch_unit_shows_the_open_security_reports_of_its_dependencies(record
 
 
 def test_a_lifecycle_unit_on_several_lines_shows_each_of_them(record):
-    unit = record["selection"]["units"][1]
+    unit = record["selection"]["units"][0]
     unit["evidence"]["lifecycle"].append(
         {
             "product": "python",
@@ -723,7 +768,7 @@ def test_hostile_text_in_the_selection_cant_change_the_report(full):
     advisory = selection["units"][0]["evidence"]["advisories"][0]
     advisory["source"] = HOSTILE
     advisory["aliases"] = [HOSTILE]
-    selection["units"][1]["evidence"]["lifecycle"][0]["product"] = HOSTILE
+    selection["units"][0]["evidence"]["lifecycle"][0]["product"] = HOSTILE
     for r in selection["not_prepared"]:
         r["detail"] = HOSTILE
         if "package" in r:

@@ -7,9 +7,10 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
 
 - every target of the unit is at its version, in the declaration the scan recorded;
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
-  as Direct, hashes included. One that appears or disappears is a change too, and so is a
-  second declaration of the same name in a file. A lock file's entry for a NuGet target may
-  follow it to its version, but not change how it is locked;
+  as Direct, hashes included. One that disappears is a change too, and so is a second
+  declaration of the same name in a file; one that appears fails as added (below). A lock
+  file's entry for a NuGet target may follow it to its version, but not change how it is
+  locked;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -22,16 +23,36 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   directive that gains one fails too. Each raise or removal is listed, and marks the change
   "needs review": CI, the Dockerfiles' Go images and developers' machines all need the newer
   Go;
-- no lock file locks a package older than the version declared for it, where the base didn't.
+- no lock file locks a package older than the version declared for it, where the base didn't;
+- every derived target is at its derived version. When an accepted raise moves a module's `go`
+  directive to another Go line, the other declarations of the Go toolchain on the old line must
+  follow it (`derive`). The check works them out itself, from its own base inventory and the
+  raises it accepts, and never takes the applier's list; each counts as one of the unit's own
+  declarations, so it isn't "another dependency" when it moves, and its line is a target line
+  for the diff policy. A raise that failed, such as the agent's, derives nothing.
+
+A declaration the change adds, which the commit it was built on doesn't have, fails as added,
+so that an escalation can hold it. The change is compared with the commit it was built on, not
+with the scanned commit, so that only its own commits count: the units below it on the
+integration branch are theirs. The integration's own repair has no targets, and passes only
+when no declared dependency changed, `// indirect` requirements included, and no go.mod
+directive moved.
+
+While the derived targets can't be decided, because who raised the go directive is unknown or
+the raise is one `derive` can't follow, a move of a Go toolchain declaration is unknown, not
+another dependency changed.
 
 Transitive entries, which the ecosystems' own tools move when they refresh the lock files, may
 change: packages a lock file resolves as Transitive or CentralTransitive, go.sum's modules, and
-the requirements go.mod marks `// indirect`. The check lists each one it accepts. An entry is
-only transitive when it is on both sides of the change, and a go.mod requirement only when the
-file doesn't also require the module directly, so a direct dependency can't pass as one. Even a
-transitive entry may only move up, and at a version it already had, its hashes and the rest of
-what the lock file records must stay as they were. Whether a module go.sum gains is one the
-build needs would take the go command; the check doesn't ask it.
+the requirements go.mod marks `// indirect`, and so may such an entry the change adds or drops.
+A new one isn't an added declaration: the maintainer ruled it is listed for review, not held
+(the design's maintainer decision 5), from the record's transitive changes without a `from`.
+The check lists each one it accepts. An entry is only transitive when it is transitive on each
+side of the change it is on, and a go.mod requirement only when the file doesn't also require
+the module directly, so a direct dependency can't pass as one. Even a transitive entry may only
+move up, and at a version it already had, its hashes and the rest of what the lock file records
+must stay as they were. Whether a module go.sum gains is one the build needs would take the go
+command; the check doesn't ask it.
 
 Declarations are identified by the ids the scan gives them (`manager:file:name`, with `#n` for
 the n-th of the same name in a file), so a target's id names the same declaration in both
@@ -55,7 +76,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -64,7 +85,17 @@ from typing import Any, NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
-from sdlc import branch, gover, renovate
+from sdlc import (
+    branch,
+    consistency,
+    derive,
+    gomodver,
+    gover,
+    integration_branch,
+    pseudo,
+    renovate,
+    shown,
+)
 from sdlc.coverage import tracked_files
 from sdlc.prepare_record import is_guarded, is_review_path
 from sdlc.subject import SubjectError, _git
@@ -72,7 +103,9 @@ from sdlc.subject import SubjectError, _git
 PASSED = "passed"
 FAILED = "failed"
 TARGET_NOT_REACHED = "target_not_reached"
+DERIVED_NOT_REACHED = "derived_target_not_reached"
 OTHER_CHANGED = "other_dependency_changed"
+DECLARATION_ADDED = "declaration_added"
 LOCK_DRIFT = "lock_drift"
 UNKNOWN = "unknown"
 
@@ -202,6 +235,26 @@ class GoMod:
     directives: tuple[tuple[str, str], ...]
 
 
+class Fix(NamedTuple):
+    """An advisory's fix, as a unit's evidence gives it: its fixed version, else the last
+    version it affects."""
+
+    fixed: str | None
+    last_affected: str | None = None
+
+
+@dataclass(frozen=True)
+class GoSelection:
+    """What the check needs to accept a Go module target that Go's version selection raised
+    past its planned version (#78): the fixes of the advisories each target was selected for,
+    by its id, and a module's go.mod at a version, as Go's own tooling reads it, verified
+    against the checksum database (`verify.go_mod_at`). The reader raises Unavailable when it
+    can't."""
+
+    fixes: dict[str, tuple[Fix, ...]]
+    go_mod: Callable[[str, str], str]
+
+
 @dataclass(frozen=True)
 class Inventory:
     entries: dict[str, Entry]
@@ -221,21 +274,31 @@ def check(
     *,
     head: str = "HEAD",
     base_inventory: Inventory | None = None,
+    integration: bool = False,
+    go_selection: GoSelection | None = None,
 ) -> dict[str, Any]:
-    """Check the change at `head` in the checkout against `base`, the scanned commit it was
-    built on, for a unit with these targets. Returns the prepare record's `check`.
+    """Check the change at `head` in the checkout against `base`, the commit it was built on,
+    for a unit with these targets. Returns the prepare record's `check`.
 
     `policy` is the policy text the scan's inventory was made with (`Policy.baseline`), since
     it decides what Renovate reads. `base_inventory`, when given, is `inventory_at(checkout,
-    base, policy)` made once for every unit of a run. Raises SubjectError when git can't read
-    the two commits, since then not even the changed paths are known.
+    base, policy)`, made once for every change built on that commit. `integration` checks the
+    integration's repair, which has no targets: it passes only when no declared dependency
+    changed, `// indirect` requirements included, and no go.mod directive moved. Raises
+    SubjectError when git can't read the two commits, since then not even the changed paths are
+    known, and ValueError for an integration repair given targets. `go_selection`, when given,
+    lets a Go module target end above its planned version as `raised_targets` says.
     """
+    if integration and targets:
+        raise ValueError("the integration's repair has no targets, yet some were given")
     base_commit, head_commit = (_commit(checkout, ref) for ref in (base, head))
     paths = changed_paths(checkout, base_commit, head_commit)
     compared: list[str] = []
     raises: list[dict[str, Any]] = []
+    derived: list[dict[str, Any]] = []
+    raised: list[dict[str, Any]] = []
     try:
-        if not targets:
+        if not targets and not integration:
             raise Unavailable("the unit has no targets to check")
         if not _ancestor(checkout, base_commit, head_commit):
             raise Unavailable(f"the change at {head_commit} isn't built on {base_commit}")
@@ -245,24 +308,168 @@ def check(
             else inventory_at(checkout, base_commit, policy)
         )
         after = inventory_at(checkout, head_commit, policy)
-        compared, failures, moved, raises = compare(before, after, targets)
-        target_lines = _target_lines(before, targets)
-        failures += raised_by_tooling(checkout, base_commit, head_commit, raises)
+        moving = directive_raises(before, after, targets)
+        if integration:
+            tooling = [_repair_raise(r) for r in moving]
+        else:
+            tooling = raised_by_tooling(checkout, base_commit, head_commit, moving)
+        derived, undecided = derived_targets(before, after, targets, tooling)
+        compared, failures, moved, raises = compare(
+            before, after, targets, derived, integration=integration
+        )
+        if go_selection is not None and not integration:
+            failures, raised = raised_targets(before, after, targets, failures, go_selection)
+        if undecided is not None:
+            failures = _toolchain_unknown(failures, before, targets) + undecided
+        failures += tooling
+        target_lines = _target_lines(before, [*targets, *derived])
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
+        raised = []
         target_lines = {}
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
-    return {
+    failures = _described(checkout, base_commit, paths, failures)
+    checked = {
         "result": FAILED if failures else PASSED,
         "compared": compared,
         "failures": failures,
         "changed_paths": paths,
         "transitive_changes": moved,
-        "needs_review": bool(review or raises),
+        "needs_review": bool(review or raises or raised),
         "review_paths": review,
         "directive_raises": raises,
+        "derived_targets": derived,
     }
+    return checked | ({"raised_targets": raised} if raised else {})
+
+
+def _described(
+    checkout: Path, base: str, paths: list[str], failures: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The failures, with each path the change added described in their details, dependency
+    ids and files as the copy-back describes one (`shown.name`): by the base's directory it is
+    in, never by its own name, which may be the agent's text, such as a lock file or a vendored
+    `.go` file the agent added under a scope. A path the base has stays as the diff names it."""
+    if not failures:
+        return failures
+    try:
+        known: shown.Known | None = shown.Known.of(
+            _git_z(checkout, "ls-tree", "-r", "-z", "--name-only", base)
+        )
+    except UnicodeDecodeError:
+        known = None  # a base path that isn't UTF-8: no changed path is named
+    added = sorted(
+        (p for p in paths if known is None or p not in known.files), key=len, reverse=True
+    )
+    if not added:
+        return failures
+    # One pass, the longest path first, so that no description is read again as a path. A
+    # path may be written inside a longer one, such as an absolute path in an OSError or
+    # `./` in a tool's message: the leading directories go with it.
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9._-])(?:[^\s'\":]*/)?({'|'.join(map(re.escape, added))})"
+        rf"(?![A-Za-z0-9._/-])"
+    )
+
+    def describe(text: str) -> str:
+        return pattern.sub(lambda found: shown.name(found.group(1), known, "the change"), text)
+
+    return [
+        {
+            key: describe(value) if key in ("detail", "dependency", "file") else value
+            for key, value in failure.items()
+        }
+        for failure in failures
+    ]
+
+
+def _git_z(checkout: Path, *args: str) -> list[str]:
+    return [p for p in _git(*args, cwd=checkout).split("\0") if p]
+
+
+def directive_raises(
+    base: Inventory, branch: Inventory, targets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The raises of go.mod's version directives in the change, as `compare` lists them."""
+    return _go_mods(base, branch, _moving(base, targets))[1]
+
+
+def derived_targets(
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    tooling: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """The derived targets of the change, worked out from the base inventory and the go
+    raises the check accepts, and None, or, when they can't be decided, the failures that say
+    why.
+
+    A raise is accepted when `raised_by_tooling` found nothing wrong with it (`tooling`, its
+    failures): a raise by the agent derives nothing. When who raised what is unknown, so are
+    the derived targets; `tooling` says why already, so that adds no failure."""
+    if any(f["kind"] == UNKNOWN for f in tooling):
+        return [], []
+    refused = {f.get("dependency") for f in tooling}
+    accepted = [
+        r
+        for r in directive_raises(base, branch, targets)
+        if f"gomod:{r['file']}:{r['directive']}" not in refused
+    ]
+    try:
+        derived = derive.derived_targets(
+            accepted,
+            toolchain_declarations(base),
+            targets=[t.get("dependency") for t in targets if isinstance(t, dict)],
+        )
+    except derive.Undecidable as error:
+        return [], [_unknown(f"the derived targets can't be decided: {error}")]
+    return derived, None
+
+
+def _toolchain_unknown(
+    failures: list[dict[str, Any]], base: Inventory, targets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The failures, with those of the Go toolchain's declarations as unknown: while the
+    derived targets can't be decided, whether a move of one follows a raise isn't known."""
+    own = {t.get("dependency") for t in targets if isinstance(t, dict)}
+    toolchain = {d.dependency for d in toolchain_declarations(base)} - own
+    return [
+        _unknown(
+            f"{f['detail']}; whether it follows the go directive isn't known",
+            dependency=f["dependency"],
+        )
+        if f["kind"] == OTHER_CHANGED and f.get("dependency") in toolchain
+        else f
+        for f in failures
+    ]
+
+
+def _repair_raise(raised: dict[str, Any]) -> dict[str, Any]:
+    """The failure of a go.mod directive the integration's repair moves: with no targets, no
+    raise is Go's tooling following one."""
+    directive, file = raised["directive"], raised["file"]
+    return _other(
+        f"gomod:{file}:{directive}",
+        f"the integration's repair moves the {directive} directive in {file}",
+    )
+
+
+def toolchain_declarations(inventory: Inventory) -> list[derive.Declaration]:
+    """The declarations of the consistency check's "Go toolchain" alias in an inventory of the
+    check: those it compares, as the scan's record lists them in its consistency section, and
+    those whose value it can't read, which derive finds undecidable. One whose value floats to
+    the newest release is left out."""
+    alias = next(a for a in consistency.ALIASES if a.name == derive.ALIAS)
+    found = []
+    for dep_id, entry in sorted(inventory.entries.items()):
+        if entry.origin != DECLARED:
+            continue
+        manager = dep_id.split(":", 1)[0]
+        value = consistency.declared_value(alias, manager, entry.facts)
+        if value is not None:
+            found.append(derive.Declaration(dep_id, entry.file, value))
+    return found
 
 
 def changed_paths(checkout: Path, base: str, head: str) -> list[str]:
@@ -335,13 +542,23 @@ NOT_A_LINE_CHANGE = (
 )
 
 
-def beyond_targets(diff: str, allowed: Replacements | None) -> bool:
+def beyond_targets(
+    diff: str,
+    allowed: Replacements | None,
+    comments: Iterable[tuple[str, str]] = (),
+    blocks: set[int] | None = None,
+) -> bool:
     """Whether a `git diff` of one file (with DIFF_OPTIONS) changes it in any way but the
     targets' versions replaced on `allowed` lines (base line numbers). Every changed line
     must equal its base line with, for each target on that line, its old version, found
-    exactly once, replaced by the new. A change of mode, an added or removed file, a binary
-    change, or anything else git shows no hunk for counts as beyond."""
-    if not allowed:
+    exactly once, replaced by the new; or, given `comments` (old and new versions), be a
+    comment line before and after that `comment_replaced` allows, outside the `blocks` lines
+    (base line numbers, `block_lines`). Lines are never added or removed. A change of mode, an
+    added or removed file, a binary change, or anything else git shows no hunk for counts as
+    beyond."""
+    comments = list(comments)
+    allowed = allowed or {}
+    if not allowed and not comments:
         return True
     lines = diff.split("\n")
     seen = False
@@ -367,9 +584,139 @@ def beyond_targets(diff: str, allowed: Replacements | None) -> bool:
         if old_count == 0 or old_count != new_count or len(removed) != len(added):
             return True
         for offset, (was, now) in enumerate(zip(removed, added, strict=True)):
-            if _replaced(was, allowed.get(start + offset)) != now:
+            line = start + offset
+            if _replaced(was, allowed.get(line)) != now and not comment_replaced(
+                was, now, comments, blocks is None or line in blocks
+            ):
                 return True
     return not seen
+
+
+DIGITS = "0123456789"
+
+
+def comment_replaced(
+    was: str, now: str, versions: Iterable[tuple[str, str]], block: bool = False
+) -> bool:
+    """Whether a comment line (its first character after spaces and tabs `#`, before and
+    after) changed only by versions replaced: `now` differs from `was` and is `was` with any of
+    the whole occurrences of an old version replaced by its new one (decision 12). A whole
+    occurrence isn't preceded or followed by a digit, or by a `.` and a digit, so `1.25` isn't
+    in `11.25` or `1.250`. At each place the longest old version that occurs whole counts. An
+    old version given with two different new ones, occurring in the line, allows nothing. A
+    line `block` says is inside a multi-line scalar is content, not a comment: never."""
+    if block or was == now:
+        return False
+    if not (was.lstrip(" \t").startswith("#") and now.lstrip(" \t").startswith("#")):
+        return False
+    news: dict[str, set[str]] = {}
+    for old, new in versions:
+        if isinstance(old, str) and isinstance(new, str) and old and new and old != new:
+            news.setdefault(old, set()).add(new)
+    olds = sorted(news, key=lambda old: (-len(old), old))
+    # The line as literal pieces with a choice of old or new between each two.
+    pieces: list[str] = []
+    choices: list[tuple[str, str]] = []
+    at = i = 0
+    while i < len(was):
+        old = next((o for o in olds if was.startswith(o, i) and _whole(was, i, len(o))), None)
+        if old is None:
+            i += 1
+            continue
+        if len(news[old]) > 1:
+            return False
+        [new] = news[old]
+        pieces.append(was[at:i])
+        choices.append((old, new))
+        i = at = i + len(old)
+    pieces.append(was[at:])
+    # Every place in `now` the walk can have reached: at most one per character, so the walk
+    # takes time in proportion to the line's length and its versions, never more.
+    reached = {0}
+    for piece, choice in zip(pieces, [*choices, None], strict=True):
+        reached = {p + len(piece) for p in reached if now.startswith(piece, p)}
+        if choice is not None:
+            reached = {p + len(c) for p in reached for c in choice if now.startswith(c, p)}
+    return len(now) in reached
+
+
+def block_lines(text: str) -> set[int]:
+    """The line numbers (from 1) of a YAML file's lines that may be inside a multi-line
+    scalar: a block scalar's (`|` or `>`), or a quoted scalar's that runs on past its line.
+    A `#` there is content, such as a shell's or a script's, not a YAML comment. Worked out
+    from the text alone, failing closed: when in doubt, a line counts as inside."""
+    inside: set[int] = set()
+    lines = text.split("\n")
+    block: int | None = None  # the indentation a block scalar's lines are deeper than
+    quote: str | None = None  # the quote of a scalar still open
+    for number, line in enumerate(lines, start=1):
+        indent = len(line) - len(line.lstrip(" "))
+        if quote is not None:
+            inside.add(number)
+            if _closes(line, quote):
+                quote = None
+            continue
+        if block is not None:
+            # A tab before its text is no indentation YAML knows: taken as inside.
+            if not line.strip() or indent > block or line[indent : indent + 1] == "\t":
+                inside.add(number)
+                continue
+            block = None
+        content = line.strip()
+        if content.startswith("#"):
+            continue
+        value = _value(content)
+        if value is None:
+            continue
+        if BLOCK_INDICATOR.fullmatch(value):
+            block = indent
+        elif value[:1] in ("'", '"') and not _closes(value[1:], value[0]):
+            quote = value[0]
+    return inside
+
+
+# A block scalar's header, with its indicators and an optional comment.
+BLOCK_INDICATOR = re.compile(r"[|>][0-9+-]{0,2}(?:\s+#.*)?")
+
+
+def _value(content: str) -> str | None:
+    """The value a line gives, after `- ` items and a `key:`, or None when there is none."""
+    while content.startswith("- ") or content == "-":
+        content = content[2:].lstrip(" ")
+    key = re.match(r"""(?:"[^"]*"|'[^']*'|[^\s'"#][^:#]*?)\s*:(?:\s+|$)""", content)
+    value = content[key.end() :] if key else content
+    return value or None
+
+
+def _closes(text: str, quote: str) -> bool:
+    """Whether a quoted scalar opened before `text` closes in it, judged as YAML quotes: `''`
+    inside single quotes, a backslash before anything inside double quotes."""
+    i = 0
+    while i < len(text):
+        if quote == '"' and text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            if quote == "'" and text[i + 1 : i + 2] == "'":
+                i += 2
+                continue
+            return True
+        i += 1
+    return False
+
+
+def _whole(line: str, start: int, length: int) -> bool:
+    """Whether the text at `start` is a whole version: no digit, nor a digit and a `.`, before
+    it, and no digit, nor a `.` and a digit, after it."""
+    end = start + length
+    before = line[max(0, start - 2) : start]
+    after = line[end : end + 2]
+    return not (
+        before[-1:] in tuple(DIGITS)
+        or (before[-1:] == "." and before[:1] in tuple(DIGITS))
+        or after[:1] in tuple(DIGITS)
+        or (after[:1] == "." and after[1:2] in tuple(DIGITS))
+    )
 
 
 def _replaced(line: str, replacements: list[tuple[str, str]] | None) -> str | None:
@@ -702,12 +1049,29 @@ def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
     return frozenset(found)
 
 
+def _moving(base: Inventory, targets: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """The go.mod directives a target moves: its file and name."""
+    moving = set()
+    for target in targets:
+        entry = base.entries.get(target.get("dependency")) if isinstance(target, dict) else None
+        if entry is not None and entry.directive:
+            moving.add((entry.file, entry.directive))
+    return moving
+
+
 def compare(
-    base: Inventory, branch: Inventory, targets: list[dict[str, Any]]
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    derived: list[dict[str, Any]] = (),
+    *,
+    integration: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The ids compared, every failure of the change against its base, the transitive changes
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
-    make (raised_by_tooling)."""
+    make (raised_by_tooling). Each `derived` target must be at its derived version. For the
+    integration's repair, which has no targets, a go.mod requirement `// indirect` is a
+    declared dependency like any other: none may change."""
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     for problem in sorted(branch.problems - base.problems):
@@ -749,6 +1113,7 @@ def compare(
 
     directive_failures, raises = _go_mods(base, branch, moving)
     failures += directive_failures
+    by_derived = {d["dependency"]: d for d in derived if d["dependency"] not in by_target}
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
@@ -757,6 +1122,11 @@ def compare(
         if dep_id in by_target:
             if before is not None:
                 failures += _target(dep_id, by_target[dep_id]["version"], before, after)
+        elif dep_id in by_derived and before is not None:
+            failures += [
+                f | {"kind": DERIVED_NOT_REACHED}
+                for f in _target(dep_id, by_derived[dep_id]["version"], before, after)
+            ]
         elif before is not None and after is not None and before.facts == after.facts:
             continue
         elif any(e.directive for e in sides):
@@ -769,15 +1139,20 @@ def compare(
         ):
             failures += _follow(dep_id, follows[after.name.casefold()], before, after)
         elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
+            # The file already declares the package: a change, not a new dependency.
             failures.append(
                 _other(dep_id, f"{after.file} declares {after.name} once more, at {after.shown}")
             )
-        elif all(e.transitive for e in sides):
+        elif all(e.transitive for e in sides) and not (
+            integration and any(e.origin == DECLARED for e in sides)
+        ):
             problem = _transitive_problem(before, after)
             if problem:
                 failures.append(_other(dep_id, problem))
             else:
                 moved.append(_moved(dep_id, before, after))
+        elif before is None and after is not None and after.origin == DECLARED:
+            failures.append(_added(dep_id, f"{after.file} declares {after.name}, at {after.shown}"))
         elif before is None and after is not None:
             failures.append(
                 _other(dep_id, f"{after.name} appears in {after.file}, at {after.shown}")
@@ -802,6 +1177,150 @@ def compare(
             }
         )
     return compared, failures, moved, raises
+
+
+def raised_targets(
+    base: Inventory,
+    branch: Inventory,
+    targets: list[dict[str, Any]],
+    failures: list[dict[str, Any]],
+    selection: GoSelection,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The failures, with a Go module target that ended above its planned version accepted
+    when Go's version selection put it there (#78), and the targets accepted so.
+
+    Such a target is accepted only when its go.mod requirement changed its version alone, to a
+    tagged release (not a pseudo-version) in the planned version's major, at or above the
+    fixed version (or above the last affected version) of every advisory the target was
+    selected for, and exactly the version that the go.mod of another Go module target in the
+    same go.mod requires at that target's version, a target the change did reach. An agent
+    picking a version itself can't meet that. Neither module may be replaced in the subject's
+    go.mod, since Go then selects from another go.mod than the one read here. A go.mod that
+    can't be read, or a fix that can't be ordered, leaves the target unknown, unless another
+    target's go.mod accepts it.
+
+    "Reaches the fix" is an ordering here, while the scan compares a candidate with the
+    advisory's affected ranges: a later range that affects the raised version again, or an
+    advisory the planned version wasn't affected by, isn't seen by the check. The subject's
+    own vulnerability scan in CI and the next scan see them."""
+    by_target = {
+        t["dependency"]: t
+        for t in targets
+        if isinstance(t, dict) and isinstance(t.get("dependency"), str)
+    }
+    failing = Counter(f.get("dependency") for f in failures)
+    kept: list[dict[str, Any]] = []
+    raised: list[dict[str, Any]] = []
+    for failure in failures:
+        dep_id = failure.get("dependency")
+        target = by_target.get(dep_id) if failure["kind"] == TARGET_NOT_REACHED else None
+        if target is None or failing[dep_id] != 1:
+            kept.append(failure)
+            continue
+        accepted, unknown = _raised(dep_id, target, base, branch, by_target, failing, selection)
+        if accepted is not None:
+            raised.append(accepted)
+        else:
+            kept.append(unknown or failure)
+    return kept, sorted(raised, key=lambda r: r["dependency"])
+
+
+def _go_replaced(base: Inventory, file: str, module: str) -> bool:
+    """Whether the go.mod replaces the module, at any version, or can't be read to tell."""
+    go_mod = base.go_mods.get(file)
+    if go_mod is None:
+        return True
+    return any(
+        name == "replace" and words.split()[:1] == [module] for name, words in go_mod.directives
+    )
+
+
+def _go_requirement(entry: Entry | None) -> bool:
+    """Whether the entry is a module a go.mod requires, rather than a version directive."""
+    return (
+        entry is not None
+        and entry.origin == DECLARED
+        and entry.ecosystem == pseudo.GO_MODULE
+        and entry.directive is None
+        and PurePosixPath(entry.file).name == GO_MOD
+    )
+
+
+def _raised(
+    dep_id: str,
+    target: dict[str, Any],
+    base: Inventory,
+    branch: Inventory,
+    by_target: dict[str, dict[str, Any]],
+    failing: Counter,
+    selection: GoSelection,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The record of a target Go's version selection raised, else the unknown failure when a
+    go.mod that would tell couldn't be read; neither when it isn't one."""
+    before, after = base.entries.get(dep_id), branch.entries.get(dep_id)
+    planned = target.get("version")
+    if not _go_requirement(before) or not _go_requirement(after):
+        return None, None
+    end = after.facts.get("currentValue")
+    if (
+        after.facts.get("currentDigest")
+        or not gomodver.is_release(end)
+        or _target(dep_id, end, before, after)
+        or gomodver.major(end) != gomodver.major(planned)
+        or gomodver.compare(end, planned) != 1
+    ):
+        return None, None
+    if _go_replaced(base, before.file, before.name):
+        return None, None
+    unread: list[str] = []
+    for fix in selection.fixes.get(dep_id, ()):
+        if fix.fixed is not None:
+            reached = gomodver.compare(end, fix.fixed)
+            if reached == -1:
+                return None, None
+        else:
+            reached = gomodver.compare(end, fix.last_affected) if fix.last_affected else None
+            if reached in (-1, 0):
+                return None, None
+        if reached is None:
+            unread.append(f"its fix {fix.fixed or fix.last_affected} can't be ordered")
+    if unread:
+        return None, _unknown(
+            f"{before.name} in {before.file} is at {end}, above its target {planned}; whether "
+            f"it reaches every fix is unknown: {'; '.join(unread)}",
+            dependency=dep_id,
+        )
+    for other_id, other in sorted(by_target.items()):
+        required = base.entries.get(other_id)
+        if (
+            other_id == dep_id
+            or failing[other_id]
+            or not _go_requirement(required)
+            or required.file != before.file
+            or not isinstance(other.get("version"), str)
+            or _go_replaced(base, required.file, required.name)
+        ):
+            continue
+        try:
+            text = selection.go_mod(required.name, other["version"])
+            requirements = parse_go_mod_text(text, f"{required.name}@{other['version']}")
+        except Unavailable as error:
+            unread.append(str(error))
+            continue
+        if any(m == before.name and v == end for m, v, _ in requirements.requirements):
+            return {
+                "dependency": dep_id,
+                "planned": planned,
+                "version": end,
+                "required_by": {"dependency": other_id, "version": other["version"]},
+            }, None
+    if unread:
+        return None, _unknown(
+            f"{before.name} in {before.file} is at {end}, above its target {planned}; whether "
+            f"another target requires it is unknown: {'; '.join(unread)}",
+            dependency=dep_id,
+        )
+    return None, None
 
 
 def _go_mods(
@@ -909,11 +1428,7 @@ def raised_by_tooling(
             if now == before:
                 continue
             before = now
-            try:
-                message = _git("log", "-1", "--format=%B", commit, cwd=checkout)
-                kind = branch.parse(message)["step"].get("kind")
-            except ValueError:
-                kind = None
+            kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
             where = f"the {name} directive in {file}"
             if kind == "applier" and commit == commits[0]:
                 continue
@@ -1125,8 +1640,14 @@ def _other(dep_id: str, detail: str) -> dict[str, Any]:
     return {"kind": OTHER_CHANGED, "dependency": dep_id, "detail": detail}
 
 
-def _unknown(detail: str) -> dict[str, Any]:
-    return {"kind": UNKNOWN, "detail": detail}
+def _added(dep_id: str, detail: str) -> dict[str, Any]:
+    """A declaration the commit the change was built on doesn't have (decision 11 holds it)."""
+    return {"kind": DECLARATION_ADDED, "dependency": dep_id, "detail": f"added: {detail}"}
+
+
+def _unknown(detail: str, *, dependency: str | None = None) -> dict[str, Any]:
+    failure = {"kind": UNKNOWN, "detail": detail}
+    return failure if dependency is None else failure | {"dependency": dependency}
 
 
 def _commit(checkout: Path, ref: str) -> str:
@@ -1154,3 +1675,14 @@ def _snapshot(checkout: Path, commit: str) -> Iterator[Path]:
         except SubjectError as error:
             raise Unavailable(f"can't take a snapshot of {commit}: {error}") from error
         yield path
+
+
+def _step_kind(message: str) -> str | None:
+    """Who made a commit's step, as its trailers say: the integration branch's, or a unit
+    branch's before the host stamps it. None when the commit isn't a step."""
+    for parse in (integration_branch.parse, branch.parse):
+        try:
+            return parse(message)["step"].get("kind")
+        except ValueError:
+            continue
+    return None

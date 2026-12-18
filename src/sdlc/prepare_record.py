@@ -58,6 +58,8 @@ DELIVERED = ("checks_passed", "checks_failed", "checks_pending", "checks_unknown
 DELIVERY_FAILED = "delivery_failed"
 # The managed PRs whose unit isn't selected, by what the run did with them.
 PR_SECTIONS = ("closed_prs", "batch_prs_left_open", "prs_not_closed")
+# From version 2, the unit PRs the release PR replaces.
+PR_SECTIONS_V2 = ("closed_prs", "prs_not_closed")
 
 # Check run conclusions of a completed run, and of a check suite. A run or suite that awaits
 # approval is still to come; one that is stale, or concluded in a way not listed here, says
@@ -109,7 +111,8 @@ def schema(version: str = SCHEMA_VERSION) -> dict[str, Any]:
 
 
 def validate_prepare_record(record: Any, version: str = SCHEMA_VERSION) -> list[str]:
-    """Return every problem with a prepare record; an empty list means it is valid."""
+    """Return every problem with a prepare record; an empty list means it is valid. Each
+    version is checked against its own schema and rules, so earlier records stay readable."""
     validator = Draft202012Validator(
         schema(version), format_checker=Draft202012Validator.FORMAT_CHECKER
     )
@@ -119,21 +122,27 @@ def validate_prepare_record(record: Any, version: str = SCHEMA_VERSION) -> list[
     ]
     if problems:
         return problems
-    return _consistency_problems(record)
+    if version == "1":
+        return _consistency_problems(record)
+    from sdlc import prepare_record_v2  # it builds on this module's checks
+
+    return prepare_record_v2.consistency_problems(record)
 
 
-def _consistency_problems(record: dict[str, Any]) -> list[str]:
-    problems = []
-
-    # jsonschema only checks date-time when an optional package is installed; check here.
+def timestamp_problems(record: dict[str, Any]) -> list[str]:
+    """jsonschema only checks date-time when an optional package is installed; check here."""
     value = record["prepared_at"]
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        problems.append(f"$.prepared_at: {value!r} is not an ISO 8601 timestamp")
-    else:
-        if parsed.tzinfo is None:
-            problems.append(f"$.prepared_at: {value!r} has no time zone")
+        return [f"$.prepared_at: {value!r} is not an ISO 8601 timestamp"]
+    if parsed.tzinfo is None:
+        return [f"$.prepared_at: {value!r} has no time zone"]
+    return []
+
+
+def _consistency_problems(record: dict[str, Any]) -> list[str]:
+    problems = timestamp_problems(record)
 
     fork = record["fork"]
     # GitHub logins are case-insensitive.
@@ -440,7 +449,9 @@ def step_problems(steps: list[dict[str, Any]], path: str) -> list[str]:
     return problems
 
 
-def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> str:
+def _ci_state(
+    runs: list[dict[str, Any]], awaiting_approval: bool = False, running: bool = False
+) -> str:
     """The CI state the check runs show: failed when any failed, unless a check suite of the
     commit awaits approval (`awaiting_approval`) and each failed run is another app's; else
     unknown when any is stale or concluded otherwise; else pending while any runs or awaits
@@ -451,8 +462,11 @@ def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> st
     While the subject's own CI awaits approval, it hasn't run: another app's failed run (a
     code scanner's, say) doesn't make the CI failed, so it isn't repaired before the
     subject's CI has run. A failed run of GitHub Actions, or of an app not known, still
-    does."""
-    if not runs and not awaiting_approval:
+    does.
+
+    While a workflow run of the commit is still `running`, jobs may still be to come, whose
+    check runs GitHub hasn't made yet: what has run so far is pending, unless it failed."""
+    if not runs and not awaiting_approval and not running:
         return "unknown"
     done = [r for r in runs if r["status"] == "completed"]
     conclusions = {r["conclusion"] for r in done}
@@ -461,7 +475,7 @@ def _ci_state(runs: list[dict[str, Any]], awaiting_approval: bool = False) -> st
         return "failed"
     if conclusions - set(SUCCESSFUL + AWAITING + FAILED):
         return "unknown"
-    if awaiting_approval or len(done) < len(runs) or conclusions & set(AWAITING):
+    if awaiting_approval or running or len(done) < len(runs) or conclusions & set(AWAITING):
         return "pending"
     if not any(r["conclusion"] == "success" for r in done):
         return "unknown"
@@ -477,7 +491,9 @@ def _ci_problems(ci: dict[str, Any], path: str) -> list[str]:
             )
     if problems:
         return problems
-    shown = _ci_state(ci["check_runs"], ci.get("awaiting_approval", False))
+    shown = _ci_state(
+        ci["check_runs"], ci.get("awaiting_approval", False), ci.get("workflows_running", False)
+    )
     if ci["state"] != shown:
         problems.append(f"{path}.state: {ci['state']!r}, but the check runs show {shown!r}")
     return problems

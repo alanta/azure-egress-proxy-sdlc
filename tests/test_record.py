@@ -4,9 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.record import validate_record
+from sdlc import record as scan_record
 
-FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.json"
+
+def validate_record(record, version="3"):
+    """Most of these tests describe the rules of version 3, which version 4 keeps; version 4's
+    own are at the end, and say so."""
+    return scan_record.validate_record(record, version=version)
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.v3.json"
 FIXTURE_V2 = Path(__file__).parent / "fixtures" / "records" / "valid.v2.json"
 FIXTURE_V1 = Path(__file__).parent / "fixtures" / "records" / "valid.v1.json"
 AT = "2026-10-09T09:00:00+00:00"
@@ -698,3 +705,314 @@ def test_every_name_the_selection_makes_passes_the_schema():
         record["selection"]["units"][0]["name"] = branch_name(text)
         problems = [p for p in validate_record(record) if ".name" in p]
         assert problems == [], (text, problems)
+
+
+FIXTURE_V4 = Path(__file__).parent / "fixtures" / "records" / "valid.json"
+GO_PROXY = {"ecosystem": "go", "directory": "proxy"}
+
+
+def v4_record_text():
+    return FIXTURE_V4.read_text()
+
+
+def v4_record():
+    return json.loads(v4_record_text())
+
+
+def test_version_4_record_passes_its_own_schema():
+    assert validate_record(v4_record(), version="4") == []
+
+
+def test_version_4_record_has_scopes_positions_and_a_merged_unit():
+    units = v4_record()["selection"]["units"]
+    assert [(u["name"], u["position"]) for u in units] == [("go-proxy", 1), ("microsoft", 2)]
+    assert units[0]["reasons"] == ["security", "lifecycle"]
+    assert units[0]["subject"] == {"scope": GO_PROXY}
+    assert units[1]["scopes"] == [{"ecosystem": "nuget", "directory": "."}]
+
+
+def test_a_selection_for_another_date_says_it_was_given():
+    record = v4_record()
+    scanned = record["scanned_at"][:10]
+    record["selection"]["date"] = "2027-01-04"
+    assert any(f"isn't the scan's date {scanned}" in p for p in validate_record(record, "4"))
+    record["selection"]["date_source"] = "option"
+    assert validate_record(record, version="4") == []
+
+
+def test_versions_3_and_4_refuse_each_others_records():
+    assert any("'3' was expected" in p for p in validate_record(v4_record(), version="3"))
+    assert any("'4' was expected" in p for p in validate_record(v3_record(), version="4"))
+
+
+def test_version_3_has_no_scopes_positions_or_pseudo_versions():
+    record = v3_record()
+    unit = record["selection"]["units"][0]
+    unit.update(position=1, scopes=[GO_PROXY])
+    unit["targets"][0]["pseudo_version"] = True
+    problems = validate_record(record, version="3")
+    assert any("Additional properties are not allowed" in p for p in problems), problems
+
+
+PSEUDO = "v0.45.1-0.20261009181718-2f1f834330b2"
+
+
+def pseudo_version_record():
+    """The v4 record with x/net's fix reached only by a pseudo-version, its target."""
+    text = v4_record_text().replace('"v0.45.0"', f'"{PSEUDO}"')
+    record = json.loads(text)
+    [target] = [
+        t
+        for t in record["selection"]["units"][0]["targets"]
+        if t["dependency"].endswith("golang.org/x/net")
+    ]
+    assert target["version"] == PSEUDO
+    return record, target
+
+
+def test_version_4_accepts_a_pseudo_version_target():
+    record, target = pseudo_version_record()
+    target["pseudo_version"] = True
+    assert validate_record(record, version="4") == []
+
+
+def test_version_4_wants_a_pseudo_version_target_marked():
+    record, _ = pseudo_version_record()
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1]: a Go pseudo-version, but not marked as one"
+    ]
+
+
+@pytest.mark.parametrize("ecosystem", ["nuget", "docker", "golang-version"])
+def test_version_4_marks_only_a_go_modules_pseudo_version(ecosystem):
+    record, target = pseudo_version_record()
+    target["pseudo_version"] = True
+    for entry in record["inventory"]:
+        if entry["id"] == target["dependency"]:
+            entry["ecosystem"] = ecosystem
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
+    ]
+
+
+def test_version_4_marks_no_tagged_release_as_a_pseudo_version():
+    record = v4_record()
+    record["selection"]["units"][0]["targets"][1]["pseudo_version"] = True
+    assert validate_record(record, version="4") == [
+        "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
+    ]
+
+
+def test_version_4_accepts_a_lifecycle_unit_named_after_its_scope():
+    record = v4_record()
+    unit = record["selection"]["units"][0]
+    unit["reasons"] = ["lifecycle"]
+    del unit["evidence"]["advisories"]
+    unit["targets"] = [t for t in unit["targets"] if t["dependency"].endswith(":go")]
+    assert validate_record(record, version="4") == []
+
+
+V4_UNIT = ("selection", "units", 0)
+V4_BATCH = ("selection", "units", 1)
+
+
+@pytest.mark.parametrize(
+    ("description", "path", "change", "expected"),
+    [
+        ("a unit without a position", V4_UNIT, {"position": None}, "is not of type 'integer'"),
+        ("a position of 0", V4_UNIT, {"position": 0}, "less than the minimum"),
+        ("a unit without scopes", V4_UNIT, {"scopes": None}, "is not of type 'array'"),
+        (
+            "a scope of another ecosystem",
+            V4_UNIT,
+            {"scopes": [{"ecosystem": "docker", "directory": "proxy"}]},
+            "is not one of",
+        ),
+        (
+            "a scope outside the repository",
+            V4_UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": "../proxy"}]},
+            "does not match",
+        ),
+        (
+            "a scope with a trailing slash",
+            V4_UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": "proxy/"}]},
+            "does not match",
+        ),
+        (
+            "the root as an empty directory",
+            V4_UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": ""}]},
+            "should be non-empty",
+        ),
+        ("the integration's name", V4_UNIT, {"name": "integration"}, "should not be valid"),
+        ("the base branch's name", V4_UNIT, {"name": "base"}, "should not be valid"),
+        ("the trial branch's name", V4_UNIT, {"name": "trial"}, "should not be valid"),
+        ("the release branch's name", V4_UNIT, {"name": "release"}, "should not be valid"),
+        (
+            "a batch unit named after a scope",
+            V4_BATCH,
+            {"subject": {"scope": GO_PROXY}},
+            "should not be valid",
+        ),
+        (
+            "a security unit named after a group",
+            V4_UNIT,
+            {"subject": {"group": "go"}},
+            "should not be valid",
+        ),
+    ],
+)
+def test_a_malformed_version_4_selection_fails_the_schema(description, path, change, expected):
+    record = v4_record()
+    at(record, path).update(change)
+    problems = validate_record(record, version="4")
+    assert problems and any(expected in p for p in problems), (description, problems)
+
+
+@pytest.mark.parametrize("value", [False, "yes", None])
+def test_a_pseudo_version_mark_is_only_ever_true(value):
+    record = v4_record()
+    record["selection"]["units"][0]["targets"][0]["pseudo_version"] = value
+    assert validate_record(record, version="4")
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "positions out of order",
+            lambda units: (units[0].update(position=2), units[1].update(position=1)),
+            "$.selection.units[0].position: 2, but it is unit 1 in order",
+        ),
+        (
+            "a position counted from 0",
+            lambda units: units[1].update(position=3),
+            "$.selection.units[1].position: 3, but it is unit 2 in order",
+        ),
+        (
+            "a batch unit before a security unit",
+            lambda units: (
+                units.reverse(),
+                units[0].update(position=1),
+                units[1].update(position=2),
+            ),
+            "$.selection.units[1]: comes after $.selection.units[0], but its most urgent reason "
+            "and name come first",
+        ),
+        (
+            "scopes out of order",
+            lambda units: units[0].update(scopes=[GO_PROXY, {"ecosystem": "go", "directory": "."}]),
+            "$.selection.units[0].scopes: not sorted",
+        ),
+    ],
+)
+def test_version_4_checks_the_order_and_the_scopes(description, change, expected):
+    record = v4_record()
+    change(record["selection"]["units"])
+    problems = validate_record(record, version="4")
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def split_go_proxy(units):
+    """The Go module's two targets as two units, as if they hadn't merged."""
+    first, *rest = units
+    net = copy.deepcopy(first) | {"name": "go-proxy-net", "reasons": ["security"]}
+    first["targets"] = first["targets"][:1]
+    net["targets"] = net["targets"][1:]
+    net["evidence"].pop("lifecycle")
+    units[:] = [first, net, *rest]
+    for i, unit in enumerate(units):
+        unit["position"] = i + 1
+
+
+def unscoped_security_unit(units):
+    """The Go unit on the distroless image instead, which has no scope, still named after one."""
+    units[0]["reasons"] = ["security"]
+    units[0]["targets"] = [
+        {
+            "dependency": "docker:proxy/Dockerfile:gcr.io/distroless/static-debian12",
+            "current": "nonroot",
+            "version": "nonroot",
+            "update_type": "digest",
+            "age_days": "unknown",
+        }
+    ]
+    units[0]["scopes"] = []
+    units[0]["evidence"].pop("lifecycle")
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "scopes that aren't its targets'",
+            lambda units: units[1].update(scopes=[]),
+            "$.selection.units[1].scopes: not the scopes of its targets",
+        ),
+        (
+            "two security units in one module",
+            split_go_proxy,
+            "$.selection.units[1]: shares the scope 'go-proxy' with $.selection.units[0]",
+        ),
+        (
+            "a unit without a scope named after one",
+            unscoped_security_unit,
+            "$.selection.units[0].subject: only a security or lifecycle unit with a scope",
+        ),
+        (
+            "a subject that isn't its first scope",
+            lambda units: units[0].update(subject={"scope": {"ecosystem": "go", "directory": "."}}),
+            "$.selection.units[0].subject: not its first scope",
+        ),
+        (
+            "a unit not named after its scope",
+            lambda units: units[0].update(name="go-module"),
+            "$.selection.units[0].name: not the name of its first scope",
+        ),
+    ],
+)
+def test_version_4_checks_that_units_merge_per_scope(description, change, expected):
+    record = v4_record()
+    change(record["selection"]["units"])
+    problems = validate_record(record, version="4")
+    assert any(expected in p for p in problems), (description, problems)
+
+
+def test_a_unit_with_a_colliding_name_may_have_another_name_than_its_scope():
+    record = v4_record()
+    record["selection"]["units"][0] |= {"name": "go-proxy-1a2b3c4d", "name_collision": True}
+    assert validate_record(record, version="4") == []
+
+
+def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages():
+    record = v4_record()
+    for entry in record["inventory"]:
+        if entry["location"]["file"] == "Directory.Packages.props":
+            entry["location"]["file"] = "src/Directory.Packages.props"
+    # The batch unit's package is under src/, and src/'s central file is no longer in the
+    # inventory: without it, the package is scoped to its own project's directory.
+    unit = record["selection"]["units"][1]
+    unit["scopes"] = [{"ecosystem": "nuget", "directory": "src"}]
+    assert validate_record(record, version="4") == []
+    record["inventory"] = [
+        e for e in record["inventory"] if e["location"]["file"] != "src/Directory.Packages.props"
+    ]
+    record["candidates"] = [
+        c for c in record["candidates"] if "Directory.Packages" not in c["dependency"]
+    ]
+    selection = record["selection"]
+    selection["not_prepared"] = [
+        r for r in selection["not_prepared"] if "Directory.Packages" not in r.get("dependency", "")
+    ]
+    problems = validate_record(record, version="4")
+    assert any("units[1].scopes: not the scopes of its targets" in p for p in problems), problems
+    record["gaps"].append(
+        {
+            "kind": "unparseable_source",
+            "subject": "src/Directory.Packages.props",
+            "reason": "Renovate couldn't read it.",
+        }
+    )
+    assert validate_record(record, version="4") == []

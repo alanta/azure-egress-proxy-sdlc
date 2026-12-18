@@ -1,5 +1,5 @@
 {
-  "schema_version": "3",
+  "schema_version": "4",
   "subject": {
     "repository": "alanta/azure-egress-proxy",
     "ref": "main",
@@ -57,7 +57,7 @@
     },
     {
       "id": "gomod:proxy/go.mod:golang.org/x/crypto",
-      "ecosystem": "gomod",
+      "ecosystem": "go",
       "name": "golang.org/x/crypto",
       "current": "v0.55.0",
       "origin": "declared",
@@ -118,7 +118,7 @@
     },
     {
       "id": "gomod:proxy/go.mod:golang.org/x/net",
-      "ecosystem": "gomod",
+      "ecosystem": "go",
       "name": "golang.org/x/net",
       "current": "v0.40.0",
       "origin": "declared",
@@ -251,22 +251,40 @@
     },
     "units": [
       {
-        "name": "security-gomod-golang.org-x-net",
+        "name": "go-proxy",
+        "position": 1,
         "reasons": [
-          "security"
+          "security",
+          "lifecycle"
         ],
         "subject": {
-          "ecosystem": "gomod",
-          "name": "golang.org/x/net"
+          "scope": {
+            "ecosystem": "go",
+            "directory": "proxy"
+          }
         },
-        "breaking": false,
+        "breaking": true,
         "targets": [
+          {
+            "dependency": "gomod:proxy/go.mod:go",
+            "current": "1.25.14",
+            "version": "1.27.2",
+            "update_type": "minor",
+            "released_at": "2026-09-02T17:00:00+00:00",
+            "age_days": 33
+          },
           {
             "dependency": "gomod:proxy/go.mod:golang.org/x/net",
             "current": "v0.40.0",
             "version": "v0.45.0",
             "update_type": "minor",
             "age_days": "unknown"
+          }
+        ],
+        "scopes": [
+          {
+            "ecosystem": "go",
+            "directory": "proxy"
           }
         ],
         "evidence": {
@@ -281,30 +299,7 @@
               "reachability": "reachable",
               "source": "govulncheck"
             }
-          ]
-        }
-      },
-      {
-        "name": "lifecycle-go-1.25",
-        "reasons": [
-          "lifecycle"
-        ],
-        "subject": {
-          "product": "go",
-          "line": "1.25"
-        },
-        "breaking": true,
-        "targets": [
-          {
-            "dependency": "gomod:proxy/go.mod:go",
-            "current": "1.25.14",
-            "version": "1.27.2",
-            "update_type": "minor",
-            "released_at": "2026-09-02T17:00:00+00:00",
-            "age_days": 33
-          }
-        ],
-        "evidence": {
+          ],
           "lifecycle": [
             {
               "product": "go",
@@ -322,6 +317,7 @@
       },
       {
         "name": "microsoft",
+        "position": 2,
         "reasons": [
           "batch"
         ],
@@ -337,6 +333,12 @@
             "update_type": "minor",
             "released_at": "2026-09-10T03:16:59+00:00",
             "age_days": 25
+          }
+        ],
+        "scopes": [
+          {
+            "ecosystem": "nuget",
+            "directory": "."
           }
         ],
         "evidence": {

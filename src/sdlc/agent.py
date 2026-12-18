@@ -40,10 +40,20 @@ Everything the agent leaves behind is untrusted:
   rejected included), a file over MAX_FILE_BYTES or more than MAX_TOTAL_BYTES in all refuses
   the unit. A file the agent added is committed non-executable, unless the base has that path
   executable.
+- A path the agent added, changed or removed must be in the unit's footprint and not protected
+  (`footprint`, design decision 15): the files of its targets and derived targets, its scopes'
+  lock files and source, and, with a Go scope, the Go toolchain's declarations; never the
+  verification policy, a file a declared check runs, or a test file. Anything else refuses the
+  unit, as a failure no repair may address. A declaring file in a test directory, a
+  repository-wide MSBuild file and a Dockerfile may change only on the recorded lines of the
+  unit's targets and derived targets, by their versions (`footprint.held`).
 - A file under `.github/workflows/` may only change as the check lets a Dockerfile change: on
   the lines the scan recorded for the unit's targets in it, each changed line equal to its base
-  line with the old version replaced by the new (`check.beyond_targets`). Any other change to
-  a workflow, an added or removed one included, refuses the unit.
+  line with the old version replaced by the new (`check.beyond_targets`). A comment line, in
+  any workflow, may also change by whole versions replaced: a current version of any of the
+  unit's targets, derived targets included, by that target's version
+  (`check.comment_replaced`, decision 12). Any other change to a workflow, an added or removed
+  line or file included, refuses the unit.
 
 Nothing git or the agent wrote reaches the record: what stops a unit is said in the system's own
 words, naming at most a count, a path that is plainly a path, or the plain leading directories
@@ -80,19 +90,27 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc import check, sandbox
-from sdlc.apply import APPLY_FAILED, Stopped
-from sdlc.branch import BranchError, commit_step
+from sdlc import check, goimport, gotoolchain, gover, msbuild, sandbox, verify
+from sdlc import footprint as footprints
+from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
+from sdlc.branch import BranchError, commit_step, commit_unstamped
+from sdlc.footprint import Footprint
 from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
+from sdlc.shown import Known
+from sdlc.shown import name as _name
 from sdlc.subject import SAFE, SubjectError, _git, git_env
+from sdlc.verify_policy import NO_POLICY, VerifyPolicy
 
 MODEL = "claude-sonnet-5-5"
 APPLY = "apply"
 REPAIR = "repair"
+# The name of the integration's repair on the integration branch (`integration_branch.NAME`).
+INTEGRATION = "integration"
 # How long one run may take, and what it may spend, before Claude Code or the host stops it.
 TIMEOUT = 45 * 60
-MAX_BUDGET_USD = "5"
+# A step's budget when the caller gives none: the step budget the maintainer set (decision 11).
+STEP_BUDGET_USD = 1.5
 WORKFLOWS = ".github/workflows/"
 # How many refusals the record lists, and how long a host name may be there.
 REFUSALS_LISTED = 200
@@ -103,10 +121,6 @@ CHUNK = 1 << 20
 # Git's modes of what the base tree may hold besides directories.
 SYMLINK_MODE = "120000"
 GITLINK_MODE = "160000"
-# A name that may be shown in the record as it is; any other is described, not shown.
-SHOWN_LENGTH = 200
-SHOWN_NAME = re.compile(rf"^[A-Za-z0-9._/-]{{1,{SHOWN_LENGTH}}}$")
-SHOWN_PART = re.compile(r"^[A-Za-z0-9._-]+$")
 # How many paths a refusal names.
 NAMES_SHOWN = 3
 # What may be taken back from the workspace: more refuses the unit.
@@ -164,14 +178,18 @@ class Ran:
     timed_out: bool = False
 
 
-# Runs a command in the agent's sandbox on a workspace, with the Claude token.
-Runner = Callable[[Path, list[str], str], Ran]
+# Runs a command in the agent's sandbox on a workspace, with the Claude token and the settings
+# the code chose, such as GOTOOLCHAIN.
+Runner = Callable[[Path, list[str], str, dict[str, str]], Ran]
 
 
-def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
+def run_in_sandbox(
+    workspace: Path, command: list[str], token: str, settings: dict[str, str] | None = None
+) -> Ran:
     """Run the command in a sandbox of its own, so the proxy's log is this run's alone, and
-    read the refusals once the proxy has stopped. Raises SandboxError when the sandbox can't
-    be started or taken down."""
+    read the refusals once the proxy has stopped. `settings` are plain values the code chose
+    (`sandbox.SETTINGS`). Raises SandboxError when the sandbox can't be started or taken
+    down."""
     with sandbox.Sandbox() as box:
         if box.agent is None:
             raise SandboxError("the sandbox has no agent image")
@@ -179,7 +197,9 @@ def run_in_sandbox(workspace: Path, command: list[str], token: str) -> Ran:
         error: str | None = None
         timed_out = False
         try:
-            result = box.run(workspace, command, token=token, timeout=TIMEOUT)
+            result = box.run(
+                workspace, command, token=token, timeout=TIMEOUT, settings=settings or {}
+            )
         except SandboxError as failure:
             # Its text may quote the container's output: it isn't recorded.
             timed_out = "ran out of time" in str(failure)
@@ -213,12 +233,15 @@ def prompt(
     unit: dict[str, Any],
     inventory: list[dict[str, Any]],
     failure: dict[str, Any] | None = None,
+    guidance: dict[str, Any] | None = None,
 ) -> str:
     """The prompt for a unit: the template, with the unit as JSON data between its markers,
     and for a repair the failure (`failure`: the diff and the failed checks' output, bounded
     by `sdlc.repair`) between its own. The data is the unit's name, reasons, targets with the
     declarations the scan recorded for them, and evidence; never upstream text such as release
-    notes. `<`, `>` and `&` are escaped in the JSON, so no value can close the markers, and
+    notes. `guidance`, which the code works out (`_guidance`), joins it: the verification
+    commands, where the agent may write, the protected paths and the Go toolchain set for it.
+    `<`, `>` and `&` are escaped in the JSON, so no value can close the markers, and
     the placeholders are filled in one pass, so no value can fill another.
 
     Strings from upstream are bounded: a target's dependency or version longer than
@@ -249,6 +272,8 @@ def prompt(
         "targets": targets,
         "evidence": _bounded(unit.get("evidence", {})),
     }
+    if guidance is not None:
+        data |= _bounded(guidance)
     values = {"unit": _data(data)}
     if failure is not None:
         values["failure"] = _data(failure)
@@ -280,7 +305,7 @@ def _bounded(value: Any) -> Any:
     return value
 
 
-def command(text: str, session: str) -> list[str]:
+def command(text: str, session: str, budget_usd: float = STEP_BUDGET_USD) -> list[str]:
     """Claude Code's command line: headless, with the pinned model, a budget, no project
     customizations (hooks, MCP servers, CLAUDE.md, skills), and the session id the host
     chose. It holds no secret; the token goes by name in the environment."""
@@ -297,7 +322,7 @@ def command(text: str, session: str) -> list[str]:
         "--strict-mcp-config",
         "--no-session-persistence",
         "--max-budget-usd",
-        MAX_BUDGET_USD,
+        f"{budget_usd:.2f}",
         "--session-id",
         session,
     ]
@@ -375,8 +400,13 @@ def apply_unit(
     base: str,
     *,
     token: str,
+    footprint: Footprint,
     known_tokens: Iterable[str] = (),
+    derived: Iterable[dict[str, Any]] = (),
+    raises: Iterable[dict[str, Any]] = (),
+    policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
     the checkout, which is on the unit's branch at the scanned commit `base`. Take back what
@@ -386,7 +416,20 @@ def apply_unit(
     that couldn't be started, which refuses the unit without a step. A run that ended in an
     error other than the agent's own stop refuses it with a step without `failed`."""
     return _attempt(
-        checkout, unit, inventory, base, APPLY, None, token, tuple(known_tokens), runner
+        checkout,
+        unit,
+        inventory,
+        base,
+        APPLY,
+        None,
+        token,
+        tuple(known_tokens),
+        runner,
+        footprint,
+        tuple(derived),
+        policy,
+        tuple(raises),
+        budget_usd,
     )
 
 
@@ -398,16 +441,82 @@ def repair_unit(
     failure: dict[str, Any],
     *,
     token: str,
+    footprint: Footprint,
     known_tokens: Iterable[str] = (),
+    derived: Iterable[dict[str, Any]] = (),
+    raises: Iterable[dict[str, Any]] = (),
+    policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
     holds `failure` (the diff and the failed checks' output). The checkout is on the unit's
     branch at the delivered change, built on the scanned commit `base`. What the agent left is
     taken back against the delivered change, exactly as for an apply, and committed as the
-    agent's repair step, with `Sdlc-Repair: true`."""
+    agent's repair step, with `Sdlc-Repair: true`. `derived` are the derived targets of the
+    delivered change, as its check worked them out: a comment may follow them too. `raises`
+    are the `go` and `toolchain` raises its check accepted: the agent's Go may follow them."""
     return _attempt(
-        checkout, unit, inventory, base, REPAIR, failure, token, tuple(known_tokens), runner
+        checkout,
+        unit,
+        inventory,
+        base,
+        REPAIR,
+        failure,
+        token,
+        tuple(known_tokens),
+        runner,
+        footprint,
+        tuple(derived),
+        policy,
+        tuple(raises),
+        budget_usd,
+    )
+
+
+def repair_integration(
+    checkout: Path,
+    units: list[str],
+    inventory: list[dict[str, Any]],
+    base: str,
+    failure: dict[str, Any],
+    *,
+    token: str,
+    footprint: Footprint,
+    known_tokens: Iterable[str] = (),
+    policy: VerifyPolicy = NO_POLICY,
+    runner: Runner = run_in_sandbox,
+    budget_usd: float = STEP_BUDGET_USD,
+) -> Applied | Refused:
+    """Give the integration, whose CI failed on the fork, to the agent with the `repair`
+    prompt (integrated-release, design decision 9). The checkout is at the integration's tip
+    `base`, the scanned commit with the `units` on it; `failure` holds the failed checks the
+    repair may read, with their output, the others by name and group, and the diff against the
+    scanned commit. The integration's repair has no targets: it may change no dependency, and
+    writes only within `footprint`, the units' together. What the agent left is taken back
+    against `base` as for a unit, and committed without trailers, which the host stamps after
+    its own check."""
+    unit = {
+        "name": INTEGRATION,
+        "reasons": [],
+        "targets": [],
+        "evidence": {"integration_of": list(units)},
+    }
+    return _attempt(
+        checkout,
+        unit,
+        inventory,
+        base,
+        REPAIR,
+        failure,
+        token,
+        tuple(known_tokens),
+        runner,
+        footprint,
+        (),
+        policy,
+        (),
+        budget_usd,
     )
 
 
@@ -421,23 +530,44 @@ def _attempt(
     token: str,
     known_tokens: tuple[str, ...],
     runner: Runner,
+    footprint: Footprint,
+    derived: tuple[dict[str, Any], ...] = (),
+    policy: VerifyPolicy = NO_POLICY,
+    raises: tuple[dict[str, Any], ...] = (),
+    budget_usd: float = STEP_BUDGET_USD,
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
     and git-steering rules, and the host's commit."""
-    first = unit["targets"][0]["dependency"]
+    # The integration's repair has no targets: its stops name no dependency of its own.
+    first = unit["targets"][0]["dependency"] if unit["targets"] else unit["name"]
     if not token.strip():
         return Refused(_stopped("there is no Claude token for the agent", first), None)
+    # A derived target's declaration is the unit's to change too, even in a test directory.
+    by_id = {entry["id"]: entry for entry in inventory}
+    footprint = footprint.widened(
+        file
+        for d in derived
+        if isinstance(
+            file := (by_id.get(d.get("dependency")) or {}).get("location", {}).get("file"), str
+        )
+    )
+    guidance, settings = _guidance(
+        checkout, base, [*unit["targets"], *derived], inventory, footprint, policy, raises
+    )
     try:
-        text = prompt(role, unit, inventory, failure)
+        text = prompt(role, unit, inventory, failure, guidance)
     except PromptError as error:
         return Refused(_stopped(f"the unit can't be given to the agent: {error}", first), None)
     session = str(uuid.uuid4())
     tokens = sorted({t for t in (token, token.strip(), *known_tokens) if t and t.strip()})
     workflow_lines = target_lines(unit["targets"], inventory, WORKFLOWS)
+    # Every target's and derived target's line, for the files held to them (`footprint.held`).
+    held_lines = target_lines([*unit["targets"], *derived], inventory, "")
+    comments = versions([*unit["targets"], *derived])
     try:
         with sandbox.workspace(checkout) as work:
-            ran = runner(work, command(text, session), token)
+            ran = runner(work, command(text, session, budget_usd), token, settings)
             if ran.result is not None:
                 result, own_stop = parse_result(ran.result, session)
             else:
@@ -450,6 +580,7 @@ def _attempt(
                 "claude_code_version": ran.claude_code_version,
                 "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "result": result,
+                "budget_usd": budget_usd,
             }
             refused = _listed(ran.refused)
             seen = {"refused_hosts": refused, "changed_files": []}
@@ -460,10 +591,13 @@ def _attempt(
                 detail += f"; {NOT_REMEMBERED}"
                 return Refused(_stopped(detail, first), step | seen | {"this_run": True})
             try:
-                changed = take_back(work, checkout, tokens, workflow_lines)
+                changed = take_back(
+                    work, checkout, tokens, footprint, workflow_lines, comments, held_lines
+                )
             except (SandboxError, OSError) as error:
                 _reset(checkout)
-                detail = f"refused: what the agent left can't be read: {_os_error(error, work)}"
+                said = _os_error(error, work, None)
+                detail = f"refused: what the agent left can't be read: {said}"
                 detail = sandbox.redact(detail, tokens)
                 return Refused(_stopped(detail, first), _failed(step | seen, REFUSED))
             except SubjectError:
@@ -485,15 +619,19 @@ def _attempt(
         _reset(checkout)
         return Refused(_stopped("the agent changed nothing", first), _failed(step | seen, REFUSED))
     try:
-        committed = commit_step(
-            checkout,
-            f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)",
-            step,
-            base,
-            unit["targets"],
-            role == REPAIR,
-            reasons=unit["reasons"],
-        )
+        subject = f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)"
+        if unit["name"] == INTEGRATION and role == REPAIR:
+            committed = commit_unstamped(checkout, subject, step)
+        else:
+            committed = commit_step(
+                checkout,
+                subject,
+                step,
+                base,
+                unit["targets"],
+                role == REPAIR,
+                reasons=unit["reasons"],
+            )
     except BranchError:
         _reset(checkout)
         detail = "the agent's change couldn't be committed"
@@ -501,7 +639,7 @@ def _attempt(
     except BaseException:
         _reset(checkout)
         raise
-    return Applied(committed | {"refused_hosts": refused})
+    return Applied(committed | {"refused_hosts": refused, "budget_usd": budget_usd})
 
 
 def _failed(step: dict[str, Any], why: str) -> dict[str, Any]:
@@ -522,10 +660,25 @@ def target_lines(
         old, new = target.get("current"), target.get("version")
         if not isinstance(file, str) or not file.startswith(prefix):
             continue
-        if not isinstance(line, int) or isinstance(line, bool) or not old or not new:
+        if not isinstance(line, int) or isinstance(line, bool) or not (_plain(old) and _plain(new)):
             continue
         found.setdefault(file, {}).setdefault(line, []).append((old, new))
     return found
+
+
+def versions(targets: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Each target's current version and its version, as a comment may replace them. Both are
+    upstream's: a pair either of which isn't a plain version, as the applier takes one, such as
+    one holding `${{`, a quote or a space, allows nothing."""
+    return [
+        (t["current"], t["version"])
+        for t in targets
+        if _plain(t.get("current")) and _plain(t.get("version"))
+    ]
+
+
+def _plain(version: Any) -> bool:
+    return isinstance(version, str) and VERSION.fullmatch(version) is not None
 
 
 def _listed(refused: list[str] | None) -> list[str] | None:
@@ -548,28 +701,57 @@ def take_back(
     work: Path,
     checkout: Path,
     tokens: list[str],
+    footprint: Footprint,
     workflow_lines: dict[str, check.Replacements] | None = None,
+    comments: Iterable[tuple[str, str]] = (),
+    held_lines: dict[str, check.Replacements] | None = None,
 ) -> list[str]:
     """Make the checkout's working tree what the agent left in the workspace, as far as it can
     be vouched for, and stage it; return the paths that changed. A file the base's ignore rules
     ignore isn't taken back and counts toward no limit. Raises _Refusal, leaving the checkout to
     be reset, when it can't: a token in a file or a name, a name that isn't valid UTF-8, too
-    many files or bytes, a file that isn't regular and isn't as the base has it, a file that
-    steers git changed, added or removed, a change under .github/workflows/ beyond the targets'
-    versions on `workflow_lines`, or a submodule in the base, which the copy-back doesn't
-    handle. Each refusal for a file names it (`_name`). Raises SubjectError when git fails on
-    the host's checkout."""
+    many files or bytes, a file that isn't regular and isn't as the base has it, a protected
+    path or one outside the `footprint` added, changed or removed, a file held to its targets'
+    `held_lines` changed beyond them, an ordinary project file changed beyond its references and
+    plain properties (`msbuild`), a Go file that isn't a test made to import `testing`, a file
+    that steers git changed, added or removed, a change under .github/workflows/ beyond the
+    targets' versions on `workflow_lines` and the versions `comments` lets a comment line
+    change, or a submodule in the base, which the copy-back doesn't handle; also when what the
+    agent left can't be read. Each refusal for a file names it as `_name` does: a path the base
+    has as it is, one the agent added only by the base's directory it is in. Raises
+    SubjectError when git fails on the host's checkout."""
+    base = _base_tree(checkout)
+    known = Known.of(base)
+    try:
+        return _take_back(
+            work, checkout, tokens, footprint, workflow_lines, comments, held_lines, base, known
+        )
+    except (SandboxError, OSError) as error:
+        said = _os_error(error, work, known)
+        raise _Refusal(f"what the agent left can't be read: {said}") from error
+
+
+def _take_back(
+    work: Path,
+    checkout: Path,
+    tokens: list[str],
+    footprint: Footprint,
+    workflow_lines: dict[str, check.Replacements] | None,
+    comments: Iterable[tuple[str, str]],
+    held_lines: dict[str, check.Replacements] | None,
+    base: dict[str, tuple[str, str]],
+    known: "Known",
+) -> list[str]:
     allowed, rejected = sandbox.regular_files(work)
     for path in (*allowed, *rejected):
         name = path.as_posix()
         if not _utf8(name):
-            raise _Refusal(f"a file's name isn't valid UTF-8: {_name(name)}")
+            raise _Refusal(f"a file's name isn't valid UTF-8: {_name(name, known)}")
         if any(t in name for t in tokens):
-            shown = _name(sandbox.redact(name, tokens))
+            shown = _name(sandbox.redact(name, tokens), known)
             raise _Refusal(
                 f"a file's name holds the value of a token given to the sandbox: {shown}"
             )
-    base = _base_tree(checkout)
     if any(mode == GITLINK_MODE for mode, _ in base.values()):
         raise _Refusal("the subject has a submodule, which the copy-back doesn't handle")
     # Judged before the checkout is emptied, while its working tree is the base's.
@@ -582,10 +764,10 @@ def take_back(
         )
     needles = [t.encode() for t in tokens]
 
-    kept = _unchanged_rejected(work, checkout, rejected, base)
+    kept = _unchanged_rejected(work, checkout, rejected, base, known)
     for path in base:
         if _steers(path) and path not in kept:
-            raise _Refusal(f"{_name(path)} steers git, and the agent changed or removed it")
+            raise _Refusal(f"{_name(path, known)} steers git, and the agent changed or removed it")
 
     _empty(checkout)
     holding: list[str] = []
@@ -593,14 +775,14 @@ def take_back(
     for relative in taken:
         name = relative.as_posix()
         executable = base.get(name, ("",))[0] == "100755"
-        found, size = _copy(work / relative, checkout / relative, needles, executable, name)
+        found, size = _copy(work / relative, checkout / relative, needles, executable, name, known)
         if found:
             holding.append(name)
         total += size
         if total > MAX_TOTAL_BYTES:
             raise _Refusal(
                 f"the agent left more than {MAX_TOTAL_BYTES} bytes, the limit passed at "
-                f"{_name(name)}"
+                f"{_name(name, known)}"
             )
     if holding:
         files_hold = (
@@ -609,7 +791,8 @@ def take_back(
             else f"{len(holding)} files taken back hold"
         )
         raise _Refusal(
-            f"{files_hold} the value of a token given to the sandbox: {_names(holding, tokens)}"
+            f"{files_hold} the value of a token given to the sandbox: "
+            f"{_names(holding, tokens, known)}"
         )
     for path in sorted(kept):
         mode, content = kept[path]
@@ -626,20 +809,221 @@ def take_back(
     except SubjectError as error:
         # Git refuses some names, such as `.git.` or `GIT~1`, and says which: not recorded.
         raise _Refusal("git refused to stage what the agent left") from error
-    out = _git_out(checkout, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD")
-    changed = [p for p in out.split("\0") if p]
+    return _judge(
+        checkout,
+        _Sides("HEAD", None),
+        base,
+        known,
+        tokens,
+        footprint,
+        workflow_lines or {},
+        list(comments),
+        held_lines or {},
+    )
+
+
+@dataclass(frozen=True)
+class _Sides:
+    """What a change is judged between: a commit, and a commit or, for `None`, the index."""
+
+    old: str
+    new: str | None
+
+    def diff(self, *options: str) -> list[str]:
+        cached = ["--cached"] if self.new is None else []
+        return ["diff", *cached, *options, self.old, *([self.new] if self.new else [])]
+
+    def blob(self, path: str) -> str:
+        return f":0:{path}" if self.new is None else f"{self.new}:{path}"
+
+
+def judge_commit(
+    checkout: Path,
+    parent: str,
+    commit: str,
+    targets: list[dict[str, Any]],
+    derived: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    footprint: Footprint,
+) -> str | None:
+    """Judge a commit of an agent step, carried onto another commit (`parent`), by every rule
+    the copy-back judges what the agent leaves by (decision 15): the footprint and the
+    protected paths, the files held to their targets' lines, ordinary project files, an import
+    of `testing`, the workflow rule, the files that steer git, and the file modes it commits.
+    `targets` and `derived` are the unit's, with `inventory`'s lines where they are in
+    `parent`. Returns why it is refused, in the system's words, or None. Raises SubjectError
+    when git fails."""
+    base = _base_tree(checkout, parent)
+    every = [*targets, *derived]
+    try:
+        _judge(
+            checkout,
+            _Sides(parent, commit),
+            base,
+            Known.of(base),
+            [],
+            footprint.widened(
+                file
+                for d in derived
+                if isinstance(file := _file_of(inventory, d.get("dependency")), str)
+            ),
+            target_lines(targets, inventory, WORKFLOWS),
+            versions(every),
+            target_lines(every, inventory, ""),
+        )
+    except _Refusal as refusal:
+        return str(refusal)
+    return None
+
+
+def _file_of(inventory: list[dict[str, Any]], dependency: Any) -> Any:
+    return next(
+        (e.get("location", {}).get("file") for e in inventory if e.get("id") == dependency), None
+    )
+
+
+def _judge(
+    checkout: Path,
+    sides: _Sides,
+    base: dict[str, tuple[str, str]],
+    known: "Known",
+    tokens: list[str],
+    footprint: Footprint,
+    workflow_lines: dict[str, check.Replacements],
+    comments: list[tuple[str, str]],
+    held_lines: dict[str, check.Replacements],
+) -> list[str]:
+    """Judge a change by the rules on where and how the agent may write, and return the paths
+    it changes. Raises _Refusal, naming the files as `_name` does."""
+    out = _git_out(checkout, *sides.diff("--raw", "--no-renames", "-z", "--no-abbrev"))
+    changed, modes = _raw(out)
+    # Where it may write first: a protected path, then one outside the unit's footprint.
+    refused = footprint.refused(changed)
+    protected = [path for path, why in refused if why == "protected"]
+    if protected:
+        what = "a protected path" if len(protected) == 1 else f"{len(protected)} protected paths"
+        raise _Refusal(f"the agent changed {what}: {_names(protected, tokens, known)}")
+    if refused:
+        outside = [path for path, _ in refused]
+        what = "a path" if len(outside) == 1 else f"{len(outside)} paths"
+        raise _Refusal(
+            f"the agent changed {what} outside the unit's footprint: "
+            f"{_names(outside, tokens, known)}"
+        )
+    # As the copy-back commits a file: regular, executable only where the base has it so.
+    odd = [
+        p
+        for p in changed
+        if modes[p] not in ("000000", "100644", "100755")
+        or (modes[p] == "100755" and base.get(p, ("",))[0] != "100755")
+    ]
+    if odd:
+        what = "a file" if len(odd) == 1 else f"{len(odd)} files"
+        raise _Refusal(
+            f"the agent changed {what} to a mode the copy-back doesn't commit: "
+            f"{_names(odd, tokens, known)}"
+        )
+    held = [p for p in changed if _held(checkout, p, base)]
+    beyond_lines = [p for p in held if _beyond_lines(checkout, sides, p, held_lines)]
+    if beyond_lines:
+        what = "a file" if len(beyond_lines) == 1 else f"{len(beyond_lines)} files"
+        raise _Refusal(
+            f"the agent changed {what} held to its targets' recorded lines beyond them: "
+            f"{_names(beyond_lines, tokens, known)}"
+        )
+    projects = [
+        p
+        for p in changed
+        if msbuild.is_project(p)
+        and p not in held
+        and _project_beyond(checkout, sides, p, base, held_lines)
+    ]
+    if projects:
+        what = "a project file" if len(projects) == 1 else f"{len(projects)} project files"
+        raise _Refusal(
+            f"the agent changed {what} beyond its references, its plain properties and its "
+            f"targets' versions: {_names(projects, tokens, known)}"
+        )
+    testing = [p for p in changed if _adds_testing(checkout, sides, p, modes[p], base)]
+    if testing:
+        what = "a Go file" if len(testing) == 1 else f"{len(testing)} Go files"
+        raise _Refusal(
+            f"the agent made {what} that isn't a test import testing: "
+            f"{_names(testing, tokens, known)}"
+        )
     workflows = [p for p in changed if p.lower().startswith(WORKFLOWS)]
-    beyond = [p for p in workflows if _workflow_beyond(checkout, p, workflow_lines or {})]
+    beyond = [
+        p for p in workflows if _workflow_beyond(checkout, sides, p, workflow_lines, comments)
+    ]
     if beyond:
         changes = "a workflow" if len(beyond) == 1 else f"{len(beyond)} workflows"
         raise _Refusal(
             f"the agent changed {changes} under {WORKFLOWS} beyond the targets' versions on "
-            f"their recorded lines: {_names(beyond, tokens)}"
+            f"their recorded lines and in comments: {_names(beyond, tokens, known)}"
         )
     steering = [p for p in changed if _steers(p)]
     if steering:
-        raise _Refusal(f"{_name(steering[0])} steers git, and the agent changed it")
+        raise _Refusal(f"{_name(steering[0], known)} steers git, and the agent changed it")
     return changed
+
+
+def _raw(out: str) -> tuple[list[str], dict[str, str]]:
+    """The paths of `git diff --raw -z` and the mode each has after the change, `000000` for
+    one removed."""
+    fields = out.split("\0")
+    changed: list[str] = []
+    modes: dict[str, str] = {}
+    at = 0
+    while at + 1 < len(fields):
+        meta, path = fields[at], fields[at + 1]
+        at += 2
+        if not meta.startswith(":"):
+            raise _Refusal("git shows the change in a form the copy-back doesn't read")
+        modes[path] = meta[1:].split(" ")[1]
+        changed.append(path)
+    return changed, modes
+
+
+def _project_beyond(
+    checkout: Path,
+    sides: _Sides,
+    path: str,
+    base: dict[str, tuple[str, str]],
+    lines: dict[str, check.Replacements],
+) -> bool:
+    """Whether an ordinary project file changed beyond what `msbuild` allows. One added or
+    removed has."""
+    if path not in base:
+        return True
+    try:
+        new = _blob(checkout, sides.blob(path))
+    except SubjectError:
+        return True  # removed
+    return msbuild.changed_beyond(_blob(checkout, base[path][1]), new, lines.get(path) or {})
+
+
+def _adds_testing(
+    checkout: Path, sides: _Sides, path: str, mode: str, base: dict[str, tuple[str, str]]
+) -> bool:
+    """Whether a Go file that isn't a test, as the change leaves it, imports `testing` where
+    the base's doesn't. A file the change removes, by its mode in the diff (`000000`), doesn't.
+    Fails closed: a file of the change that can't be read, or tokenized, imports it, and a file
+    of the base that can't be tokenized doesn't."""
+    if not path.endswith(".go") or path.lower().endswith("_test.go") or mode == "000000":
+        return False
+    try:
+        new = _blob(checkout, sides.blob(path))
+    except SubjectError:
+        return True
+    if not goimport.imports_testing(new):
+        return False
+    if path not in base:
+        return True
+    try:
+        old = _blob(checkout, base[path][1])
+    except SubjectError:
+        return True
+    return goimport.testing_import(old) is not True
 
 
 def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]]) -> set[str]:
@@ -671,15 +1055,209 @@ def _ignored(checkout: Path, paths: list[str], base: dict[str, tuple[str, str]])
     return said & set(asked)
 
 
-def _workflow_beyond(checkout: Path, path: str, lines: dict[str, check.Replacements]) -> bool:
-    """Whether a staged workflow changed beyond its targets' versions on their lines."""
+def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
+    """Whether a changed path is held to its targets' lines: by its name and place
+    (`footprint.held`), or, for a project file of the base, as a test project by its content.
+    Only a project file's blob is read, as bytes: any other file of the base, such as a legacy
+    `.cs` file that isn't UTF-8, is never decoded here."""
+    if footprints.held(path):
+        return True
+    if not msbuild.is_project(path):
+        return False
+    if path not in base or base[path][0] not in ("100644", "100755"):
+        return False
+    return footprints.is_test_project(path, _blob(checkout, base[path][1]))
+
+
+def _guidance(
+    checkout: Path,
+    base: str,
+    targets: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    footprint: Footprint,
+    policy: VerifyPolicy,
+    raises: tuple[dict[str, Any], ...] = (),
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """What the prompt tells the agent beyond the unit, worked out by the code, and the
+    settings of its sandbox: the verification commands that would run for the unit's files
+    (`verify.plan`), where it may write and what is protected (`footprint`), and the Go
+    toolchain. None of it decides anything: the system verifies and checks again after."""
+    planned, _ = verify.plan(sorted(footprint.files), checkout, policy)
+    commands = []
+    for step in planned:
+        shown = {"command": list(step.command), "directory": step.directory}
+        if shown not in commands:
+            commands.append(shown)
+    setting = _agent_toolchain(checkout, base, targets, inventory, footprint, raises)
+    guidance = {
+        "verification_commands": commands,
+        "may_change": {
+            "files": sorted(footprint.files),
+            "below": [
+                {"directory": where, "name_ends_with": ending, "except_below": list(apart)}
+                for where, ending, apart in footprint.under
+            ],
+            "lock_files_below": [
+                {"directory": where, "name": name, "except_below": list(apart)}
+                for where, name, apart in footprint.locks
+            ],
+        },
+        "protected": {
+            "files": sorted({footprints.POLICY_PATH, *footprint.checks}),
+            "and_everything_below": sorted(footprint.checks),
+        },
+        "go_toolchain": setting,
+    }
+    return guidance, {"GOTOOLCHAIN": setting}
+
+
+def _agent_toolchain(
+    checkout: Path,
+    base: str,
+    targets: Iterable[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    footprint: Footprint,
+    raises: Iterable[dict[str, Any]] = (),
+) -> str:
+    """The GOTOOLCHAIN of the agent's sandbox: the highest release any of the unit's Go
+    modules would get with the targets applied, else `local`. Never `auto`.
+
+    Each module asks for what its go.mod at HEAD has (the scanned commit for an apply, the
+    delivered change for a repair), with the `go` or `toolchain` line a target declares on set
+    to the target's version. A release is accepted as verification accepts one
+    (`verify.toolchains`): a `go` or `toolchain` value of the commit the change was built on,
+    a raise the check accepted for the delivered change (`raises`), or a target's version on
+    its line. A module asking for any other release counts as `local`, and its commands fail
+    rather than fetch it."""
+    targets = list(targets)
+    raises = list(raises)
+    files = sorted(f for f in footprint.files if PurePosixPath(f).name == "go.mod")
+    files += sorted(
+        f"{where}/go.mod" if where != "." else "go.mod"
+        for where, ending, _ in footprint.under
+        if ending == ".go"
+    )
+    highest = gotoolchain.LOCAL
+    for file in dict.fromkeys(files):
+        now = _directives_at(checkout, "HEAD", file)
+        if now is None or any(len(values) > 1 for values in now.values()):
+            continue  # verification names such a module; the agent gets nothing for it
+        before_text = _text_at(checkout, base, file)
+        before = _directives_in(before_text, file) if before_text is not None else None
+        accepted = {(d, v) for d, values in (before or {}).items() for v in values}
+        accepted |= {
+            (r["directive"], r["to"])
+            for r in raises
+            if r.get("file") == file and isinstance(r.get("to"), str)
+        }
+        asked = {d: values[0] for d, values in now.items()}
+        for moved in directive_targets(checkout, base, targets, inventory):
+            if moved["file"] == file:
+                asked[moved["directive"]] = moved["to"]
+                accepted.add((moved["directive"], moved["to"]))
+        found = gotoolchain.toolchain(asked.get("go"), asked.get("toolchain"), accepted)
+        if (
+            found.setting is not None
+            and found.setting != gotoolchain.LOCAL
+            and (
+                highest == gotoolchain.LOCAL
+                or (gover.toolchain_key(found.setting) or ()) > (gover.toolchain_key(highest) or ())
+            )
+        ):
+            highest = found.setting
+    return highest
+
+
+def directive_targets(
+    checkout: Path, base: str, targets: Iterable[dict[str, Any]], inventory: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """The go.mod `go` and `toolchain` lines the unit's targets move, each as the value the
+    directive takes: `{"file", "directive", "to"}`. A target's line is read from `base`, the
+    commit the change is built on, at the line `inventory` gives for it; Renovate names both
+    lines `go`, so the line's first word tells them apart, and a `toolchain` line's value
+    carries the `go` the version doesn't. Verification accepts these values as it accepts the
+    raises the check accepted; so does the agent's sandbox."""
+    by_id = {entry["id"]: entry for entry in inventory}
+    found = []
+    texts: dict[str, str | None] = {}
+    for target in targets:
+        location = by_id.get(target.get("dependency"), {}).get("location") or {}
+        file, line, version = location.get("file"), location.get("line"), target.get("version")
+        if not isinstance(file, str) or PurePosixPath(file).name != "go.mod":
+            continue
+        if not isinstance(line, int) or isinstance(line, bool) or not _plain(version):
+            continue
+        if file not in texts:
+            texts[file] = _text_at(checkout, base, file)
+        text = texts[file]
+        directive = directive_on(text, line) if text is not None else None
+        if directive in ("go", "toolchain"):
+            value = version if directive == "go" else f"go{version}"
+            found.append({"file": file, "directive": directive, "to": value})
+    return found
+
+
+def _text_at(checkout: Path, commit: str, file: str) -> str | None:
+    """A file's text at a commit, or None when it can't be read."""
+    try:
+        return _git_out(checkout, "cat-file", "blob", f"{commit}:{file}")
+    except (SubjectError, _Refusal):
+        return None
+
+
+def _directives_in(text: str, file: str) -> dict[str, list[str]] | None:
+    """A go.mod's `go` and `toolchain` values, each as often as it gives them, or None when it
+    can't be parsed."""
+    try:
+        parsed = check.parse_go_mod_text(text, file)
+    except check.Unavailable:
+        return None
+    found: dict[str, list[str]] = {}
+    for keyword, value in parsed.directives:
+        if keyword in ("go", "toolchain"):
+            found.setdefault(keyword, []).append(value)
+    return found
+
+
+def _directives_at(checkout: Path, commit: str, file: str) -> dict[str, list[str]] | None:
+    """A go.mod's `go` and `toolchain` values at a commit, or None when it can't be read."""
+    text = _text_at(checkout, commit, file)
+    return _directives_in(text, file) if text is not None else None
+
+
+def _beyond_lines(
+    checkout: Path, sides: _Sides, path: str, lines: dict[str, check.Replacements]
+) -> bool:
+    """Whether a changed file changed beyond its targets' versions on their recorded lines."""
     allowed = lines.get(path)
     if not allowed:
         return True
-    diff = _git_out(
-        checkout, "--literal-pathspecs", "diff", "--cached", *check.DIFF_OPTIONS, "HEAD", "--", path
-    )
+    diff = _git_out(checkout, "--literal-pathspecs", *sides.diff(*check.DIFF_OPTIONS), "--", path)
     return check.beyond_targets(diff, allowed)
+
+
+def _workflow_beyond(
+    checkout: Path,
+    sides: _Sides,
+    path: str,
+    lines: dict[str, check.Replacements],
+    comments: list[tuple[str, str]],
+) -> bool:
+    """Whether a changed workflow changed beyond its targets' versions on their lines and the
+    versions replaced in its comment lines."""
+    allowed = lines.get(path)
+    if not allowed and not comments:
+        return True
+    diff = _git_out(checkout, "--literal-pathspecs", *sides.diff(*check.DIFF_OPTIONS), "--", path)
+    blocks = None  # without the base's text, no line counts as a comment
+    if comments:
+        try:
+            blocks = check.block_lines(
+                _git_out(checkout, "cat-file", "blob", f"{sides.old}:{path}")
+            )
+        except SubjectError:
+            pass  # a workflow the base hasn't: its diff shows it added, beyond in any case
+    return check.beyond_targets(diff, allowed, comments, blocks)
 
 
 def _utf8(name: str) -> bool:
@@ -709,11 +1287,11 @@ def _git_out(checkout: Path, *args: str) -> str:
         raise _Refusal("git shows what the agent left with text that isn't valid UTF-8") from error
 
 
-def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
-    """Every path of the checkout's HEAD, with its git mode and object id. A name that isn't
-    UTF-8 is decoded as the workspace's walk decodes it, so the two compare."""
-    result = subprocess.run(  # noqa: S603 - fixed git command
-        ["git", *SAFE, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],  # noqa: S607
+def _base_tree(checkout: Path, commit: str = "HEAD") -> dict[str, tuple[str, str]]:
+    """Every path of the checkout's `commit`, with its git mode and object id. A name that
+    isn't UTF-8 is decoded as the workspace's walk decodes it, so the two compare."""
+    result = subprocess.run(  # noqa: S603 - fixed git command, the commit is the host's
+        ["git", *SAFE, "ls-tree", "-r", "-z", "--full-tree", commit],  # noqa: S607
         cwd=checkout,
         env=git_env(),
         capture_output=True,
@@ -731,7 +1309,11 @@ def _base_tree(checkout: Path) -> dict[str, tuple[str, str]]:
 
 
 def _unchanged_rejected(
-    work: Path, checkout: Path, rejected: list[Path], base: dict[str, tuple[str, str]]
+    work: Path,
+    checkout: Path,
+    rejected: list[Path],
+    base: dict[str, tuple[str, str]],
+    known: "Known",
 ) -> dict[str, tuple[str, bytes]]:
     """Each rejected path that is exactly as the base has it, with its mode and content: a
     symlink with the same target, or a regular file that steers git with the same content.
@@ -740,20 +1322,22 @@ def _unchanged_rejected(
     for relative in rejected:
         path = relative.as_posix()
         mode = os.lstat(work / relative).st_mode
-        known = base.get(path)
-        if known is None:
-            raise _Refusal(f"the agent left {_kind(mode, path)}, {_name(path)}, which isn't taken")
-        base_mode, oid = known
+        had = base.get(path)
+        if had is None:
+            raise _Refusal(
+                f"the agent left {_kind(mode, path)}, {_name(path, known)}, which isn't taken"
+            )
+        base_mode, oid = had
         content = _blob(checkout, oid)
         if base_mode == SYMLINK_MODE and stat.S_ISLNK(mode):
             same = os.fsencode(os.readlink(work / relative)) == content
         elif base_mode in ("100644", "100755") and stat.S_ISREG(mode):
-            same = _read(work / relative, path) == content
+            same = _read(work / relative, path, known) == content
         else:
             same = False
         if not same:
             raise _Refusal(
-                f"the agent changed {_kind(mode, path)}, {_name(path)}, which isn't taken"
+                f"the agent changed {_kind(mode, path)}, {_name(path, known)}, which isn't taken"
             )
         kept[path] = (base_mode, content)
     return kept
@@ -774,21 +1358,21 @@ def _blob(checkout: Path, oid: str) -> bytes:
     return result.stdout
 
 
-def _read(path: Path, name: str) -> bytes:
+def _read(path: Path, name: str, known: "Known") -> bytes:
     """A regular file's content, opened without following a link, up to MAX_FILE_BYTES.
     `name` is its path in the workspace, which a refusal names."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise _Refusal(
-                f"a file changed into something that isn't a regular file: {_name(name)}"
+                f"a file changed into something that isn't a regular file: {_name(name, known)}"
             )
         chunks = []
         size = 0
         while chunk := os.read(fd, CHUNK):
             size += len(chunk)
             if size > MAX_FILE_BYTES:
-                raise _Refusal(_too_big(name))
+                raise _Refusal(_too_big(name, known))
             chunks.append(chunk)
         return b"".join(chunks)
     finally:
@@ -796,7 +1380,7 @@ def _read(path: Path, name: str) -> bytes:
 
 
 def _copy(
-    source: Path, target: Path, needles: list[bytes], executable: bool, name: str
+    source: Path, target: Path, needles: list[bytes], executable: bool, name: str, known: "Known"
 ) -> tuple[bool, int]:
     """Copy a regular file, opened without following a link, and say whether it holds any of
     the needles, and how many bytes it has. It is executable only when it is and `executable`
@@ -808,7 +1392,7 @@ def _copy(
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise _Refusal(
-                f"a file changed into something that isn't a regular file: {_name(name)}"
+                f"a file changed into something that isn't a regular file: {_name(name, known)}"
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = 0o755 if executable and info.st_mode & stat.S_IXUSR else 0o644
@@ -820,7 +1404,7 @@ def _copy(
             while chunk := os.read(fd, CHUNK):
                 size += len(chunk)
                 if size > MAX_FILE_BYTES:
-                    raise _Refusal(_too_big(name))
+                    raise _Refusal(_too_big(name, known))
                 window = tail + chunk
                 found = found or any(n in window for n in needles)
                 tail = window[-overlap:] if overlap else b""
@@ -853,11 +1437,11 @@ def _reset(checkout: Path) -> None:
         raise BranchError(f"can't reset the checkout: {error}") from error
 
 
-def _too_big(name: str) -> str:
-    return f"the agent left a file of more than {MAX_FILE_BYTES} bytes: {_name(name)}"
+def _too_big(name: str, known: "Known") -> str:
+    return f"the agent left a file of more than {MAX_FILE_BYTES} bytes: {_name(name, known)}"
 
 
-def _os_error(error: BaseException, work: Path) -> str:
+def _os_error(error: BaseException, work: Path, known: "Known | None") -> str:
     """An error reading the workspace, in the system's words, naming the path as `_name` does:
     the path is the agent's text."""
     path: Path | None = None
@@ -868,7 +1452,7 @@ def _os_error(error: BaseException, work: Path) -> str:
         path = sandbox.relative_path(error.filename, work)
     else:
         said = str(error)
-    return f"{said}: {_name(path.as_posix())}" if path is not None else said
+    return f"{said}: {_name(path.as_posix(), known)}" if path is not None else said
 
 
 def _kind(mode: int, path: str) -> str:
@@ -889,23 +1473,8 @@ def _steers(path: str) -> bool:
     return PurePosixPath(path).name.lower() in GIT_STEERING
 
 
-def _name(path: str) -> str:
-    """A path as the record may show it: as it is when it is plainly a path, else described,
-    with as many of its leading directories as are plainly names."""
-    if SHOWN_NAME.match(path):
-        return path
-    shown: list[str] = []
-    for part in path.split("/")[:-1]:
-        if not SHOWN_PART.match(part) or len("/".join([*shown, part])) > SHOWN_LENGTH:
-            break
-        shown.append(part)
-    if not shown:
-        return "a file whose name isn't shown"
-    return f"a file under {'/'.join(shown)}/ whose name isn't shown"
-
-
-def _names(paths: list[str], tokens: list[str]) -> str:
+def _names(paths: list[str], tokens: list[str], known: Known | None) -> str:
     """The first few paths as `_name` shows them, with tokens redacted, and how many more."""
-    shown = ", ".join(_name(sandbox.redact(p, tokens)) for p in paths[:NAMES_SHOWN])
+    shown = ", ".join(_name(sandbox.redact(p, tokens), known) for p in paths[:NAMES_SHOWN])
     more = len(paths) - NAMES_SHOWN
     return f"{shown} and {more} more" if more > 0 else shown

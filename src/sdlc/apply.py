@@ -3,12 +3,25 @@
 For each target it replaces the exact current value at the file and line the scan recorded,
 and nowhere else, then refreshes the lock files with each ecosystem's own tools in the pinned
 images `native.py` uses: `dotnet restore --force-evaluate` for the solution above a changed
-MSBuild file, and `go mod tidy` in the module of a changed go.mod.
+MSBuild file, and `go mod tidy` in the module of a changed go.mod. `go mod tidy` runs with the
+Go release the module's go.mod asks for, as `gotoolchain` sets it: the image's Go when that is
+enough, else that exact release, fetched through the module proxy and verified. The directives
+it reads are those of the commit the change is built on, which an earlier check accepted, or a
+target's version, which selection decided.
 
 It never guesses. Lines are numbered as the scan numbers them (`lines()`). A line that doesn't
 name the dependency, or a current value that isn't on it exactly once, fails the unit. A target
 it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
 the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
+
+When `go mod tidy` raises a module's `go` directive to another Go line, the other declarations
+of the Go toolchain on the old line move with it, in the same step: `derive` works out these
+derived targets from the raise and the scan's declarations, and each is edited on its recorded
+line by the same exact replacement as a target. A derived declaration pinned by digest makes
+the unit "no applier yet", since its new digest would need a registry lookup; derived targets
+that can't be decided, such as raises to different lines, fail it. Either way the checkout is
+put back, so nothing of the unit is applied. A directive that a target moves is the target's,
+and derives nothing, as the check counts it.
 
 Everything read from the record and the checkout is data: values must look like versions,
 paths must stay inside the checkout without passing a symlink, and no value reaches a shell.
@@ -19,11 +32,13 @@ checkout can't be trusted and a BranchError says so.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from sdlc import derive, gotoolchain, gover
 from sdlc.branch import BranchError, commit_step
+from sdlc.check import Unavailable, parse_go_mod_text
 from sdlc.native import CONTAINER_TMP, DOTNET_IMAGE, GO_IMAGE, NativeError, container
 from sdlc.subject import SubjectError, _git
 
@@ -67,9 +82,11 @@ def _normal(text: str) -> str:
 
 @dataclass(frozen=True)
 class Applied:
-    """The change is committed; `step` is the applier step as the prepare record lists it."""
+    """The change is committed; `step` is the applier step as the prepare record lists it, and
+    `derived` the derived targets the step moved, each with the raise it follows."""
 
     step: dict[str, Any]
+    derived: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -85,6 +102,7 @@ class _Stop(Exception):
 
     def __init__(self, outcome: str, detail: str, target: dict[str, Any], **where: Any) -> None:
         super().__init__(detail)
+        self.dependency = target["dependency"]
         self.result = Stopped(
             outcome, {"detail": detail, "dependency": target["dependency"], **where}
         )
@@ -98,10 +116,21 @@ class _Edit:
 
 
 def apply_unit(
-    checkout: Path, unit: dict[str, Any], inventory: list[dict[str, Any]], base: str
+    checkout: Path,
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    base: str,
+    *,
+    toolchains: list[derive.Declaration] | None,
 ) -> Applied | Stopped:
     """Apply a routine unit of the scan's selection to the checkout, already on the unit's
-    branch at the scanned commit `base`, and commit it as an applier step.
+    branch at `base`, the commit it is built on, and commit it as an applier step.
+
+    `toolchains` are the Go toolchain's declarations in the commit the change is built on,
+    which a go directive raise may move as derived targets; None when they couldn't be read,
+    which stops a unit whose tidy raises a go directive. While every unit is built on the
+    scanned commit, they are the scan's (`derive.record_declarations`). Once units are built
+    on one another, they must be the built-on commit's, with what earlier units moved.
 
     Any other exception, an interrupt included, resets the checkout and is raised again; a
     reset that fails raises BranchError."""
@@ -111,9 +140,12 @@ def apply_unit(
     except _Stop as stop:
         return stop.result
 
+    derived: list[dict[str, Any]] = []
     try:
+        modules = _go_mods(checkout, edits)
         _edit(checkout, edits)
         _refresh(checkout, edits)
+        derived = _derive(checkout, edits, modules, inventory, toolchains)
         step = commit_step(
             checkout,
             f"Apply {unit['name']}",
@@ -136,7 +168,113 @@ def apply_unit(
     except BaseException:
         _reset(checkout)
         raise
-    return Applied(step)
+    return Applied(step, derived)
+
+
+def _go_mods(checkout: Path, edits: list[_Edit]) -> dict[str, str]:
+    """The text, before any edit, of each go.mod a target is declared in: the modules that
+    go mod tidy refreshes."""
+    return {
+        edit.file: (checkout / edit.file).read_bytes().decode("utf-8")
+        for edit in edits
+        if PurePosixPath(edit.file).name == "go.mod"
+    }
+
+
+def _derive(
+    checkout: Path,
+    edits: list[_Edit],
+    modules: dict[str, str],
+    inventory: list[dict[str, Any]],
+    toolchains: list[derive.Declaration] | None,
+) -> list[dict[str, Any]]:
+    """Move the derived targets of the go directives tidy raised, on their recorded lines,
+    and return them. Stops the unit when they can't be decided or edited."""
+    raises = []
+    for file, before in sorted(modules.items()):
+        first = next(e for e in edits if e.file == file)
+        if any(directive_on(before, e.line) == "go" for e in edits if e.file == file):
+            # A target moves the directive: the target's, as the check counts it. Renovate
+            # names both version directives `go`, so the line says which it is, not the id.
+            continue
+        try:
+            was, now = (
+                [w for d, w in parse_go_mod_text(text, file).directives if d == "go"]
+                for text in (before, (checkout / file).read_bytes().decode("utf-8"))
+            )
+        except (Unavailable, UnicodeDecodeError) as error:
+            raise _Stop(
+                APPLY_FAILED,
+                f"{file} can't be read after go mod tidy: {error}",
+                first.target,
+                file=file,
+            ) from None
+        if was == now or len(was) != 1 or len(now) != 1:
+            continue  # nothing raised, or what tidy did is the check's to judge
+        old, new = gover.key(was[0]), gover.key(now[0])
+        if old is not None and new is not None and new > old:
+            raises.append({"file": file, "directive": "go", "from": was[0], "to": now[0]})
+    if not raises:
+        return []
+
+    first = next(e for e in edits if e.file == raises[0]["file"])
+    if toolchains is None:
+        raise _Stop(
+            APPLY_FAILED,
+            f"go mod tidy raised the go directive in {first.file}, and the Go toolchain's "
+            "declarations it would move couldn't be read in the commit it builds on",
+            first.target,
+            file=first.file,
+        )
+    try:
+        derived = derive.derived_targets(
+            raises, toolchains, targets=[e.target["dependency"] for e in edits]
+        )
+    except derive.Undecidable as error:
+        raise _Stop(
+            APPLY_FAILED,
+            f"the derived targets of the go directive raise can't be decided: {error}",
+            first.target,
+            file=raises[0]["file"],
+        ) from None
+    by_id = {entry["id"]: entry for entry in inventory}
+    moves: list[_Edit] = []
+    stops: list[_Stop] = []
+    for target in derived:
+        try:
+            moves.append(_locate(checkout, target, by_id.get(target["dependency"])))
+        except _Stop as stop:
+            stops.append(_derived_stop(stop, target, edits))
+    # As for targets: one without an applier says what the unit is, over one that fails.
+    stops.sort(key=lambda s: s.result.outcome != NO_APPLIER_YET)
+    if stops:
+        raise stops[0]
+    try:
+        _edit(checkout, moves)
+    except _Stop as stop:
+        target = next(m.target for m in moves if m.target["dependency"] == stop.dependency)
+        raise _derived_stop(stop, target, edits) from None
+    return derived
+
+
+def directive_on(text: str, line: int) -> str | None:
+    """The go.mod directive on a line, by its first word: `go`, `toolchain` or another."""
+    numbered = lines(text)
+    words = numbered[line - 1].split() if 1 <= line <= len(numbered) else []
+    return words[0] if words else None
+
+
+def _derived_stop(stop: "_Stop", target: dict[str, Any], edits: list[_Edit]) -> "_Stop":
+    """A derived target's stop, named as the unit's target whose module was raised, as the
+    record names what stopped a unit; where, and the detail, name the derived declaration."""
+    cause = next(e for e in edits if e.file == target["raise"]["file"])
+    return _Stop(
+        stop.result.outcome,
+        f"derived from the go directive raise in {target['raise']['file']}: "
+        + stop.result.stopped["detail"],
+        cause.target,
+        **{k: v for k, v in stop.result.stopped.items() if k in ("file", "line")},
+    )
 
 
 def _plan(
@@ -280,6 +418,7 @@ def _refresh(checkout: Path, edits: list[_Edit]) -> None:
         )
     for module, edit in sorted(modules.items()):
         workdir = "/src" if module == "." else f"/src/{module}"
+        setting = _go_toolchain(checkout, edit)
         _run(
             edit,
             f"go mod tidy in {module}",
@@ -289,13 +428,40 @@ def _refresh(checkout: Path, edits: list[_Edit]) -> None:
             {
                 "GOPATH": f"{CONTAINER_TMP}/go",
                 "GOCACHE": f"{CONTAINER_TMP}/gocache",
-                "GOTOOLCHAIN": "local",
+                "GOTOOLCHAIN": setting,
                 "GOFLAGS": "-mod=mod",
             },
             "go",
             "mod",
             "tidy",
         )
+
+
+def _go_toolchain(checkout: Path, edit: _Edit) -> str:
+    """The GOTOOLCHAIN for go mod tidy in the edited go.mod's module: what its go and toolchain
+    lines ask for. Those lines are the base's or a target's, so each is accepted as it is."""
+    try:
+        directives = parse_go_mod_text((checkout / edit.file).read_text("utf-8"), edit.file)
+    except (OSError, UnicodeDecodeError, Unavailable) as error:
+        raise _Stop(
+            APPLY_FAILED, f"{edit.file} can't be read: {error}", edit.target, file=edit.file
+        ) from None
+    found = {d: [v for k, v in directives.directives if k == d] for d in ("go", "toolchain")}
+    if any(len(values) > 1 for values in found.values()):
+        raise _Stop(
+            APPLY_FAILED, f"{edit.file} gives a directive twice", edit.target, file=edit.file
+        )
+    go, line = (values[0] if values else None for values in found.values())
+    accepted = {(d, v) for d, values in found.items() for v in values}
+    chosen = gotoolchain.toolchain(go, line, accepted)
+    if chosen.setting is None:
+        raise _Stop(
+            APPLY_FAILED,
+            f"go mod tidy in {edit.file}: {chosen.refused}",
+            edit.target,
+            file=edit.file,
+        )
+    return chosen.setting
 
 
 def _solutions(checkout: Path, edit: _Edit) -> list[str]:

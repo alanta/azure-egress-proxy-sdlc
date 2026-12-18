@@ -1,0 +1,6257 @@
+{
+  "schema_version": "3",
+  "subject": {
+    "repository": "alanta/azure-egress-proxy",
+    "ref": "main",
+    "commit": "e93d7062b075352f151f8e6b5a15f60913e7bd98"
+  },
+  "scanned_at": "2026-12-13T07:11:59+00:00",
+  "tools": [
+    {
+      "name": "renovate",
+      "version": "44.264.1",
+      "image": "docker.io/renovate/renovate:44.264.1@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1"
+    },
+    {
+      "name": "dotnet",
+      "version": "10.0",
+      "image": "mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d"
+    },
+    {
+      "name": "go",
+      "version": "1.27",
+      "image": "docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
+    },
+    {
+      "name": "osv-scanner",
+      "version": "2.7.1",
+      "image": "ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
+    },
+    {
+      "name": "govulncheck",
+      "version": "v1.8.0",
+      "image": "docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
+    },
+    {
+      "name": "go toolchain for govulncheck (proxy/go.mod, linux/amd64, linux/arm64)",
+      "version": "go1.25.14"
+    },
+    {
+      "name": "govulncheck database https://vuln.go.dev",
+      "version": "2026-12-11T21:51:05Z"
+    },
+    {
+      "name": "endoflife.date",
+      "version": "v1",
+      "url": "https://endoflife.date/api/v1/products/dotnet",
+      "fetched_at": "2026-12-13T07:14:00+00:00"
+    },
+    {
+      "name": "endoflife.date",
+      "version": "v1",
+      "url": "https://endoflife.date/api/v1/products/python",
+      "fetched_at": "2026-12-13T07:14:00+00:00"
+    },
+    {
+      "name": "endoflife.date",
+      "version": "v1",
+      "url": "https://endoflife.date/api/v1/products/go",
+      "fetched_at": "2026-12-13T07:14:00+00:00"
+    },
+    {
+      "name": "endoflife.date",
+      "version": "v1",
+      "url": "https://endoflife.date/api/v1/products/debian",
+      "fetched_at": "2026-12-13T07:14:00+00:00"
+    },
+    {
+      "name": "endoflife.date",
+      "version": "v1",
+      "url": "https://endoflife.date/api/v1/products/ubuntu",
+      "fetched_at": "2026-12-13T07:14:00+00:00"
+    }
+  ],
+  "policy": {
+    "source": "trial",
+    "path": "policies/azure-egress-proxy.renovate.json5"
+  },
+  "inventory": [
+    {
+      "id": "bicep:infra/main.bicep:Microsoft.Resources/resourceGroups",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Resources/resourceGroups",
+      "current": "2024-03-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/main.bicep",
+        "line": 147
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/hub.bicep:Microsoft.ContainerRegistry/registries",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.ContainerRegistry/registries",
+      "current": "2023-07-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 122
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/hub.bicep:Microsoft.Storage/storageAccounts",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Storage/storageAccounts",
+      "current": "2023-05-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 129
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/hub.bicep:Microsoft.Authorization/roleAssignments",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Authorization/roleAssignments",
+      "current": "2022-04-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 253
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/hub.bicep:Microsoft.Authorization/roleAssignments#2",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Authorization/roleAssignments",
+      "current": "2022-04-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 265
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/hub.bicep:Microsoft.Network/loadBalancers",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Network/loadBalancers",
+      "current": "2024-05-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 327
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/mgmt.bicep:Microsoft.App/managedEnvironments",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.App/managedEnvironments",
+      "current": "2024-03-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 434
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/mgmt.bicep:Microsoft.Insights/diagnosticSettings",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Insights/diagnosticSettings",
+      "current": "2021-05-01-preview",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 441
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/mgmt.bicep:Microsoft.App/containerApps/authConfigs",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.App/containerApps/authConfigs",
+      "current": "2024-03-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 717
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/observability.bicep:Microsoft.OperationalInsights/workspaces/tables",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.OperationalInsights/workspaces/tables",
+      "current": "2023-09-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 75
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/observability.bicep:Microsoft.Compute/virtualMachineScaleSets",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Compute/virtualMachineScaleSets",
+      "current": "2024-11-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 175
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/observability.bicep:Microsoft.Compute/virtualMachineScaleSets/extensions",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Compute/virtualMachineScaleSets/extensions",
+      "current": "2024-11-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 179
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/observability.bicep:Microsoft.Insights/dataCollectionRuleAssociations",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Insights/dataCollectionRuleAssociations",
+      "current": "2022-06-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 200
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/peering.bicep:Microsoft.Network/virtualNetworks",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Network/virtualNetworks",
+      "current": "2025-01-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/peering.bicep",
+        "line": 10
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/peering.bicep:Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "current": "2025-01-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/peering.bicep",
+        "line": 14
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/spoke.bicep:Microsoft.App/managedEnvironments",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.App/managedEnvironments",
+      "current": "2024-03-01",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 318
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "bicep:infra/modules/spoke.bicep:Microsoft.Insights/diagnosticSettings",
+      "ecosystem": "azure-bicep-resource",
+      "name": "Microsoft.Insights/diagnosticSettings",
+      "current": "2021-05-01-preview",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 325
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "azure-bicep-resource",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "devcontainer:.devcontainer/devcontainer.json:ghcr.io/devcontainers/features/docker-in-docker",
+      "ecosystem": "docker",
+      "name": "ghcr.io/devcontainers/features/docker-in-docker",
+      "current": "2",
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/devcontainer.json",
+        "line": 13
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "devcontainer:.devcontainer/worktree/devcontainer.json:ghcr.io/devcontainers/features/docker-in-docker",
+      "ecosystem": "docker",
+      "name": "ghcr.io/devcontainers/features/docker-in-docker",
+      "current": "2",
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/worktree/devcontainer.json",
+        "line": 17
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/devcontainers/dotnet",
+      "current": "2.2.3-10.0-noble",
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:apt-transport-https",
+      "ecosystem": "deb",
+      "name": "apt-transport-https",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:ca-certificates",
+      "ecosystem": "deb",
+      "name": "ca-certificates",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:curl",
+      "ecosystem": "deb",
+      "name": "curl",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:git",
+      "ecosystem": "deb",
+      "name": "git",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:gnupg",
+      "ecosystem": "deb",
+      "name": "gnupg",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:jq",
+      "ecosystem": "deb",
+      "name": "jq",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:lsb-release",
+      "ecosystem": "deb",
+      "name": "lsb-release",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:shellcheck",
+      "ecosystem": "deb",
+      "name": "shellcheck",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:unzip",
+      "ecosystem": "deb",
+      "name": "unzip",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:.devcontainer/Dockerfile:azure-cli",
+      "ecosystem": "deb",
+      "name": "azure-cli",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "deb"
+      }
+    },
+    {
+      "id": "dockerfile:mock-idp/Dockerfile:python",
+      "ecosystem": "docker",
+      "name": "python",
+      "current": "3.12-alpine",
+      "origin": "declared",
+      "location": {
+        "file": "mock-idp/Dockerfile",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+      "ecosystem": "docker",
+      "name": "docker.io/library/golang",
+      "current": "1.25-alpine",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/Dockerfile",
+        "line": 5
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:proxy/Dockerfile:git",
+      "ecosystem": "apk",
+      "name": "git",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "proxy/Dockerfile"
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "No version is pinned, so there is nothing to compare.",
+        "datasource": "apk"
+      }
+    },
+    {
+      "id": "dockerfile:proxy/Dockerfile:gcr.io/distroless/static-debian12",
+      "ecosystem": "docker",
+      "name": "gcr.io/distroless/static-debian12",
+      "current": "nonroot",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/Dockerfile",
+        "line": 26
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "docker"
+      }
+    },
+    {
+      "id": "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/sdk",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/Dockerfile",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/aspnet",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/Dockerfile",
+        "line": 16
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/sdk",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Dockerfile",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/aspnet",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Dockerfile",
+        "line": 16
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/sdk",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/SampleApp/Dockerfile",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "ecosystem": "docker",
+      "name": "mcr.microsoft.com/dotnet/aspnet",
+      "current": "10.0",
+      "origin": "declared",
+      "location": {
+        "file": "src/SampleApp/Dockerfile",
+        "line": 17
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/allowlist.yml:actions/checkout",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/allowlist.yml",
+        "line": 21
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/allowlist.yml:azure/login",
+      "ecosystem": "github-tags",
+      "name": "azure/login",
+      "current": "v3.0.2",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/allowlist.yml",
+        "line": 56
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/allowlist.yml:ubuntu",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/allowlist.yml",
+        "line": 19
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 35
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:dorny/paths-filter",
+      "ecosystem": "github-tags",
+      "name": "dorny/paths-filter",
+      "current": "v4.0.3",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 39
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#2",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 99
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#3",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 112
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#4",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 128
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/setup-go",
+      "ecosystem": "github-tags",
+      "name": "actions/setup-go",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 132
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#5",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 152
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/setup-go#2",
+      "ecosystem": "github-tags",
+      "name": "actions/setup-go",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 156
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#6",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 178
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/setup-dotnet",
+      "ecosystem": "github-tags",
+      "name": "actions/setup-dotnet",
+      "current": "v6",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 181
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#7",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 202
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:actions/checkout#8",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 219
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#2",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 93
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#3",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 107
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#4",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 120
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:go",
+      "ecosystem": "github-releases",
+      "name": "go",
+      "current": "1.25",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 134
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-releases",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#5",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 143
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:go#2",
+      "ecosystem": "github-releases",
+      "name": "go",
+      "current": "1.25",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 160
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-releases",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#6",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 148
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:dotnet-sdk",
+      "ecosystem": "dotnet-version",
+      "name": "dotnet-sdk",
+      "current": "10.0.x",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 183
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "dotnet-version",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#7",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 174
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#8",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 198
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/ci.yml:ubuntu#9",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 215
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/deploy.yml:actions/checkout",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/deploy.yml",
+        "line": 25
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/deploy.yml:azure/login",
+      "ecosystem": "github-tags",
+      "name": "azure/login",
+      "current": "v3.0.2",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/deploy.yml",
+        "line": 69
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/deploy.yml:ubuntu",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/deploy.yml",
+        "line": 23
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:actions/checkout",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 56
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:docker/setup-qemu-action",
+      "ecosystem": "github-tags",
+      "name": "docker/setup-qemu-action",
+      "current": "v4.3.0",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 60
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:docker/setup-buildx-action",
+      "ecosystem": "github-tags",
+      "name": "docker/setup-buildx-action",
+      "current": "v4.3.0",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 61
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:docker/login-action",
+      "ecosystem": "github-tags",
+      "name": "docker/login-action",
+      "current": "v4",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 65
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:docker/build-push-action",
+      "ecosystem": "github-tags",
+      "name": "docker/build-push-action",
+      "current": "v7.4.0",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 72
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/images.yml:ubuntu",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/images.yml",
+        "line": 35
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:actions/checkout",
+      "ecosystem": "github-tags",
+      "name": "actions/checkout",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 32
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:actions/setup-go",
+      "ecosystem": "github-tags",
+      "name": "actions/setup-go",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 80
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:actions/upload-artifact",
+      "ecosystem": "github-tags",
+      "name": "actions/upload-artifact",
+      "current": "v7",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 106
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:softprops/action-gh-release",
+      "ecosystem": "github-tags",
+      "name": "softprops/action-gh-release",
+      "current": "v3.0.3",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 114
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-tags",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:ubuntu",
+      "ecosystem": "github-runners",
+      "name": "ubuntu",
+      "current": "latest",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 25
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "github-runners"
+      }
+    },
+    {
+      "id": "github-actions:.github/workflows/release.yml:go",
+      "ecosystem": "github-releases",
+      "name": "go",
+      "current": "1.25",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/release.yml",
+        "line": 86
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "github-releases",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:go",
+      "ecosystem": "golang-version",
+      "name": "go",
+      "current": "1.25.14",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 3
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "golang-version",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "ecosystem": "go",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "current": "v1.23.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 6
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+      "ecosystem": "go",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+      "current": "v1.14.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 7
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/storage/azblob",
+      "ecosystem": "go",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob",
+      "current": "v1.8.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 8
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/MicahParks/keyfunc/v3",
+      "ecosystem": "go",
+      "name": "github.com/MicahParks/keyfunc/v3",
+      "current": "v3.8.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 9
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/golang-jwt/jwt/v5",
+      "ecosystem": "go",
+      "name": "github.com/golang-jwt/jwt/v5",
+      "current": "v5.3.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 10
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/sirupsen/logrus",
+      "ecosystem": "go",
+      "name": "github.com/sirupsen/logrus",
+      "current": "v1.10.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 11
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/stripe/smokescreen",
+      "ecosystem": "go",
+      "name": "github.com/stripe/smokescreen",
+      "current": "v0.1.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 12
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/internal",
+      "ecosystem": "go",
+      "name": "github.com/Azure/azure-sdk-for-go/sdk/internal",
+      "current": "v1.12.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 16
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/AzureAD/microsoft-authentication-library-for-go",
+      "ecosystem": "go",
+      "name": "github.com/AzureAD/microsoft-authentication-library-for-go",
+      "current": "v1.8.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 17
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/DataDog/datadog-go",
+      "ecosystem": "go",
+      "name": "github.com/DataDog/datadog-go",
+      "current": "v4.8.3+incompatible",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 18
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/MicahParks/jwkset",
+      "ecosystem": "go",
+      "name": "github.com/MicahParks/jwkset",
+      "current": "v0.11.3",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 19
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/Microsoft/go-winio",
+      "ecosystem": "go",
+      "name": "github.com/Microsoft/go-winio",
+      "current": "v0.6.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/apache/arrow-go/v18",
+      "ecosystem": "go",
+      "name": "github.com/apache/arrow-go/v18",
+      "current": "v18.7.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 21
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/armon/go-proxyproto",
+      "ecosystem": "go",
+      "name": "github.com/armon/go-proxyproto",
+      "current": "v0.1.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 22
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/beorn7/perks",
+      "ecosystem": "go",
+      "name": "github.com/beorn7/perks",
+      "current": "v1.0.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 23
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/carlmjohnson/versioninfo",
+      "ecosystem": "go",
+      "name": "github.com/carlmjohnson/versioninfo",
+      "current": "v0.22.5",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 24
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/cespare/xxhash/v2",
+      "ecosystem": "go",
+      "name": "github.com/cespare/xxhash/v2",
+      "current": "v2.3.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 25
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/goccy/go-json",
+      "ecosystem": "go",
+      "name": "github.com/goccy/go-json",
+      "current": "v0.10.6",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 26
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/google/flatbuffers",
+      "ecosystem": "go",
+      "name": "github.com/google/flatbuffers",
+      "current": "v25.12.19+incompatible",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 27
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/google/uuid",
+      "ecosystem": "go",
+      "name": "github.com/google/uuid",
+      "current": "v1.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 28
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/hashicorp/golang-lru",
+      "ecosystem": "go",
+      "name": "github.com/hashicorp/golang-lru",
+      "current": "v1.0.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 29
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/klauspost/compress",
+      "ecosystem": "go",
+      "name": "github.com/klauspost/compress",
+      "current": "v1.19.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 30
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/klauspost/cpuid/v2",
+      "ecosystem": "go",
+      "name": "github.com/klauspost/cpuid/v2",
+      "current": "v2.4.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 31
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/kylelemons/godebug",
+      "ecosystem": "go",
+      "name": "github.com/kylelemons/godebug",
+      "current": "v1.1.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 32
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/munnerz/goautoneg",
+      "ecosystem": "go",
+      "name": "github.com/munnerz/goautoneg",
+      "current": "v0.0.0-20191010083416-a7dc8b61c822",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 33
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/patrickmn/go-cache",
+      "ecosystem": "go",
+      "name": "github.com/patrickmn/go-cache",
+      "current": "v2.1.0+incompatible",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 34
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/pierrec/lz4/v4",
+      "ecosystem": "go",
+      "name": "github.com/pierrec/lz4/v4",
+      "current": "v4.1.28",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 35
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/pkg/browser",
+      "ecosystem": "go",
+      "name": "github.com/pkg/browser",
+      "current": "v0.0.0-20240102092130-5ac0b6a4141c",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 36
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/prometheus/client_golang",
+      "ecosystem": "go",
+      "name": "github.com/prometheus/client_golang",
+      "current": "v1.24.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 37
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/prometheus/client_model",
+      "ecosystem": "go",
+      "name": "github.com/prometheus/client_model",
+      "current": "v0.6.2",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 38
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/prometheus/common",
+      "ecosystem": "go",
+      "name": "github.com/prometheus/common",
+      "current": "v0.70.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 39
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/prometheus/procfs",
+      "ecosystem": "go",
+      "name": "github.com/prometheus/procfs",
+      "current": "v0.21.1",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 40
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/rs/xid",
+      "ecosystem": "go",
+      "name": "github.com/rs/xid",
+      "current": "v1.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 41
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/stretchr/objx",
+      "ecosystem": "go",
+      "name": "github.com/stretchr/objx",
+      "current": "v0.5.3",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 42
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/stripe/goproxy",
+      "ecosystem": "go",
+      "name": "github.com/stripe/goproxy",
+      "current": "v0.0.0-20260826103935-0cd07c409a76",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 43
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:github.com/zeebo/xxh3",
+      "ecosystem": "go",
+      "name": "github.com/zeebo/xxh3",
+      "current": "v1.1.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 44
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/crypto",
+      "ecosystem": "go",
+      "name": "golang.org/x/crypto",
+      "current": "v0.55.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 45
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/exp",
+      "ecosystem": "go",
+      "name": "golang.org/x/exp",
+      "current": "v0.0.0-20260813180055-c1d0aacb2297",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 46
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/net",
+      "ecosystem": "go",
+      "name": "golang.org/x/net",
+      "current": "v0.58.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 47
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/sync",
+      "ecosystem": "go",
+      "name": "golang.org/x/sync",
+      "current": "v0.22.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 48
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/sys",
+      "ecosystem": "go",
+      "name": "golang.org/x/sys",
+      "current": "v0.47.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 49
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/text",
+      "ecosystem": "go",
+      "name": "golang.org/x/text",
+      "current": "v0.41.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 50
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:golang.org/x/time",
+      "ecosystem": "go",
+      "name": "golang.org/x/time",
+      "current": "v0.15.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 51
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:google.golang.org/protobuf",
+      "ecosystem": "go",
+      "name": "google.golang.org/protobuf",
+      "current": "v1.36.11",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 52
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:gopkg.in/urfave/cli.v1",
+      "ecosystem": "go",
+      "name": "gopkg.in/urfave/cli.v1",
+      "current": "v1.20.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 53
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "gomod:proxy/go.mod:gopkg.in/yaml.v2",
+      "ecosystem": "go",
+      "name": "gopkg.in/yaml.v2",
+      "current": "v2.4.0",
+      "origin": "declared",
+      "location": {
+        "file": "proxy/go.mod",
+        "line": 54
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "Not looked up: Renovate skips this kind of dependency by default.",
+        "datasource": "go"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:xunit.runner.visualstudio",
+      "ecosystem": "nuget",
+      "name": "xunit.runner.visualstudio",
+      "current": "4.0.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 43
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:xunit",
+      "ecosystem": "nuget",
+      "name": "xunit",
+      "current": "2.9.3",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 42
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:System.IdentityModel.Tokens.Jwt",
+      "ecosystem": "nuget",
+      "name": "System.IdentityModel.Tokens.Jwt",
+      "current": "8.23.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 41
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Scalar.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "Scalar.AspNetCore",
+      "current": "2.17.9",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 40
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.Runtime",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.Runtime",
+      "current": "1.19.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 39
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.Http",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.Http",
+      "current": "1.19.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 38
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.AspNetCore",
+      "current": "1.19.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 37
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:OpenTelemetry.Extensions.Hosting",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Extensions.Hosting",
+      "current": "1.19.1",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 36
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:OpenTelemetry.Exporter.OpenTelemetryProtocol",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Exporter.OpenTelemetryProtocol",
+      "current": "1.19.1",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 35
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.OpenApi",
+      "ecosystem": "nuget",
+      "name": "Microsoft.OpenApi",
+      "current": "2.12.2",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 34
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.NET.Test.Sdk",
+      "ecosystem": "nuget",
+      "name": "Microsoft.NET.Test.Sdk",
+      "current": "18.10.1",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 31
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.Extensions.ServiceDiscovery",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.ServiceDiscovery",
+      "current": "10.10.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 30
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.Extensions.Http.Resilience",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.Http.Resilience",
+      "current": "10.10.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 29
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.Extensions.Http",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.Http",
+      "current": "10.0.12",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 28
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.AspNetCore.OpenApi",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.OpenApi",
+      "current": "10.0.12",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 27
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Mvc.Testing",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.Mvc.Testing",
+      "current": "10.0.12",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 26
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Authentication.JwtBearer",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.Authentication.JwtBearer",
+      "current": "10.0.12",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 25
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:coverlet.collector",
+      "ecosystem": "nuget",
+      "name": "coverlet.collector",
+      "current": "10.0.1",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 24
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.Storage.Blobs",
+      "ecosystem": "nuget",
+      "name": "Azure.Storage.Blobs",
+      "current": "12.29.2",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 23
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.ResourceManager.Network",
+      "ecosystem": "nuget",
+      "name": "Azure.ResourceManager.Network",
+      "current": "1.17.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 22
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.ResourceManager.Compute",
+      "ecosystem": "nuget",
+      "name": "Azure.ResourceManager.Compute",
+      "current": "1.17.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 21
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.Monitor.Query",
+      "ecosystem": "nuget",
+      "name": "Azure.Monitor.Query",
+      "current": "1.7.1",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 20
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.Monitor.OpenTelemetry.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "Azure.Monitor.OpenTelemetry.AspNetCore",
+      "current": "1.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 16
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.Identity",
+      "ecosystem": "nuget",
+      "name": "Azure.Identity",
+      "current": "1.21.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 15
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:Directory.Packages.props:Azure.Core",
+      "ecosystem": "nuget",
+      "name": "Azure.Core",
+      "current": "1.62.0",
+      "origin": "declared",
+      "location": {
+        "file": "Directory.Packages.props",
+        "line": 14
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:src/AppHost/AllowlistSeeder/AllowlistSeeder.csproj:Azure.Storage.Blobs",
+      "ecosystem": "nuget",
+      "name": "Azure.Storage.Blobs",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/AppHost/AllowlistSeeder/AllowlistSeeder.csproj",
+        "line": 10
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+      "ecosystem": "nuget",
+      "name": "Aspire.AppHost.Sdk",
+      "current": "13.5.4",
+      "origin": "declared",
+      "location": {
+        "file": "src/AppHost/AppHost.csproj",
+        "line": 1
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:xunit.runner.visualstudio",
+      "ecosystem": "nuget",
+      "name": "xunit.runner.visualstudio",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 16
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:xunit",
+      "ecosystem": "nuget",
+      "name": "xunit",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 15
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:System.IdentityModel.Tokens.Jwt",
+      "ecosystem": "nuget",
+      "name": "System.IdentityModel.Tokens.Jwt",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 14
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:Microsoft.NET.Test.Sdk",
+      "ecosystem": "nuget",
+      "name": "Microsoft.NET.Test.Sdk",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 13
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:Microsoft.AspNetCore.Mvc.Testing",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.Mvc.Testing",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 12
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane.Tests/ControlPlane.Tests.csproj:coverlet.collector",
+      "ecosystem": "nuget",
+      "name": "coverlet.collector",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+        "line": 11
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane/ControlPlane.csproj:Scalar.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "Scalar.AspNetCore",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/ControlPlane.csproj",
+        "line": 21
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane/ControlPlane.csproj:Microsoft.OpenApi",
+      "ecosystem": "nuget",
+      "name": "Microsoft.OpenApi",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/ControlPlane.csproj",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane/ControlPlane.csproj:Microsoft.AspNetCore.OpenApi",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.OpenApi",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/ControlPlane.csproj",
+        "line": 16
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane/ControlPlane.csproj:Microsoft.AspNetCore.Authentication.JwtBearer",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.Authentication.JwtBearer",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/ControlPlane.csproj",
+        "line": 15
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ControlPlane/ControlPlane.csproj:Azure.Storage.Blobs",
+      "ecosystem": "nuget",
+      "name": "Azure.Storage.Blobs",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ControlPlane/ControlPlane.csproj",
+        "line": 14
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj:xunit.runner.visualstudio",
+      "ecosystem": "nuget",
+      "name": "xunit.runner.visualstudio",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj",
+        "line": 14
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj:xunit",
+      "ecosystem": "nuget",
+      "name": "xunit",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj",
+        "line": 13
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj:Microsoft.NET.Test.Sdk",
+      "ecosystem": "nuget",
+      "name": "Microsoft.NET.Test.Sdk",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj",
+        "line": 12
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj:coverlet.collector",
+      "ecosystem": "nuget",
+      "name": "coverlet.collector",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client.Tests/EgressProxy.Client.Tests.csproj",
+        "line": 11
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client/EgressProxy.Client.csproj:Microsoft.Extensions.Http",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.Http",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client/EgressProxy.Client.csproj",
+        "line": 12
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/EgressProxy.Client/EgressProxy.Client.csproj:Azure.Identity",
+      "ecosystem": "nuget",
+      "name": "Azure.Identity",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/EgressProxy.Client/EgressProxy.Client.csproj",
+        "line": 11
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal.Tests/Portal.Tests.csproj:xunit.runner.visualstudio",
+      "ecosystem": "nuget",
+      "name": "xunit.runner.visualstudio",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal.Tests/Portal.Tests.csproj",
+        "line": 15
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal.Tests/Portal.Tests.csproj:xunit",
+      "ecosystem": "nuget",
+      "name": "xunit",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal.Tests/Portal.Tests.csproj",
+        "line": 14
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal.Tests/Portal.Tests.csproj:Microsoft.NET.Test.Sdk",
+      "ecosystem": "nuget",
+      "name": "Microsoft.NET.Test.Sdk",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal.Tests/Portal.Tests.csproj",
+        "line": 13
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal.Tests/Portal.Tests.csproj:Microsoft.AspNetCore.Mvc.Testing",
+      "ecosystem": "nuget",
+      "name": "Microsoft.AspNetCore.Mvc.Testing",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal.Tests/Portal.Tests.csproj",
+        "line": 12
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal.Tests/Portal.Tests.csproj:coverlet.collector",
+      "ecosystem": "nuget",
+      "name": "coverlet.collector",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal.Tests/Portal.Tests.csproj",
+        "line": 11
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal/Portal.csproj:Azure.ResourceManager.Network",
+      "ecosystem": "nuget",
+      "name": "Azure.ResourceManager.Network",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Portal.csproj",
+        "line": 22
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal/Portal.csproj:Azure.ResourceManager.Compute",
+      "ecosystem": "nuget",
+      "name": "Azure.ResourceManager.Compute",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Portal.csproj",
+        "line": 21
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal/Portal.csproj:Azure.Monitor.Query",
+      "ecosystem": "nuget",
+      "name": "Azure.Monitor.Query",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Portal.csproj",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/Portal/Portal.csproj:Azure.Identity",
+      "ecosystem": "nuget",
+      "name": "Azure.Identity",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/Portal/Portal.csproj",
+        "line": 19
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj:xunit.runner.visualstudio",
+      "ecosystem": "nuget",
+      "name": "xunit.runner.visualstudio",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj:xunit",
+      "ecosystem": "nuget",
+      "name": "xunit",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj",
+        "line": 19
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj:Microsoft.NET.Test.Sdk",
+      "ecosystem": "nuget",
+      "name": "Microsoft.NET.Test.Sdk",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj",
+        "line": 18
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj:coverlet.collector",
+      "ecosystem": "nuget",
+      "name": "coverlet.collector",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults.Tests/ServiceDefaults.Tests.csproj",
+        "line": 17
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:OpenTelemetry.Instrumentation.Runtime",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.Runtime",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 22
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:OpenTelemetry.Instrumentation.Http",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.Http",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 21
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:OpenTelemetry.Instrumentation.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Instrumentation.AspNetCore",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 20
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:OpenTelemetry.Extensions.Hosting",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Extensions.Hosting",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 19
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:OpenTelemetry.Exporter.OpenTelemetryProtocol",
+      "ecosystem": "nuget",
+      "name": "OpenTelemetry.Exporter.OpenTelemetryProtocol",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 18
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:Microsoft.Extensions.ServiceDiscovery",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.ServiceDiscovery",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 17
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:Microsoft.Extensions.Http.Resilience",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Extensions.Http.Resilience",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 16
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:Azure.Monitor.OpenTelemetry.AspNetCore",
+      "ecosystem": "nuget",
+      "name": "Azure.Monitor.OpenTelemetry.AspNetCore",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 15
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "nuget:src/ServiceDefaults/ServiceDefaults.csproj:Azure.Core",
+      "ecosystem": "nuget",
+      "name": "Azure.Core",
+      "current": null,
+      "origin": "declared",
+      "location": {
+        "file": "src/ServiceDefaults/ServiceDefaults.csproj",
+        "line": 13
+      },
+      "lookup": {
+        "state": "skipped",
+        "reason": "The declared value isn't a version, so it can't be compared.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "regex:mock-idp/Dockerfile:PyJWT",
+      "ecosystem": "pypi",
+      "name": "PyJWT",
+      "current": "2.15.0",
+      "origin": "declared",
+      "location": {
+        "file": "mock-idp/Dockerfile",
+        "line": 2
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "pypi",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:.github/workflows/ci.yml:github.com/rhysd/actionlint/cmd/actionlint",
+      "ecosystem": "go",
+      "name": "github.com/rhysd/actionlint/cmd/actionlint",
+      "current": "v1.7.12",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 139
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:.github/workflows/ci.yml:golang.org/x/vuln/cmd/govulncheck",
+      "ecosystem": "go",
+      "name": "golang.org/x/vuln/cmd/govulncheck",
+      "current": "v1.7.0",
+      "origin": "declared",
+      "location": {
+        "file": ".github/workflows/ci.yml",
+        "line": 165
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "go",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/bootstrap.bicep:avm/res/resources/resource-group",
+      "ecosystem": "docker",
+      "name": "avm/res/resources/resource-group",
+      "current": "0.4.4",
+      "origin": "declared",
+      "location": {
+        "file": "infra/bootstrap.bicep",
+        "line": 44
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/bootstrap.bicep:avm/res/storage/storage-account",
+      "ecosystem": "docker",
+      "name": "avm/res/storage/storage-account",
+      "current": "0.33.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/bootstrap.bicep",
+        "line": 62
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/bootstrap.bicep:avm/res/container-registry/registry",
+      "ecosystem": "docker",
+      "name": "avm/res/container-registry/registry",
+      "current": "0.13.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/bootstrap.bicep",
+        "line": 119
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/main.bicep:avm/res/resources/resource-group",
+      "ecosystem": "docker",
+      "name": "avm/res/resources/resource-group",
+      "current": "0.4.4",
+      "origin": "declared",
+      "location": {
+        "file": "infra/main.bicep",
+        "line": 151
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/main.bicep:avm/res/resources/resource-group#2",
+      "ecosystem": "docker",
+      "name": "avm/res/resources/resource-group",
+      "current": "0.4.4",
+      "origin": "declared",
+      "location": {
+        "file": "infra/main.bicep",
+        "line": 166
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/main.bicep:avm/res/network/private-dns-zone",
+      "ecosystem": "docker",
+      "name": "avm/res/network/private-dns-zone",
+      "current": "0.8.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/main.bicep",
+        "line": 326
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub-identity.bicep:avm/res/managed-identity/user-assigned-identity",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub-identity.bicep",
+        "line": 22
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/res/network/network-security-group",
+      "ecosystem": "docker",
+      "name": "avm/res/network/network-security-group",
+      "current": "0.5.3",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 172
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/res/network/virtual-network",
+      "ecosystem": "docker",
+      "name": "avm/res/network/virtual-network",
+      "current": "0.10.2",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 181
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/ptn/authorization/resource-role-assignment",
+      "ecosystem": "docker",
+      "name": "avm/ptn/authorization/resource-role-assignment",
+      "current": "0.1.2",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 288
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/ptn/authorization/resource-role-assignment#2",
+      "ecosystem": "docker",
+      "name": "avm/ptn/authorization/resource-role-assignment",
+      "current": "0.1.2",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 300
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/res/network/public-ip-prefix",
+      "ecosystem": "docker",
+      "name": "avm/res/network/public-ip-prefix",
+      "current": "0.8.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 312
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/res/storage/storage-account",
+      "ecosystem": "docker",
+      "name": "avm/res/storage/storage-account",
+      "current": "0.33.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 396
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/hub.bicep:avm/res/compute/virtual-machine-scale-set",
+      "ecosystem": "docker",
+      "name": "avm/res/compute/virtual-machine-scale-set",
+      "current": "0.11.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/hub.bicep",
+        "line": 494
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt-identity.bicep:avm/res/managed-identity/user-assigned-identity",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt-identity.bicep",
+        "line": 21
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt-identity.bicep:avm/res/managed-identity/user-assigned-identity#2",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt-identity.bicep",
+        "line": 35
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt-identity.bicep:avm/res/managed-identity/user-assigned-identity#3",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt-identity.bicep",
+        "line": 49
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/network/network-security-group",
+      "ecosystem": "docker",
+      "name": "avm/res/network/network-security-group",
+      "current": "0.5.3",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 358
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/network/virtual-network",
+      "ecosystem": "docker",
+      "name": "avm/res/network/virtual-network",
+      "current": "0.10.2",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 367
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/insights/component",
+      "ecosystem": "docker",
+      "name": "avm/res/insights/component",
+      "current": "0.8.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 387
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/app/managed-environment",
+      "ecosystem": "docker",
+      "name": "avm/res/app/managed-environment",
+      "current": "0.16.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 400
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/app/container-app",
+      "ecosystem": "docker",
+      "name": "avm/res/app/container-app",
+      "current": "0.23.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 478
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/mgmt.bicep:avm/res/app/container-app#2",
+      "ecosystem": "docker",
+      "name": "avm/res/app/container-app",
+      "current": "0.23.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/mgmt.bicep",
+        "line": 582
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/observability.bicep:avm/res/operational-insights/workspace",
+      "ecosystem": "docker",
+      "name": "avm/res/operational-insights/workspace",
+      "current": "0.16.1",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 47
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/observability.bicep:avm/res/insights/data-collection-rule",
+      "ecosystem": "docker",
+      "name": "avm/res/insights/data-collection-rule",
+      "current": "0.11.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/observability.bicep",
+        "line": 109
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke-identity.bicep:avm/res/managed-identity/user-assigned-identity",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke-identity.bicep",
+        "line": 15
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke-identity.bicep:avm/res/managed-identity/user-assigned-identity#2",
+      "ecosystem": "docker",
+      "name": "avm/res/managed-identity/user-assigned-identity",
+      "current": "0.6.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke-identity.bicep",
+        "line": 34
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke.bicep:avm/res/network/network-security-group",
+      "ecosystem": "docker",
+      "name": "avm/res/network/network-security-group",
+      "current": "0.5.3",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 244
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke.bicep:avm/res/network/virtual-network",
+      "ecosystem": "docker",
+      "name": "avm/res/network/virtual-network",
+      "current": "0.10.2",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 253
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke.bicep:avm/res/insights/component",
+      "ecosystem": "docker",
+      "name": "avm/res/insights/component",
+      "current": "0.8.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 273
+      },
+      "lookup": {
+        "state": "current",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke.bicep:avm/res/app/managed-environment",
+      "ecosystem": "docker",
+      "name": "avm/res/app/managed-environment",
+      "current": "0.16.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 284
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:infra/modules/spoke.bicep:avm/res/app/container-app",
+      "ecosystem": "docker",
+      "name": "avm/res/app/container-app",
+      "current": "0.23.0",
+      "origin": "declared",
+      "location": {
+        "file": "infra/modules/spoke.bicep",
+        "line": 342
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "docker",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "regex:.devcontainer/Dockerfile:Aspire.Cli",
+      "ecosystem": "nuget",
+      "name": "Aspire.Cli",
+      "current": "13.5.4",
+      "origin": "declared",
+      "location": {
+        "file": ".devcontainer/Dockerfile",
+        "line": 4
+      },
+      "lookup": {
+        "state": "outdated",
+        "datasource": "nuget",
+        "looked_up_at": "2026-12-13T07:11:59+00:00"
+      }
+    },
+    {
+      "id": "locked:src/AppHost/packages.lock.json:Aspire.Dashboard.Sdk.linux-x64",
+      "ecosystem": "nuget",
+      "name": "Aspire.Dashboard.Sdk.linux-x64",
+      "current": "13.5.4",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/AppHost/packages.lock.json",
+        "line": 5
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "locked:src/AppHost/packages.lock.json:Aspire.Hosting",
+      "ecosystem": "nuget",
+      "name": "Aspire.Hosting",
+      "current": "13.5.4",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/AppHost/packages.lock.json",
+        "line": 56
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "locked:src/AppHost/packages.lock.json:Aspire.Hosting.AppHost",
+      "ecosystem": "nuget",
+      "name": "Aspire.Hosting.AppHost",
+      "current": "13.5.4",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/AppHost/packages.lock.json",
+        "line": 11
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "locked:src/AppHost/packages.lock.json:MessagePack",
+      "ecosystem": "nuget",
+      "name": "MessagePack",
+      "current": "2.5.302",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/AppHost/packages.lock.json",
+        "line": 210
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Bcl.Cryptography",
+      "current": "10.0.2",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/ControlPlane.Tests/packages.lock.json",
+        "line": 88
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    },
+    {
+      "id": "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "ecosystem": "nuget",
+      "name": "Microsoft.Bcl.Cryptography",
+      "current": "10.0.2",
+      "origin": "locked",
+      "locked_because": "vulnerability",
+      "location": {
+        "file": "src/ControlPlane/packages.lock.json",
+        "line": 69
+      },
+      "lookup": {
+        "state": "outdated",
+        "basis": "advisory_fix",
+        "reason": "Not looked up in a registry: lock-file-only dependencies and indirect modules aren't. Its candidate is the fixed version its advisories name, which may not be the newest.",
+        "datasource": "nuget"
+      }
+    }
+  ],
+  "candidates": [
+    {
+      "dependency": "bicep:infra/main.bicep:Microsoft.Resources/resourceGroups",
+      "update_type": "major",
+      "version": "2024-07-01",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "bicep:infra/modules/hub.bicep:Microsoft.Network/loadBalancers",
+      "update_type": "major",
+      "version": "2024-10-01",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "bicep:infra/modules/peering.bicep:Microsoft.Network/virtualNetworks",
+      "update_type": "major",
+      "version": "2025-05-01",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "bicep:infra/modules/peering.bicep:Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "update_type": "major",
+      "version": "2025-05-01",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "devcontainer:.devcontainer/devcontainer.json:ghcr.io/devcontainers/features/docker-in-docker",
+      "update_type": "major",
+      "version": "4",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "devcontainer:.devcontainer/worktree/devcontainer.json:ghcr.io/devcontainers/features/docker-in-docker",
+      "update_type": "major",
+      "version": "4",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet",
+      "update_type": "minor",
+      "version": "2.3.5-10.0-noble",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet",
+      "update_type": "major",
+      "version": "3.0.1-10.0-noble",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "dockerfile:mock-idp/Dockerfile:python",
+      "update_type": "minor",
+      "version": "3.15-alpine",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+      "update_type": "minor",
+      "version": "1.27-alpine",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+      "update_type": "major",
+      "version": "11.0",
+      "classification": "held_by_policy",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/allowlist.yml:azure/login",
+      "update_type": "minor",
+      "version": "v3.1.0",
+      "classification": "in_scope",
+      "released_at": "2026-09-10T03:16:59+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:actions/setup-go",
+      "update_type": "digest",
+      "version": "v7",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:actions/setup-go#2",
+      "update_type": "digest",
+      "version": "v7",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:actions/setup-dotnet",
+      "update_type": "digest",
+      "version": "v6",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:go",
+      "update_type": "minor",
+      "version": "1.27",
+      "classification": "in_scope",
+      "released_at": "2026-12-09T15:41:30+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:go#2",
+      "update_type": "minor",
+      "version": "1.27",
+      "classification": "in_scope",
+      "released_at": "2026-12-09T15:41:30+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/ci.yml:dotnet-sdk",
+      "update_type": "major",
+      "version": "11.0.x",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T00:00:00+00:00",
+      "held_by": ".NET SDK and images stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/deploy.yml:azure/login",
+      "update_type": "minor",
+      "version": "v3.1.0",
+      "classification": "in_scope",
+      "released_at": "2026-09-10T03:16:59+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/images.yml:docker/setup-qemu-action",
+      "update_type": "minor",
+      "version": "v4.4.0",
+      "classification": "in_scope",
+      "released_at": "2026-09-15T09:42:21+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/images.yml:docker/setup-buildx-action",
+      "update_type": "minor",
+      "version": "v4.4.1",
+      "classification": "in_scope",
+      "released_at": "2026-09-16T07:50:21+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/images.yml:docker/login-action",
+      "update_type": "digest",
+      "version": "v4",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/release.yml:actions/setup-go",
+      "update_type": "digest",
+      "version": "v7",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/release.yml:actions/upload-artifact",
+      "update_type": "digest",
+      "version": "v7",
+      "classification": "in_scope",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/release.yml:softprops/action-gh-release",
+      "update_type": "patch",
+      "version": "v3.0.6",
+      "classification": "in_scope",
+      "released_at": "2026-12-13T02:06:05+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "github-actions:.github/workflows/release.yml:go",
+      "update_type": "minor",
+      "version": "1.27",
+      "classification": "in_scope",
+      "released_at": "2026-12-09T15:41:30+00:00",
+      "group": "actions-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:go",
+      "update_type": "minor",
+      "version": "1.27.5",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T00:00:00+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "update_type": "patch",
+      "version": "v1.23.3",
+      "classification": "in_scope",
+      "released_at": "2026-10-06T18:00:26+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "update_type": "minor",
+      "version": "v1.24.1",
+      "classification": "in_scope",
+      "released_at": "2026-12-07T22:31:58+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+      "update_type": "minor",
+      "version": "v1.15.0",
+      "classification": "in_scope",
+      "released_at": "2026-10-14T20:18:23+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/Azure/azure-sdk-for-go/sdk/storage/azblob",
+      "update_type": "patch",
+      "version": "v1.8.4",
+      "classification": "in_scope",
+      "released_at": "2026-12-01T09:41:38+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/MicahParks/keyfunc/v3",
+      "update_type": "minor",
+      "version": "v3.9.2",
+      "classification": "in_scope",
+      "released_at": "2026-11-13T00:57:43+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/golang-jwt/jwt/v5",
+      "update_type": "minor",
+      "version": "v5.4.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-30T14:15:59+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/stripe/smokescreen",
+      "update_type": "minor",
+      "version": "v0.2.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-25T11:29:54+00:00",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/stripe/smokescreen",
+      "update_type": "major",
+      "version": "v1.0.1",
+      "classification": "in_scope",
+      "released_at": "2026-11-25T15:13:19+00:00"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:xunit.runner.visualstudio",
+      "update_type": "patch",
+      "version": "4.0.2",
+      "classification": "in_scope",
+      "released_at": "2026-12-04T17:17:57+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:System.IdentityModel.Tokens.Jwt",
+      "update_type": "minor",
+      "version": "8.25.0",
+      "classification": "in_scope",
+      "released_at": "2026-12-02T03:05:17+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Scalar.AspNetCore",
+      "update_type": "patch",
+      "version": "2.17.14",
+      "classification": "in_scope",
+      "released_at": "2026-10-06T13:35:00+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Scalar.AspNetCore",
+      "update_type": "minor",
+      "version": "2.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-12T14:04:06+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Scalar.AspNetCore",
+      "update_type": "major",
+      "version": "3.5.0",
+      "classification": "in_scope",
+      "released_at": "2026-12-10T12:50:50+00:00"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.Runtime",
+      "update_type": "minor",
+      "version": "1.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-11T17:35:57+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.Http",
+      "update_type": "minor",
+      "version": "1.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-11T17:29:06+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:OpenTelemetry.Instrumentation.AspNetCore",
+      "update_type": "minor",
+      "version": "1.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-11T16:19:47+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:OpenTelemetry.Extensions.Hosting",
+      "update_type": "minor",
+      "version": "1.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-11T11:29:04+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:OpenTelemetry.Exporter.OpenTelemetryProtocol",
+      "update_type": "minor",
+      "version": "1.21.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-11T11:29:03+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.OpenApi",
+      "update_type": "minor",
+      "version": "2.13.1",
+      "classification": "in_scope",
+      "released_at": "2026-11-16T23:02:39+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.OpenApi",
+      "update_type": "major",
+      "version": "3.11.1",
+      "classification": "held_by_policy",
+      "released_at": "2026-11-16T23:00:54+00:00",
+      "held_by": "Microsoft.OpenApi stays on 2.x"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.NET.Test.Sdk",
+      "update_type": "patch",
+      "version": "18.10.2",
+      "classification": "in_scope",
+      "released_at": "2026-11-10T19:07:44+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.NET.Test.Sdk",
+      "update_type": "minor",
+      "version": "18.13.0",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T18:01:52+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.ServiceDiscovery",
+      "update_type": "minor",
+      "version": "10.11.1",
+      "classification": "in_scope",
+      "released_at": "2026-11-20T00:58:52+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.ServiceDiscovery",
+      "update_type": "major",
+      "version": "11.1.0",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T20:58:23+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http.Resilience",
+      "update_type": "minor",
+      "version": "10.11.1",
+      "classification": "in_scope",
+      "released_at": "2026-11-20T00:59:35+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http.Resilience",
+      "update_type": "major",
+      "version": "11.1.0",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T20:58:18+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T17:57:17+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http",
+      "update_type": "major",
+      "version": "11.0.1",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T17:57:15+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.OpenApi",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T17:57:37+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.OpenApi",
+      "update_type": "major",
+      "version": "11.0.1",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T17:57:35+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Mvc.Testing",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T17:57:37+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Mvc.Testing",
+      "update_type": "major",
+      "version": "11.0.1",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T17:57:36+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Authentication.JwtBearer",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "released_at": "2026-12-08T17:57:45+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Microsoft.AspNetCore.Authentication.JwtBearer",
+      "update_type": "major",
+      "version": "11.0.1",
+      "classification": "held_by_policy",
+      "released_at": "2026-12-08T17:57:44+00:00",
+      "held_by": "NuGet packages stay on the .NET runtime's major"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:coverlet.collector",
+      "update_type": "minor",
+      "version": "10.1.1",
+      "classification": "in_scope",
+      "released_at": "2026-11-15T22:33:29+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Azure.Storage.Blobs",
+      "update_type": "minor",
+      "version": "12.30.2",
+      "classification": "in_scope",
+      "released_at": "2026-11-20T23:10:30+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Azure.ResourceManager.Network",
+      "update_type": "minor",
+      "version": "1.18.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-27T05:50:50+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Azure.ResourceManager.Compute",
+      "update_type": "minor",
+      "version": "1.19.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-03T07:54:27+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:Directory.Packages.props:Azure.Core",
+      "update_type": "minor",
+      "version": "1.65.0",
+      "classification": "in_scope",
+      "released_at": "2026-11-10T02:11:14+00:00",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+      "update_type": "minor",
+      "version": "13.6.5",
+      "classification": "in_scope",
+      "released_at": "2026-11-10T17:12:03+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+      "update_type": "major",
+      "version": "17.0.1",
+      "classification": "in_scope",
+      "released_at": "2026-12-03T19:30:05+00:00"
+    },
+    {
+      "dependency": "regex:mock-idp/Dockerfile:PyJWT",
+      "update_type": "patch",
+      "version": "2.15.1",
+      "classification": "in_scope",
+      "released_at": "2026-09-28T18:40:41+00:00"
+    },
+    {
+      "dependency": "regex:.github/workflows/ci.yml:golang.org/x/vuln/cmd/govulncheck",
+      "update_type": "minor",
+      "version": "v1.11.0",
+      "classification": "in_scope"
+    },
+    {
+      "dependency": "regex:infra/bootstrap.bicep:avm/res/storage/storage-account",
+      "update_type": "patch",
+      "version": "0.33.4",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/bootstrap.bicep:avm/res/container-registry/registry",
+      "update_type": "patch",
+      "version": "0.13.3",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/hub.bicep:avm/res/network/network-security-group",
+      "update_type": "patch",
+      "version": "0.5.4",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/hub.bicep:avm/res/storage/storage-account",
+      "update_type": "patch",
+      "version": "0.33.4",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/hub.bicep:avm/res/compute/virtual-machine-scale-set",
+      "update_type": "patch",
+      "version": "0.11.2",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/hub.bicep:avm/res/compute/virtual-machine-scale-set",
+      "update_type": "minor",
+      "version": "0.12.0",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/mgmt.bicep:avm/res/network/network-security-group",
+      "update_type": "patch",
+      "version": "0.5.4",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/mgmt.bicep:avm/res/app/managed-environment",
+      "update_type": "minor",
+      "version": "0.17.1",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/mgmt.bicep:avm/res/app/container-app",
+      "update_type": "patch",
+      "version": "0.23.1",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/mgmt.bicep:avm/res/app/container-app#2",
+      "update_type": "patch",
+      "version": "0.23.1",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/observability.bicep:avm/res/operational-insights/workspace",
+      "update_type": "patch",
+      "version": "0.16.2",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/spoke.bicep:avm/res/network/network-security-group",
+      "update_type": "patch",
+      "version": "0.5.4",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/spoke.bicep:avm/res/app/managed-environment",
+      "update_type": "minor",
+      "version": "0.17.1",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:infra/modules/spoke.bicep:avm/res/app/container-app",
+      "update_type": "patch",
+      "version": "0.23.1",
+      "classification": "in_scope",
+      "group": "docker-minor-patch"
+    },
+    {
+      "dependency": "regex:.devcontainer/Dockerfile:Aspire.Cli",
+      "update_type": "minor",
+      "version": "13.6.5",
+      "classification": "in_scope",
+      "released_at": "2026-11-10T17:12:24+00:00",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "regex:.devcontainer/Dockerfile:Aspire.Cli",
+      "update_type": "major",
+      "version": "17.0.1",
+      "classification": "in_scope",
+      "released_at": "2026-12-03T19:30:25+00:00"
+    },
+    {
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Dashboard.Sdk.linux-x64",
+      "update_type": "minor",
+      "version": "13.6.5",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting",
+      "update_type": "minor",
+      "version": "13.6.5",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting.AppHost",
+      "update_type": "minor",
+      "version": "13.6.5",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "locked:src/AppHost/packages.lock.json:MessagePack",
+      "update_type": "patch",
+      "version": "2.5.303",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "nuget-minor-patch"
+    },
+    {
+      "dependency": "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "update_type": "patch",
+      "version": "10.0.16",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "microsoft"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:github.com/klauspost/compress",
+      "update_type": "minor",
+      "version": "v1.20.2",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+      "update_type": "minor",
+      "version": "v0.58.1-0.20261009181718-2f1f834330b2",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "gomod-minor-patch"
+    },
+    {
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "update_type": "minor",
+      "version": "v0.64.0",
+      "classification": "in_scope",
+      "basis": "advisory_fix",
+      "group": "gomod-minor-patch"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "advisory": "GO-2026-6865",
+      "aliases": [
+        "CVE-2026-116591",
+        "GHSA-fpmh-frq8-7rj8"
+      ],
+      "dependency": "gomod:proxy/go.mod:github.com/klauspost/compress",
+      "affected_version": "v1.19.2",
+      "fixed_version": "v1.20.2",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v1.20.2"
+      ],
+      "source": "osv",
+      "reachability": "reachable",
+      "dependabot_alerts": [
+        17
+      ]
+    },
+    {
+      "advisory": "GO-2026-5932",
+      "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+      "affected_version": "v0.55.0",
+      "fixed_version": "v0.58.1-0.20261009181718-2f1f834330b2",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.58.1-0.20261009181718-2f1f834330b2"
+      ],
+      "source": "osv",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6354",
+      "aliases": [
+        "CVE-2026-78662"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+      "affected_version": "v0.55.0",
+      "fixed_version": "v0.56.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.58.1-0.20261009181718-2f1f834330b2"
+      ],
+      "source": "osv",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6355",
+      "aliases": [
+        "CVE-2026-56855"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+      "affected_version": "v0.55.0",
+      "fixed_version": "v0.56.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.58.1-0.20261009181718-2f1f834330b2"
+      ],
+      "source": "osv",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6603",
+      "aliases": [
+        "BIT-golang-2026-78659",
+        "CVE-2026-78659"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.60.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6610",
+      "aliases": [
+        "BIT-golang-2026-78660",
+        "CVE-2026-78660"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.60.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6611",
+      "aliases": [
+        "BIT-golang-2026-78669",
+        "CVE-2026-78669"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.60.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6612",
+      "aliases": [
+        "BIT-golang-2026-78663",
+        "CVE-2026-78663"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.60.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6617",
+      "aliases": [
+        "BIT-golang-2026-97032",
+        "CVE-2026-97032"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.60.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6860",
+      "aliases": [
+        "CVE-2026-78661"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.62.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6866",
+      "aliases": [
+        "CVE-2026-97045"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.62.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-7051",
+      "aliases": [
+        "CVE-2026-97044"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.64.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7052",
+      "aliases": [
+        "CVE-2026-97047"
+      ],
+      "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+      "affected_version": "v0.58.0",
+      "fixed_version": "v0.64.0",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "v0.64.0"
+      ],
+      "source": "osv",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GHSA-4g86-54fm-h9h8",
+      "aliases": [
+        "CVE-2026-118740"
+      ],
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Dashboard.Sdk.linux-x64",
+      "affected_version": "13.5.4",
+      "fixed_version": "13.6.5",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "13.6.5"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GHSA-f7vh-h5g3-7jrh",
+      "aliases": [
+        "CVE-2026-120006"
+      ],
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting",
+      "affected_version": "13.5.4",
+      "fixed_version": "13.6.5",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "13.6.5"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GHSA-f7vh-h5g3-7jrh",
+      "aliases": [
+        "CVE-2026-120006"
+      ],
+      "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting.AppHost",
+      "affected_version": "13.5.4",
+      "fixed_version": "13.6.5",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "13.6.5"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GHSA-qhrr-8q5h-9q3h",
+      "aliases": [
+        "CVE-2026-92707"
+      ],
+      "dependency": "locked:src/AppHost/packages.lock.json:MessagePack",
+      "affected_version": "2.5.302",
+      "fixed_version": "2.5.303",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "2.5.303"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GHSA-jhxf-6qff-p2jg",
+      "aliases": [
+        "CVE-2026-128145"
+      ],
+      "dependency": "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "affected_version": "10.0.2",
+      "fixed_version": "10.0.16",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "10.0.16"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GHSA-jhxf-6qff-p2jg",
+      "aliases": [
+        "CVE-2026-128145"
+      ],
+      "dependency": "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography",
+      "affected_version": "10.0.2",
+      "fixed_version": "10.0.16",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "10.0.16"
+      ],
+      "source": "osv",
+      "reachability": "unknown"
+    },
+    {
+      "advisory": "GO-2026-6599",
+      "aliases": [
+        "CVE-2026-94448"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6600",
+      "aliases": [
+        "CVE-2026-97030"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6603",
+      "aliases": [
+        "CVE-2026-78659"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6604",
+      "aliases": [
+        "CVE-2026-56857"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6605",
+      "aliases": [
+        "CVE-2026-56866"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6607",
+      "aliases": [
+        "CVE-2026-97031"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6608",
+      "aliases": [
+        "CVE-2026-94440"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6609",
+      "aliases": [
+        "CVE-2026-78667"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "not_reachable"
+    },
+    {
+      "advisory": "GO-2026-6610",
+      "aliases": [
+        "CVE-2026-78660"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6611",
+      "aliases": [
+        "CVE-2026-78669"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6612",
+      "aliases": [
+        "CVE-2026-78663"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6613",
+      "aliases": [
+        "CVE-2026-94439"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6617",
+      "aliases": [
+        "CVE-2026-97032"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.9",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6809",
+      "aliases": [
+        "CVE-2026-111943"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.10",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-6859",
+      "aliases": [
+        "CVE-2026-97054"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.11",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7037",
+      "aliases": [
+        "CVE-2026-97048"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.12",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7039",
+      "aliases": [
+        "CVE-2026-97049"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.12",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7049",
+      "aliases": [
+        "CVE-2026-97053"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.12",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7051",
+      "aliases": [
+        "CVE-2026-97044"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.12",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    },
+    {
+      "advisory": "GO-2026-7052",
+      "aliases": [
+        "CVE-2026-97047"
+      ],
+      "dependency": "gomod:proxy/go.mod:go",
+      "affected_version": "1.25.14",
+      "fixed_version": "1.26.12",
+      "fix_reached_by_candidate": true,
+      "fix_reached_by": [
+        "1.27.5"
+      ],
+      "source": "govulncheck",
+      "reachability": "reachable"
+    }
+  ],
+  "dependabot_alerts": {
+    "ref": "main",
+    "commit": "e93d7062b075352f151f8e6b5a15f60913e7bd98",
+    "is_scanned_commit": true,
+    "read_at": "2026-12-13T07:13:59+00:00",
+    "alerts": [
+      {
+        "number": 17,
+        "advisory": "GHSA-fpmh-frq8-7rj8",
+        "aliases": [
+          "CVE-2026-116591"
+        ],
+        "ecosystem": "go",
+        "package": "github.com/klauspost/compress",
+        "manifest": "proxy/go.mod",
+        "dependency": "gomod:proxy/go.mod:github.com/klauspost/compress",
+        "vulnerable_range": "< 1.20.2",
+        "fixed_version": "1.20.2",
+        "result": "matched"
+      }
+    ]
+  },
+  "lifecycle": [
+    {
+      "product": "dotnet",
+      "line": "10",
+      "state": "supported",
+      "end_of_life": "2028-11-14",
+      "supported_lines": [
+        "10",
+        "11"
+      ],
+      "source": "https://endoflife.date/api/v1/products/dotnet",
+      "dependencies": [
+        "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet",
+        "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "github-actions:.github/workflows/ci.yml:dotnet-sdk"
+      ],
+      "locations": [
+        {
+          "file": ".devcontainer/Dockerfile",
+          "line": 1
+        },
+        {
+          "file": "src/ControlPlane/Dockerfile",
+          "line": 1
+        },
+        {
+          "file": "src/ControlPlane/Dockerfile",
+          "line": 16
+        },
+        {
+          "file": "src/Portal/Dockerfile",
+          "line": 1
+        },
+        {
+          "file": "src/Portal/Dockerfile",
+          "line": 16
+        },
+        {
+          "file": "src/SampleApp/Dockerfile",
+          "line": 1
+        },
+        {
+          "file": "src/SampleApp/Dockerfile",
+          "line": 17
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 183
+        }
+      ]
+    },
+    {
+      "product": "ubuntu",
+      "line": "24.04",
+      "state": "supported",
+      "end_of_life": "2029-05-31",
+      "supported_lines": [
+        "22.04",
+        "24.04",
+        "26.04",
+        "26.10"
+      ],
+      "source": "https://endoflife.date/api/v1/products/ubuntu",
+      "dependencies": [
+        "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet"
+      ],
+      "locations": [
+        {
+          "file": ".devcontainer/Dockerfile",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "product": "python",
+      "line": "3.12",
+      "state": "supported",
+      "end_of_life": "2028-10-31",
+      "supported_lines": [
+        "3.11",
+        "3.12",
+        "3.13",
+        "3.14",
+        "3.15"
+      ],
+      "source": "https://endoflife.date/api/v1/products/python",
+      "dependencies": [
+        "dockerfile:mock-idp/Dockerfile:python"
+      ],
+      "locations": [
+        {
+          "file": "mock-idp/Dockerfile",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "product": "alpine-linux",
+      "line": "alpine",
+      "state": "unknown",
+      "reason": "'alpine' names no release: it follows whichever one the image was last built on.",
+      "dependencies": [
+        "dockerfile:mock-idp/Dockerfile:python",
+        "dockerfile:proxy/Dockerfile:docker.io/library/golang"
+      ],
+      "locations": [
+        {
+          "file": "mock-idp/Dockerfile",
+          "line": 1
+        },
+        {
+          "file": "proxy/Dockerfile",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "product": "go",
+      "line": "1.25",
+      "state": "end_of_life",
+      "end_of_life": "2026-08-19",
+      "supported_lines": [
+        "1.26",
+        "1.27"
+      ],
+      "source": "https://endoflife.date/api/v1/products/go",
+      "dependencies": [
+        "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+        "github-actions:.github/workflows/ci.yml:go",
+        "github-actions:.github/workflows/ci.yml:go#2",
+        "github-actions:.github/workflows/release.yml:go",
+        "gomod:proxy/go.mod:go"
+      ],
+      "locations": [
+        {
+          "file": "proxy/Dockerfile",
+          "line": 5
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 134
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 160
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "line": 86
+        },
+        {
+          "file": "proxy/go.mod",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "product": "debian",
+      "line": "12",
+      "state": "supported",
+      "end_of_life": "2028-06-30",
+      "supported_lines": [
+        "12",
+        "13"
+      ],
+      "source": "https://endoflife.date/api/v1/products/debian",
+      "dependencies": [
+        "dockerfile:proxy/Dockerfile:gcr.io/distroless/static-debian12"
+      ],
+      "locations": [
+        {
+          "file": "proxy/Dockerfile",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "product": "ubuntu",
+      "line": "latest",
+      "state": "unknown",
+      "reason": "No lifecycle mapping: the table in sdlc/lifecycle.py doesn't link it to an endoflife.date product.",
+      "dependencies": [
+        "github-actions:.github/workflows/allowlist.yml:ubuntu",
+        "github-actions:.github/workflows/ci.yml:ubuntu",
+        "github-actions:.github/workflows/ci.yml:ubuntu#2",
+        "github-actions:.github/workflows/ci.yml:ubuntu#3",
+        "github-actions:.github/workflows/ci.yml:ubuntu#4",
+        "github-actions:.github/workflows/ci.yml:ubuntu#5",
+        "github-actions:.github/workflows/ci.yml:ubuntu#6",
+        "github-actions:.github/workflows/ci.yml:ubuntu#7",
+        "github-actions:.github/workflows/ci.yml:ubuntu#8",
+        "github-actions:.github/workflows/ci.yml:ubuntu#9",
+        "github-actions:.github/workflows/deploy.yml:ubuntu",
+        "github-actions:.github/workflows/images.yml:ubuntu",
+        "github-actions:.github/workflows/release.yml:ubuntu"
+      ],
+      "locations": [
+        {
+          "file": ".github/workflows/allowlist.yml",
+          "line": 19
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 20
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 93
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 107
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 120
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 143
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 148
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 174
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 198
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 215
+        },
+        {
+          "file": ".github/workflows/deploy.yml",
+          "line": 23
+        },
+        {
+          "file": ".github/workflows/images.yml",
+          "line": 35
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "line": 25
+        }
+      ]
+    }
+  ],
+  "consistency": [
+    {
+      "dependency": "Go toolchain",
+      "compared": [
+        "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+        "github-actions:.github/workflows/ci.yml:go",
+        "github-actions:.github/workflows/ci.yml:go#2",
+        "github-actions:.github/workflows/release.yml:go",
+        "gomod:proxy/go.mod:go"
+      ]
+    },
+    {
+      "dependency": ".NET",
+      "compared": [
+        "dockerfile:.devcontainer/Dockerfile:mcr.microsoft.com/devcontainers/dotnet",
+        "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/ControlPlane/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/Portal/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/sdk",
+        "dockerfile:src/SampleApp/Dockerfile:mcr.microsoft.com/dotnet/aspnet",
+        "github-actions:.github/workflows/ci.yml:dotnet-sdk"
+      ]
+    },
+    {
+      "dependency": "Aspire",
+      "compared": [
+        "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+        "regex:.devcontainer/Dockerfile:Aspire.Cli"
+      ]
+    }
+  ],
+  "inconsistencies": [],
+  "cross_checks": [],
+  "gaps": [
+    {
+      "kind": "unsupported_source",
+      "subject": "infra/assets/cloud-init.yaml",
+      "reason": "cloud-init config that no scan adapter reads."
+    }
+  ],
+  "selection": {
+    "date": "2026-12-13",
+    "defaults": {
+      "batch_window": {
+        "first_day": 1,
+        "last_day": 7
+      },
+      "minimum_release_age_days": 7
+    },
+    "batch_window": {
+      "open": false,
+      "next_opens": "2027-01-01"
+    },
+    "units": [
+      {
+        "name": "security-go-github.com-klauspost-compress",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "go",
+          "name": "github.com/klauspost/compress"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "gomod:proxy/go.mod:github.com/klauspost/compress",
+            "current": "v1.19.2",
+            "version": "v1.20.2",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GO-2026-6865",
+              "aliases": [
+                "CVE-2026-116591",
+                "GHSA-fpmh-frq8-7rj8"
+              ],
+              "dependency": "gomod:proxy/go.mod:github.com/klauspost/compress",
+              "fixed_version": "v1.20.2",
+              "reachability": "reachable",
+              "source": "osv",
+              "dependabot_alerts": [
+                17
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-go-golang.org-x-crypto",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "go",
+          "name": "golang.org/x/crypto"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+            "current": "v0.55.0",
+            "version": "v0.58.1-0.20261009181718-2f1f834330b2",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GO-2026-5932",
+              "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+              "fixed_version": "v0.58.1-0.20261009181718-2f1f834330b2",
+              "reachability": "not_reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6354",
+              "aliases": [
+                "CVE-2026-78662"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+              "fixed_version": "v0.56.0",
+              "reachability": "not_reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6355",
+              "aliases": [
+                "CVE-2026-56855"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/crypto",
+              "fixed_version": "v0.56.0",
+              "reachability": "not_reachable",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-go-golang.org-x-net",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "go",
+          "name": "golang.org/x/net"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+            "current": "v0.58.0",
+            "version": "v0.64.0",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GO-2026-6603",
+              "aliases": [
+                "BIT-golang-2026-78659",
+                "CVE-2026-78659"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.60.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6610",
+              "aliases": [
+                "BIT-golang-2026-78660",
+                "CVE-2026-78660"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.60.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6611",
+              "aliases": [
+                "BIT-golang-2026-78669",
+                "CVE-2026-78669"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.60.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6612",
+              "aliases": [
+                "BIT-golang-2026-78663",
+                "CVE-2026-78663"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.60.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6617",
+              "aliases": [
+                "BIT-golang-2026-97032",
+                "CVE-2026-97032"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.60.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6860",
+              "aliases": [
+                "CVE-2026-78661"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.62.0",
+              "reachability": "not_reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-6866",
+              "aliases": [
+                "CVE-2026-97045"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.62.0",
+              "reachability": "not_reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-7051",
+              "aliases": [
+                "CVE-2026-97044"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.64.0",
+              "reachability": "reachable",
+              "source": "osv"
+            },
+            {
+              "advisory": "GO-2026-7052",
+              "aliases": [
+                "CVE-2026-97047"
+              ],
+              "dependency": "gomod:proxy/go.mod:golang.org/x/net",
+              "fixed_version": "v0.64.0",
+              "reachability": "reachable",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-nuget-aspire.dashboard.sdk.linux-x64",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "nuget",
+          "name": "Aspire.Dashboard.Sdk.linux-x64"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Dashboard.Sdk.linux-x64",
+            "current": "13.5.4",
+            "version": "13.6.5",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GHSA-4g86-54fm-h9h8",
+              "aliases": [
+                "CVE-2026-118740"
+              ],
+              "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Dashboard.Sdk.linux-x64",
+              "fixed_version": "13.6.5",
+              "reachability": "unknown",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-nuget-aspire.hosting",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "nuget",
+          "name": "Aspire.Hosting"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting",
+            "current": "13.5.4",
+            "version": "13.6.5",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GHSA-f7vh-h5g3-7jrh",
+              "aliases": [
+                "CVE-2026-120006"
+              ],
+              "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting",
+              "fixed_version": "13.6.5",
+              "reachability": "unknown",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-nuget-aspire.hosting.apphost",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "nuget",
+          "name": "Aspire.Hosting.AppHost"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting.AppHost",
+            "current": "13.5.4",
+            "version": "13.6.5",
+            "update_type": "minor",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GHSA-f7vh-h5g3-7jrh",
+              "aliases": [
+                "CVE-2026-120006"
+              ],
+              "dependency": "locked:src/AppHost/packages.lock.json:Aspire.Hosting.AppHost",
+              "fixed_version": "13.6.5",
+              "reachability": "unknown",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-nuget-messagepack",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "nuget",
+          "name": "MessagePack"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "locked:src/AppHost/packages.lock.json:MessagePack",
+            "current": "2.5.302",
+            "version": "2.5.303",
+            "update_type": "patch",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GHSA-qhrr-8q5h-9q3h",
+              "aliases": [
+                "CVE-2026-92707"
+              ],
+              "dependency": "locked:src/AppHost/packages.lock.json:MessagePack",
+              "fixed_version": "2.5.303",
+              "reachability": "unknown",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "security-nuget-microsoft.bcl.cryptography",
+        "reasons": [
+          "security"
+        ],
+        "subject": {
+          "ecosystem": "nuget",
+          "name": "Microsoft.Bcl.Cryptography"
+        },
+        "breaking": false,
+        "targets": [
+          {
+            "dependency": "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography",
+            "current": "10.0.2",
+            "version": "10.0.16",
+            "update_type": "patch",
+            "age_days": "unknown"
+          },
+          {
+            "dependency": "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography",
+            "current": "10.0.2",
+            "version": "10.0.16",
+            "update_type": "patch",
+            "age_days": "unknown"
+          }
+        ],
+        "evidence": {
+          "advisories": [
+            {
+              "advisory": "GHSA-jhxf-6qff-p2jg",
+              "aliases": [
+                "CVE-2026-128145"
+              ],
+              "dependency": "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography",
+              "fixed_version": "10.0.16",
+              "reachability": "unknown",
+              "source": "osv"
+            },
+            {
+              "advisory": "GHSA-jhxf-6qff-p2jg",
+              "aliases": [
+                "CVE-2026-128145"
+              ],
+              "dependency": "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography",
+              "fixed_version": "10.0.16",
+              "reachability": "unknown",
+              "source": "osv"
+            }
+          ]
+        }
+      },
+      {
+        "name": "lifecycle-go-1.25",
+        "reasons": [
+          "lifecycle",
+          "security"
+        ],
+        "subject": {
+          "product": "go",
+          "line": "1.25"
+        },
+        "breaking": true,
+        "targets": [
+          {
+            "dependency": "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+            "current": "1.25-alpine",
+            "version": "1.27-alpine",
+            "update_type": "minor",
+            "age_days": "unknown"
+          },
+          {
+            "dependency": "github-actions:.github/workflows/ci.yml:go",
+            "current": "1.25",
+            "version": "1.27",
+            "update_type": "minor",
+            "released_at": "2026-12-09T15:41:30+00:00",
+            "age_days": 4
+          },
+          {
+            "dependency": "github-actions:.github/workflows/ci.yml:go#2",
+            "current": "1.25",
+            "version": "1.27",
+            "update_type": "minor",
+            "released_at": "2026-12-09T15:41:30+00:00",
+            "age_days": 4
+          },
+          {
+            "dependency": "github-actions:.github/workflows/release.yml:go",
+            "current": "1.25",
+            "version": "1.27",
+            "update_type": "minor",
+            "released_at": "2026-12-09T15:41:30+00:00",
+            "age_days": 4
+          },
+          {
+            "dependency": "gomod:proxy/go.mod:go",
+            "current": "1.25.14",
+            "version": "1.27.5",
+            "update_type": "minor",
+            "released_at": "2026-12-08T00:00:00+00:00",
+            "age_days": 5
+          }
+        ],
+        "evidence": {
+          "lifecycle": [
+            {
+              "product": "go",
+              "line": "1.25",
+              "state": "end_of_life",
+              "end_of_life": "2026-08-19",
+              "supported_lines": [
+                "1.26",
+                "1.27"
+              ],
+              "source": "https://endoflife.date/api/v1/products/go"
+            }
+          ],
+          "advisories": [
+            {
+              "advisory": "GO-2026-6599",
+              "aliases": [
+                "CVE-2026-94448"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "not_reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6600",
+              "aliases": [
+                "CVE-2026-97030"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "not_reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6603",
+              "aliases": [
+                "CVE-2026-78659"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6604",
+              "aliases": [
+                "CVE-2026-56857"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "not_reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6605",
+              "aliases": [
+                "CVE-2026-56866"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6607",
+              "aliases": [
+                "CVE-2026-97031"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6608",
+              "aliases": [
+                "CVE-2026-94440"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6609",
+              "aliases": [
+                "CVE-2026-78667"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "not_reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6610",
+              "aliases": [
+                "CVE-2026-78660"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6611",
+              "aliases": [
+                "CVE-2026-78669"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6612",
+              "aliases": [
+                "CVE-2026-78663"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6613",
+              "aliases": [
+                "CVE-2026-94439"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6617",
+              "aliases": [
+                "CVE-2026-97032"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.9",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6809",
+              "aliases": [
+                "CVE-2026-111943"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.10",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-6859",
+              "aliases": [
+                "CVE-2026-97054"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.11",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-7037",
+              "aliases": [
+                "CVE-2026-97048"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.12",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-7039",
+              "aliases": [
+                "CVE-2026-97049"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.12",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-7049",
+              "aliases": [
+                "CVE-2026-97053"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.12",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-7051",
+              "aliases": [
+                "CVE-2026-97044"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.12",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            },
+            {
+              "advisory": "GO-2026-7052",
+              "aliases": [
+                "CVE-2026-97047"
+              ],
+              "dependency": "gomod:proxy/go.mod:go",
+              "fixed_version": "1.26.12",
+              "reachability": "reachable",
+              "source": "govulncheck"
+            }
+          ]
+        }
+      }
+    ],
+    "not_prepared": [
+      {
+        "kind": "not_evaluated",
+        "reason": "lifecycle",
+        "product": "alpine-linux",
+        "line": "alpine",
+        "dependencies": [
+          "dockerfile:mock-idp/Dockerfile:python",
+          "dockerfile:proxy/Dockerfile:docker.io/library/golang"
+        ],
+        "detail": "'alpine' names no release: it follows whichever one the image was last built on."
+      },
+      {
+        "kind": "not_evaluated",
+        "reason": "lifecycle",
+        "product": "ubuntu",
+        "line": "latest",
+        "dependencies": [
+          "github-actions:.github/workflows/allowlist.yml:ubuntu",
+          "github-actions:.github/workflows/ci.yml:ubuntu",
+          "github-actions:.github/workflows/ci.yml:ubuntu#2",
+          "github-actions:.github/workflows/ci.yml:ubuntu#3",
+          "github-actions:.github/workflows/ci.yml:ubuntu#4",
+          "github-actions:.github/workflows/ci.yml:ubuntu#5",
+          "github-actions:.github/workflows/ci.yml:ubuntu#6",
+          "github-actions:.github/workflows/ci.yml:ubuntu#7",
+          "github-actions:.github/workflows/ci.yml:ubuntu#8",
+          "github-actions:.github/workflows/ci.yml:ubuntu#9",
+          "github-actions:.github/workflows/deploy.yml:ubuntu",
+          "github-actions:.github/workflows/images.yml:ubuntu",
+          "github-actions:.github/workflows/release.yml:ubuntu"
+        ],
+        "detail": "No lifecycle mapping: the table in sdlc/lifecycle.py doesn't link it to an endoflife.date product."
+      }
+    ]
+  }
+}

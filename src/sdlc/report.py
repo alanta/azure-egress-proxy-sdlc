@@ -311,6 +311,7 @@ NOT_PREPARED = {
     "early_warning": "Early warning: line ending, no candidate leaves it",
     "not_evaluated": "Not evaluated: data is missing",
     "waiting": "Too young to batch yet",
+    "reserved_name": "Name reserved for the factory",
 }
 
 
@@ -339,8 +340,9 @@ def _would_prepare(view: _View) -> list[str]:
     lines = [
         "## Would prepare",
         "",
-        f"Decided from this record on {text(selection['date'])} (UTC). Nothing is prepared by "
-        "the scan itself.",
+        f"Decided from this record on {text(selection['date'])} (UTC"
+        + (", given with --date" if selection.get("date_source") else "")
+        + "). Nothing is prepared by the scan itself.",
         "",
         f"- **Batch window:** {_window(defaults['batch_window'])}; "
         f"{'open' if window['open'] else 'closed'} on {text(selection['date'])}; the next one "
@@ -352,8 +354,14 @@ def _would_prepare(view: _View) -> list[str]:
     units = selection["units"]
     if not units:
         lines += ["No unit would be prepared.", ""]
+    if units and "position" in units[0]:  # from version 4
+        lines += [
+            "In the order they would be integrated: by their most urgent reason (security, "
+            "lifecycle, batch), then by name.",
+            "",
+        ]
     for unit in units:
-        lines += _unit(view, unit)
+        lines += _unit(view, unit, of=len(units))
     lines += ["### Not prepared", ""]
     reports = selection["not_prepared"]
     if not reports:
@@ -367,21 +375,42 @@ def _would_prepare(view: _View) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
+SCOPE_KINDS = {"go": "Go module", "nuget": "NuGet packages"}
+
+
+def _scopes(scopes: list[dict[str, str]]) -> str:
+    """A unit's scopes: the Go modules and central package files its targets belong to."""
+    if not scopes:
+        return "none"
+    shown = []
+    for s in scopes:
+        kind = SCOPE_KINDS[s["ecosystem"]]
+        where = "the root" if s["directory"] == "." else text(s["directory"])
+        shown.append(f"{kind} {'at' if s['ecosystem'] == 'go' else 'under'} {where}")
+    return "; ".join(shown)
+
+
 def _released(target: dict[str, Any]) -> str:
     """The day a target was released, which stays the same from scan to scan, unlike its age."""
     return text(target["released_at"][:10]) if "released_at" in target else "unknown"
 
 
-def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
+def _unit(
+    view: _View, unit: dict[str, Any], *, ages: bool = True, of: int | None = None
+) -> list[str]:
     """A unit's section. Without `ages`, it gives release dates rather than the ages on the
-    scan's date, so it reads the same on every day (a PR body)."""
+    scan's date, so it reads the same on every day (a PR body). With `of`, the number of
+    units, it gives the unit's position among them."""
     reasons = ", ".join(unit["reasons"])
-    lines = [
-        f"### {text(unit['name'])}",
-        "",
+    lines = [f"### {text(unit['name'])}", ""]
+    if of is not None and "position" in unit:
+        lines.append(f"- **Position:** {unit['position']} of {of}")
+    lines += [
         f"- **Reason:** {reasons}",
         f"- **Breaking:** {'yes' if unit['breaking'] else 'no'}",
     ]
+    if "scopes" in unit:  # from version 4
+        lines.append(f"- **Scopes:** {_scopes(unit['scopes'])}")
     if unit.get("name_collision"):
         lines.append("- **Name:** changed to tell it apart from another unit with the same name")
     rows = []
@@ -393,7 +422,8 @@ def _unit(view: _View, unit: dict[str, Any], *, ages: bool = True) -> list[str]:
                 view.where(t["dependency"]),
                 version(t["current"]),
                 t["update_type"],
-                text(t["version"]),
+                # A commit rather than a tag, which a reviewer should see (decision 2).
+                text(t["version"]) + (" (pseudo-version)" if t.get("pseudo_version") else ""),
                 _age(t) if ages else _released(t),
             ]
         )

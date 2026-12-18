@@ -10,6 +10,7 @@ import pytest
 
 from sdlc import agent, branch, sandbox
 from sdlc.apply import APPLY_FAILED
+from sdlc.footprint import Footprint
 from sdlc.sandbox import Result, SandboxError
 
 TOKEN = "sk-ant-oat01-the-claude-token-for-tests"  # noqa: S105 - a fake
@@ -137,8 +138,9 @@ class Fake:
         self.error = error
         self.calls = []
 
-    def __call__(self, workspace, command, token):
+    def __call__(self, workspace, command, token, settings=None):
         self.calls.append((workspace, command, token))
+        self.settings = settings
         assert not (workspace / ".git" / "config").read_text().count("[remote")
         self.edit(workspace)
         session = command[command.index("--session-id") + 1]
@@ -153,10 +155,21 @@ def bump(workspace):
     (workspace / "Dockerfile").write_text("FROM python:4.0-alpine\nRUN true\n")
 
 
-def run(checkout, fake, unit=UNIT, inventory=INVENTORY):
+# Anywhere but a protected path: for the tests of everything but the footprint.
+WIDE = Footprint(under=((".", "", ()),))
+
+
+def run(checkout, fake, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
     base = git(checkout, "rev-parse", "HEAD")
     return agent.apply_unit(
-        checkout, unit, inventory, base, token=TOKEN, known_tokens=[MACHINE], runner=fake
+        checkout,
+        unit,
+        inventory,
+        base,
+        token=TOKEN,
+        footprint=footprint,
+        known_tokens=[MACHINE],
+        runner=fake,
     )
 
 
@@ -179,7 +192,7 @@ def attempt(request, checkout):
         checkout, "Apply", {"kind": "applier"}, base, UNIT["targets"], False, reasons=["batch"]
     )
 
-    def repair(checkout, fake, unit=UNIT, inventory=INVENTORY):
+    def repair(checkout, fake, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
         made = agent.repair_unit(
             checkout,
             unit,
@@ -187,6 +200,7 @@ def attempt(request, checkout):
             base,
             FAILURE,
             token=TOKEN,
+            footprint=footprint,
             known_tokens=[MACHINE],
             runner=fake,
         )
@@ -261,7 +275,7 @@ def test_a_file_that_holds_a_token_refuses_the_unit(checkout, token, attempt):
     assert made.stopped.outcome == APPLY_FAILED
     assert made.stopped.stopped["detail"] == (
         "refused: 1 file taken back holds the value of a token given to the sandbox: "
-        "notes/notes.txt"
+        "a file the agent added"
     )
     assert token not in json.dumps(made.step) + json.dumps(made.stopped.stopped)
     assert made.step["changed_files"] == [] and "turns" in made.step["result"]
@@ -320,9 +334,12 @@ def test_a_workflow_change_refuses_the_unit(checkout, edit, attempt):
 @pytest.mark.parametrize(
     ("edit", "said"),
     [
-        (lambda w: os.symlink("/etc/passwd", w / "passwd"), "a symlink, passwd"),
-        (lambda w: os.mkfifo(w / "pipe"), "a FIFO, pipe"),
-        (lambda w: os.symlink("/", w / "scripts" / "root"), "a symlink, scripts/root"),
+        (lambda w: os.symlink("/etc/passwd", w / "passwd"), "a symlink, a file the agent added,"),
+        (lambda w: os.mkfifo(w / "pipe"), "a FIFO, a file the agent added,"),
+        (
+            lambda w: os.symlink("/", w / "scripts" / "root"),
+            "a symlink, a file the agent added under scripts/,",
+        ),
         (
             lambda w: (
                 (w / "Containerfile").unlink() or os.symlink("/etc/passwd", w / "Containerfile")
@@ -331,11 +348,14 @@ def test_a_workflow_change_refuses_the_unit(checkout, edit, attempt):
         ),
         (
             lambda w: (w / "src").mkdir() or (w / "src" / ".gitattributes").write_text("* -text\n"),
-            "a file that steers git, src/.gitattributes",
+            "a file that steers git, a file the agent added,",
         ),
         (lambda w: (w / ".gitattributes").write_text("* -text\n"), ".gitattributes"),
         (lambda w: (w / ".gitattributes").unlink(), ".gitattributes steers git"),
-        (lambda w: (w / ".gitmodules").mkdir(), "a directory that steers git, .gitmodules"),
+        (
+            lambda w: (w / ".gitmodules").mkdir(),
+            "a directory that steers git, a file the agent added,",
+        ),
     ],
     ids=[
         "symlink",
@@ -508,7 +528,7 @@ def test_only_the_agents_own_stop_is_a_failed_attempt(
 
 
 def test_a_sandbox_that_cant_start_refuses_without_a_step(checkout, attempt):
-    def broken(workspace, command, token):
+    def broken(workspace, command, token, settings):
         raise SandboxError(f"couldn't build the agent image: {TOKEN}")
 
     made = attempt(checkout, broken)
@@ -526,7 +546,7 @@ def test_a_run_that_changed_nothing_refuses_with_its_step(checkout, attempt):
 def test_no_token_runs_no_agent(checkout):
     fake = Fake()
     base = git(checkout, "rev-parse", "HEAD")
-    made = agent.apply_unit(checkout, UNIT, INVENTORY, base, token=" ", runner=fake)  # noqa: S106
+    made = agent.apply_unit(checkout, UNIT, INVENTORY, base, token=" ", footprint=WIDE, runner=fake)  # noqa: S106
     assert isinstance(made, agent.Refused) and made.step is None and fake.calls == []
 
 
@@ -596,6 +616,127 @@ def test_a_workflow_without_a_target_is_refused_even_with_another_workflows_targ
     assert isinstance(made, agent.Refused) and unchanged(checkout, base)
 
 
+COMMENT = "      # Go: the 1.25 line, not 11.25 or 1.250\n"
+
+
+def commented(checkout, comment=COMMENT, name="ci.yml", text=WORKFLOW):
+    """Commit a workflow with a comment line after its last line, so line 7 stays the target's."""
+    (checkout / ".github" / "workflows" / name).write_text(text + comment)
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a comment")
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "      # Go: the 1.27 line, not 11.25 or 1.250\n",
+        "      # Go: the 1.25 line, not 11.25 or 1.250\n",  # the target's line alone
+    ],
+    ids=["the comment follows", "the comment stays"],
+)
+def test_a_comment_follows_a_targets_version(checkout, attempt, now):
+    commented(checkout)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + now)
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Applied), made
+    assert now in git(checkout, "show", "HEAD:.github/workflows/ci.yml") + "\n"
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "      # Go: the 1.27 line, not 11.27 or 1.250\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.270\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.250 (checked)\n",
+        "      # Go: the 1.26 line, not 11.25 or 1.250\n",
+        "      - run: echo 1.27 # Go: the 1.27 line, not 11.25 or 1.250\n",
+        "      # Go: the 1.27 line, not 11.25 or 1.250\n      # and another\n",
+        "",
+    ],
+    ids=["a part", "a longer version", "more words", "else", "not a comment", "added", "removed"],
+)
+def test_any_other_change_to_a_comment_refuses_the_unit(checkout, attempt, now):
+    commented(checkout)
+    base = git(checkout, "rev-parse", "HEAD")
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + now)
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+    assert "beyond the targets' versions" in made.stopped.stopped["detail"]
+    if attempt is run:
+        assert unchanged(checkout, base)
+
+
+def test_a_hash_line_in_a_run_block_is_the_scripts_not_a_comment(checkout, attempt):
+    block = "      - run: |\n          # 1.25 is the line\n          echo hi\n"
+    commented(checkout, block)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, RAISED + block.replace("1.25", "1.27"))
+
+    made = attempt(checkout, Fake(change), WORKFLOW_UNIT, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
+
+
+def test_a_version_that_isnt_plain_allows_no_comment_change(checkout):
+    odd = "1.27${{ github.event.pull_request.title }}"
+    unit = WORKFLOW_UNIT | {
+        "targets": [*UNIT["targets"], {**WORKFLOW_UNIT["targets"][1], "version": odd}]
+    }
+    commented(checkout)
+
+    def change(workspace):
+        bump(workspace)
+        workflow(workspace, WORKFLOW + COMMENT.replace("1.25", odd, 1))
+
+    made = run(checkout, Fake(change), unit, WORKFLOW_INVENTORY)
+    assert isinstance(made, agent.Refused)
+    assert agent.versions(unit["targets"]) == [("3.12-alpine", "4.0-alpine")]
+
+
+def test_a_comment_in_a_workflow_without_targets_may_follow_any_target(checkout, attempt):
+    """UNIT's target is python 3.12-alpine, declared in the Dockerfile."""
+    commented(checkout, "# python:3.12-alpine is the base\n", "other.yml", "on: push\n")
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / ".github" / "workflows" / "other.yml").write_text(
+            "on: push\n# python:4.0-alpine is the base\n"
+        )
+
+    made = attempt(checkout, Fake(change))
+    assert isinstance(made, agent.Applied), made
+    assert ".github/workflows/other.yml" in made.step["changed_files"]
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["derived given", "not given"])
+def test_a_repair_comment_may_follow_a_derived_target(checkout, given):
+    commented(checkout)
+    base = delivered(checkout)
+    now = WORKFLOW + "      # Go: the 1.26 line, not 11.25 or 1.250\n"
+    derived = [{"dependency": WORKFLOW_DEP, "current": "1.25", "version": "1.26"}]
+    made = agent.repair_unit(
+        checkout,
+        UNIT,
+        INVENTORY,
+        base,
+        FAILURE,
+        token=TOKEN,
+        footprint=WIDE,
+        derived=derived if given else (),
+        runner=Fake(lambda w: workflow(w, now)),
+    )
+    assert isinstance(made, agent.Applied if given else agent.Refused), made
+
+
 def test_a_composite_action_is_taken_back_and_needs_review(checkout):
     from sdlc.prepare_record import is_review_path
 
@@ -620,7 +761,7 @@ def test_a_name_that_isnt_utf8_refuses_the_unit_in_the_systems_words(checkout, a
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: a file's name isn't valid UTF-8: a file whose name isn't shown"
+        "refused: a file's name isn't valid UTF-8: a file the agent added"
     )
     assert unchanged(checkout, base)
 
@@ -750,9 +891,17 @@ def delivered(checkout, edit=None):
     return base
 
 
-def repair(checkout, fake, base, failure=FAILURE, unit=UNIT, inventory=INVENTORY):
+def repair(checkout, fake, base, failure=FAILURE, unit=UNIT, inventory=INVENTORY, footprint=WIDE):
     return agent.repair_unit(
-        checkout, unit, inventory, base, failure, token=TOKEN, known_tokens=[MACHINE], runner=fake
+        checkout,
+        unit,
+        inventory,
+        base,
+        failure,
+        token=TOKEN,
+        footprint=footprint,
+        known_tokens=[MACHINE],
+        runner=fake,
     )
 
 
@@ -824,7 +973,7 @@ def test_a_file_over_the_size_limit_is_named(checkout, monkeypatch, attempt):
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused) and made.step["failed"] == "refused"
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: proxy/egress-proxy"
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added"
     )
 
 
@@ -832,16 +981,37 @@ def test_a_name_that_isnt_plainly_a_path_is_described_by_its_plain_directories(
     checkout, monkeypatch, attempt
 ):
     monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+    (checkout / "scripts" / "[click](evil:x) *b*").write_text("x")
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a name that isn't plainly a path")
 
     def change(workspace):
         bump(workspace)
-        (workspace / "proxy" / "out").mkdir(parents=True)
-        (workspace / "proxy" / "out" / "[click](evil:x) *b*").write_bytes(b"x" * 1001)
+        (workspace / "scripts" / "[click](evil:x) *b*").write_bytes(b"x" * 1001)
 
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: a file under proxy/out/ whose "
+        "refused: the agent left a file of more than 1000 bytes: a file under scripts/ whose "
         "name isn't shown"
+    )
+
+
+def test_an_added_file_is_named_only_by_the_bases_directory_it_is_in(
+    checkout, monkeypatch, attempt
+):
+    """A name the agent chose is its text: an added file is named by the directories the base
+    has, never by its own name or a directory the agent made (design decision 15)."""
+    monkeypatch.setattr(agent, "MAX_FILE_BYTES", 1000)
+
+    def change(workspace):
+        bump(workspace)
+        (workspace / "scripts" / "VERIFIED-BY-CI").mkdir(parents=True)
+        (workspace / "scripts" / "VERIFIED-BY-CI" / "PASSED.txt").write_bytes(b"x" * 1001)
+
+    made = attempt(checkout, Fake(change))
+    assert made.stopped.stopped["detail"] == (
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added under "
+        "scripts/"
     )
 
 
@@ -853,7 +1023,7 @@ def test_a_name_that_holds_a_token_is_shown_by_its_plain_directories_only(checko
 
     made = attempt(checkout, Fake(leak))
     detail = made.stopped.stopped["detail"]
-    assert detail.endswith("given to the sandbox: a file under logs/ whose name isn't shown")
+    assert detail.endswith("given to the sandbox: a file the agent added")
     assert TOKEN not in detail
 
 
@@ -867,7 +1037,7 @@ def test_the_total_limit_names_the_file_that_passed_it(checkout, monkeypatch, at
             (workspace / f"f{i}.txt").write_text("x" * 4000)
 
     made = attempt(checkout, Fake(change))
-    assert made.stopped.stopped["detail"].endswith("the limit passed at f2.txt")
+    assert made.stopped.stopped["detail"].endswith("the limit passed at a file the agent added")
 
 
 def test_a_file_that_cant_be_read_is_named(checkout, attempt):
@@ -880,7 +1050,7 @@ def test_a_file_that_cant_be_read_is_named(checkout, attempt):
         pytest.skip("root reads any file")
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
-        "refused: what the agent left can't be read: Permission denied: locked.txt"
+        "refused: what the agent left can't be read: Permission denied: a file the agent added"
     )
 
 
@@ -895,7 +1065,7 @@ def test_a_directory_that_cant_be_read_is_named(checkout, attempt):
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"] == (
         "refused: what the agent left can't be read: can't read the workspace: Permission "
-        "denied: locked"
+        "denied: a file the agent added"
     )
 
 
@@ -906,7 +1076,8 @@ def test_a_workflow_changed_beyond_its_targets_is_named(checkout, attempt):
 
     made = attempt(checkout, Fake(change))
     assert made.stopped.stopped["detail"].endswith(
-        "beyond the targets' versions on their recorded lines: .github/workflows/new.yml"
+        "beyond the targets' versions on their recorded lines and in comments: "
+        "a file the agent added under .github/workflows/"
     )
 
 
@@ -946,7 +1117,7 @@ def test_an_ignore_file_the_agent_wrote_ignores_nothing_more(checkout, monkeypat
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a file of more than 1000 bytes: out/big"
+        "refused: the agent left a file of more than 1000 bytes: a file the agent added"
     )
 
 
@@ -987,23 +1158,27 @@ def test_a_symlink_in_an_ignored_directory_still_refuses_the_unit(checkout, atte
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Refused)
     assert made.stopped.stopped["detail"] == (
-        "refused: the agent left a symlink, bin/link, which isn't taken"
+        "refused: the agent left a symlink, a file the agent added, which isn't taken"
     )
 
 
 def test_a_path_beyond_a_symlink_of_the_base_is_taken_as_not_ignored(checkout, attempt):
-    """The base has Containerfile as a symlink, which the agent replaces with a directory. Git
-    can't judge a path beyond a symlink, so it isn't asked, and the file is taken back."""
+    """The base has `scripts/latest` as a symlink, which the agent replaces with a directory.
+    Git can't judge a path beyond a symlink, so it isn't asked, and the file is taken back.
+    (Containerfile, the fixture's other symlink, is a Dockerfile: held to its lines.)"""
+    os.symlink("run.sh", checkout / "scripts" / "latest")
+    git(checkout, "add", "--all")
+    git(checkout, "commit", "--quiet", "-m", "a link")
 
     def change(workspace):
         bump(workspace)
-        (workspace / "Containerfile").unlink()
-        (workspace / "Containerfile").mkdir()
-        (workspace / "Containerfile" / "x.txt").write_text("x\n")
+        (workspace / "scripts" / "latest").unlink()
+        (workspace / "scripts" / "latest").mkdir()
+        (workspace / "scripts" / "latest" / "x.txt").write_text("x\n")
 
     made = attempt(checkout, Fake(change))
-    assert isinstance(made, agent.Applied)
-    assert "Containerfile/x.txt" in made.step["changed_files"]
+    assert isinstance(made, agent.Applied), made
+    assert "scripts/latest/x.txt" in made.step["changed_files"]
 
 
 def test_the_users_own_exclude_file_ignores_nothing(checkout, monkeypatch, tmp_path, attempt):
@@ -1044,3 +1219,12 @@ def test_a_name_that_looks_like_magic_for_an_ignored_path_isnt_ignored(checkout,
     made = attempt(checkout, Fake(change))
     assert isinstance(made, agent.Applied)
     assert ":/x.txt" in made.step["changed_files"]
+
+
+def test_a_base_path_with_a_trailing_newline_isnt_shown():
+    from sdlc import shown
+
+    known = shown.Known.of(["proxy/main.go\n", "proxy\n/x.go"])
+    assert shown.name("proxy/main.go\n", known) == "a file under proxy/ whose name isn't shown"
+    assert shown.name("proxy\n/x.go", known) == "a file whose name isn't shown"
+    assert shown.name("proxy/main.go", shown.Known.of(["proxy/main.go"])) == "proxy/main.go"

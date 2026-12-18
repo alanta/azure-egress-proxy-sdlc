@@ -39,6 +39,7 @@ from sdlc.selection import (
     NO_CANDIDATE,
     NO_ROUTE,
     NOT_EVALUATED,
+    RESERVED_NAME,
     SECURITY,
     WAITING,
 )
@@ -58,6 +59,7 @@ REPORTED = {
     NO_CANDIDATE: "no in-scope update reaches its fix",
     EARLY_WARNING: "no in-scope update leaves its ending line",
     WAITING: "its newest update is too young, so it waits for a later batch window",
+    RESERVED_NAME: "its policy group takes a name reserved for the factory's own branches",
 }
 # Why nothing is selected for a dependency nothing else explains, by the unit's first reason.
 UNSELECTED = {

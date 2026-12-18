@@ -8,7 +8,10 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-SCHEMA_VERSION = "3"
+from sdlc import pseudo, scope
+from sdlc.selection import REASONS, branch_name
+
+SCHEMA_VERSION = "4"
 
 
 @cache
@@ -208,7 +211,8 @@ def _lifecycle_problems(record: dict[str, Any]) -> list[str]:
 
 def _selection_problems(record: dict[str, Any]) -> list[str]:
     """The selection only names dependencies of the inventory and in-scope candidates of them,
-    on the scan's own date, and gives every unit a name of its own."""
+    on the scan's own date unless it says it was given another, and gives every unit a name of
+    its own."""
     selection = record.get("selection")
     if selection is None:  # versions 1 and 2 have none
         return []
@@ -223,7 +227,8 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
         scanned = datetime.fromisoformat(record["scanned_at"]).astimezone(UTC).date().isoformat()
     except ValueError:
         scanned = None  # reported with the timestamps
-    if scanned is not None and selection["date"] != scanned:
+    # `sdlc prepare --date` selects for another date, which the selection says.
+    if scanned is not None and selection["date"] != scanned and "date_source" not in selection:
         problems.append(f"$.selection.date: {selection['date']!r} isn't the scan's date {scanned}")
 
     names: set[str] = set()
@@ -289,6 +294,87 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
         for dep_id in [report.get("dependency"), *report.get("dependencies", [])]:
             if dep_id is not None and dep_id not in entries:
                 problems.append(f"$.selection.not_prepared[{i}]: unknown dependency id {dep_id!r}")
+    if record["schema_version"] not in ("1", "2", "3"):
+        problems += _order_problems(selection["units"])
+        problems += _scope_problems(record)
+        problems += _pseudo_version_problems(record, entries)
+    return problems
+
+
+def _pseudo_version_problems(
+    record: dict[str, Any], entries: dict[str, dict[str, Any]]
+) -> list[str]:
+    """From version 4: a target says it is a pseudo-version exactly when it is a Go module's
+    pseudo-version, by Go's own syntax."""
+    problems = []
+    for i, unit in enumerate(record["selection"]["units"]):
+        for j, target in enumerate(unit["targets"]):
+            entry = entries.get(target["dependency"])
+            if entry is None:
+                continue  # reported as an unknown dependency already
+            path = f"$.selection.units[{i}].targets[{j}]"
+            is_pseudo = pseudo.of_go_module(entry, target["version"])
+            if is_pseudo and not target.get("pseudo_version"):
+                problems.append(f"{path}: a Go pseudo-version, but not marked as one")
+            elif target.get("pseudo_version") and not is_pseudo:
+                problems.append(f"{path}.pseudo_version: not a Go module's pseudo-version")
+    return problems
+
+
+def _order_problems(units: list[dict[str, Any]]) -> list[str]:
+    """From version 4: the units are listed in the order of their positions, from 1, that order
+    is by the most urgent reason and then by name, and each unit lists its scopes sorted."""
+    problems = []
+    for i, unit in enumerate(units):
+        path = f"$.selection.units[{i}]"
+        if i and _order_key(units[i - 1]) > _order_key(unit):
+            problems.append(
+                f"{path}: comes after $.selection.units[{i - 1}], but its most urgent reason "
+                "and name come first"
+            )
+        if unit["position"] != i + 1:
+            problems.append(f"{path}.position: {unit['position']}, but it is unit {i + 1} in order")
+        keys = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
+        if keys != sorted(keys):
+            problems.append(f"{path}.scopes: not sorted")
+    return problems
+
+
+def _order_key(unit: dict[str, Any]) -> tuple[int, str]:
+    return min(REASONS.index(r) for r in unit["reasons"]), unit["name"]
+
+
+def _scope_problems(record: dict[str, Any]) -> list[str]:
+    """From version 4: each unit lists the scopes of its targets; security and lifecycle units
+    that share a scope are one unit, named after its first scope, and only such a unit is."""
+    problems = []
+    scopes = scope.scopes(record["inventory"], record["gaps"])
+    owners: dict[scope.Scope, int] = {}
+    for i, unit in enumerate(record["selection"]["units"]):
+        path = f"$.selection.units[{i}]"
+        found = sorted(
+            {s for t in unit["targets"] if (s := scopes.get(t["dependency"])) is not None}
+        )
+        listed = [(s["ecosystem"], s["directory"]) for s in unit["scopes"]]
+        if sorted(set(listed)) != found:
+            problems.append(f"{path}.scopes: not the scopes of its targets")
+        named = "scope" in unit["subject"]
+        if "batch" in unit["reasons"] or not found:
+            if named:
+                problems.append(f"{path}.subject: only a security or lifecycle unit with a scope")
+            continue
+        for each in found:
+            if each in owners:
+                problems.append(
+                    f"{path}: shares the scope {scope.name(each)!r} with "
+                    f"$.selection.units[{owners[each]}], so they are one unit"
+                )
+            owners.setdefault(each, i)
+        subject = unit["subject"].get("scope")
+        if subject is None or (subject["ecosystem"], subject["directory"]) != found[0]:
+            problems.append(f"{path}.subject: not its first scope")
+        elif not unit.get("name_collision") and unit["name"] != branch_name(scope.name(found[0])):
+            problems.append(f"{path}.name: not the name of its first scope")
     return problems
 
 

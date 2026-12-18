@@ -2,7 +2,7 @@
 
 **Status:** Slice 1, the revision dependency scan, is built. Its spec is [`openspec/specs/dependency-scan`](openspec/specs/dependency-scan/spec.md), and the change that built it is archived under [`openspec/changes/archive/2026-10-10-revision-dependency-scan`](openspec/changes/archive/2026-10-10-revision-dependency-scan/). To run a scan, see [`docs/running-a-scan.md`](docs/running-a-scan.md); to run a prepare, see [`docs/running-a-prepare.md`](docs/running-a-prepare.md).
 
-Slice 2 is being designed. How it applies updates is settled in [ADR-0001](docs/adr/ADR-0001-how-updates-are-applied.md); its first change selects which updates to prepare.
+Slice 2 is built up in changes. [ADR-0001](docs/adr/ADR-0001-how-updates-are-applied.md) settles how it applies updates, and [ADR-0004](docs/adr/ADR-0004-integrate-on-the-fork-one-release-pr.md) how they reach the subject: integrated on the fork, as one release PR.
 
 ## Purpose
 
@@ -27,7 +27,7 @@ This system lives in this repository, separate from the code it maintains.
 ## Delivery slices
 
 1. **Scan a revision** (read only, no LLM). Produce an inventory, update candidates, a policy classification, vulnerability matches and cross-file version consistency for a pinned commit, with every gap made visible. Slice 1 showed that it finds at least what the open Dependabot PRs proposed.
-2. **Apply and validate.** The system selects updates, then applies routine ones with deterministic tools and breaking ones with a coding agent. It checks every result deterministically, then opens a draft PR from a fork, and the subject's CI builds and tests every affected output. The agent also makes bounded repair attempts (any file, including minor code and pipeline changes) and drafts release-note summaries.
+2. **Apply and validate.** The system selects updates, then applies routine ones with deterministic tools and breaking ones with a coding agent. It checks every result deterministically, then integrates the updates on a branch of a fork, verifies them locally and runs the subject's CI and a release dry run there. Once the branch is releasable it opens one release PR. The agent also makes bounded repair attempts (within a unit's footprint, never tests or check scripts) and drafts release-note summaries.
 3. **Decide.** A merge policy (deterministic gates plus scores per risk dimension), automatic merge for the low-risk category, checks after merge, and release-readiness advice.
 
 What each step should do, from discovery to release advice, is described in [docs/functional-workflow.md](docs/functional-workflow.md).
@@ -37,10 +37,11 @@ In parallel: a research change on **where the system runs**. GitHub Actions, a c
 ## Decisions so far
 
 - **Deterministic code decides and checks; an agent may do the work** ([ADR-0002](docs/adr/ADR-0002-deterministic-decisions-agent-work.md)). Routine updates are applied deterministically. Breaking updates and repairs go to a coding agent, not to a single structured LLM call. Every result passes the same deterministic check, whoever made it.
+- **The maintainer is involved only for four categories** ([ADR-0003](docs/adr/ADR-0003-escalation-policy.md)): new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending above $5 per run. Code raises these escalations from what a run observed; the factory decides everything else and records why.
 - **The first slice scans a whole revision,** not individual Dependabot PRs.
 - **The update policy stays with the code.** No cross-tool standard exists, so it uses Renovate's config format in the subject repository (`.github/renovate.json5`). Until the maintainer merges one, a trial policy kept here stands in for it.
 - **Dependabot's version-update PRs are retired once slice 2 runs.** Slice 1 showed that the scan finds what they propose, so the scan no longer compares with them. Dependabot alerts stay as a second source for vulnerabilities.
-- **Updates reach the subject as draft PRs from a fork** ([ADR-0001](docs/adr/ADR-0001-how-updates-are-applied.md)). The subject's CI validates them. A deterministic step pushes, and the only write credential is scoped to the fork and to opening PRs. An agent may get write access to the fork later, given guardrails against prompt injection.
+- **Updates reach the subject as one release PR from a fork** ([ADR-0001](docs/adr/ADR-0001-how-updates-are-applied.md), [ADR-0004](docs/adr/ADR-0004-integrate-on-the-fork-one-release-pr.md)). The factory integrates units on its fork, where the subject's CI and a release dry run run under a guard, and opens the PR only when the result is releasable. The maintainer reviews and merges it. A deterministic step pushes, and the only write credential is scoped to the fork and to opening PRs.
 - **Renovate is used for discovery and lookups.** Selection, applying and delivery are the system's own code, so the policy doesn't depend on Renovate's semantics.
 - **Updates are prepared for a reason, not on a weekly schedule.** Each run depends only on the state of `main`, the date and the policy:
   - security fixes are prepared right away, reachable or not, at the smallest fixing version. This includes the Go standard library;
@@ -48,7 +49,7 @@ In parallel: a research change on **where the system runs**. GitHub Actions, a c
   - everything else is batched in a monthly window and left unchanged between windows, which keeps churn down.
 - **A security fix doesn't override a policy hold.** It is reported to the maintainer instead.
 - **Platform migrations are out of scope for now.** Moving .NET from 10 to 11 brings many NuGet majors with it. The policy holds those until the platform moves, and that move stays a human decision.
-- **Slice 2 relies on the subject's CI.** It builds every output, including the app images and `mock-idp`, and runs govulncheck with the Go version the PR builds with.
+- **Slice 2 relies on the subject's CI,** run on the fork before the release PR exists and again on the PR. It builds every output, including the app images and `mock-idp`, and runs govulncheck with the Go version the PR builds with.
 - **VM image coverage waits for the image build.** It will be added once the `marketplace-vm-image` change is implemented in the subject repository.
 
 ## Division of responsibilities
@@ -120,3 +121,5 @@ uv run ruff check && uv run ruff format --check
 - [What the scan covers](docs/scan-coverage.md): sources, lookup states, locked entries and known gaps.
 - [Tooling spike](docs/tooling-spike.md): Renovate, OSV-Scanner and the PydanticAI/Copilot trial.
 - [ADR-0001: How updates are applied](docs/adr/ADR-0001-how-updates-are-applied.md): the options considered for slice 2 and why fork mode was chosen.
+- [ADR-0004: Integrating units on the fork and delivering one release PR](docs/adr/ADR-0004-integrate-on-the-fork-one-release-pr.md): why one release PR replaces a draft PR per unit.
+- [ADR-0003: When the factory involves the maintainer](docs/adr/ADR-0003-escalation-policy.md): the escalation categories and how an escalation is raised.

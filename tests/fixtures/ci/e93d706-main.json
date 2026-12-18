@@ -1,0 +1,1377 @@
+{
+ "total_count": 98,
+ "check_runs": [
+  {
+   "id": 150733114839,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-12T17:46:50Z",
+   "completed_at": "2026-12-12T17:47:40Z",
+   "check_suite": {
+    "id": 132484143446
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146948092103,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:24:24Z",
+   "completed_at": "2026-12-07T20:25:08Z",
+   "check_suite": {
+    "id": 129531880793
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146948054928,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:24:20Z",
+   "completed_at": "2026-12-07T20:25:22Z",
+   "check_suite": {
+    "id": 129531851647
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947657374,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:47Z",
+   "completed_at": "2026-12-07T20:37:17Z",
+   "check_suite": {
+    "id": 129531552721
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947653300,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:46Z",
+   "completed_at": "2026-12-07T20:30:38Z",
+   "check_suite": {
+    "id": 129531549107
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947641542,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:46Z",
+   "completed_at": "2026-12-07T20:24:56Z",
+   "check_suite": {
+    "id": 129531542468
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947629605,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:44Z",
+   "completed_at": "2026-12-07T20:25:08Z",
+   "check_suite": {
+    "id": 129531532554
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947628235,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:44Z",
+   "completed_at": "2026-12-07T20:24:36Z",
+   "check_suite": {
+    "id": 129531531814
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146947628041,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-07T20:23:44Z",
+   "completed_at": "2026-12-07T20:35:05Z",
+   "check_suite": {
+    "id": 129531532052
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849634657,
+   "name": "CI result",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-07T17:43:37Z",
+   "completed_at": "2026-12-07T17:43:43Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849324051,
+   "name": "Lint workflows",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:43:07Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849320557,
+   "name": "Shell script lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:43:07Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849309740,
+   "name": "Check Go toolchain consistency",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:43:06Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849211388,
+   "name": "Validate Bicep files",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849211347,
+   "name": "App images",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849211333,
+   "name": "Proxy image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849211050,
+   "name": "Build and smoke-test mock IdP image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849210994,
+   "name": "Build and test .NET solution",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:57Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849210363,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-07T17:42:57Z",
+   "completed_at": "2026-12-07T17:42:56Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 146849208362,
+   "name": "Scan proxy module for reachable vulnerabilities",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-12-07T17:42:59Z",
+   "completed_at": "2026-12-07T17:43:34Z",
+   "check_suite": {
+    "id": 129449895893
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155989510,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:25:20Z",
+   "completed_at": "2026-11-30T20:25:47Z",
+   "check_suite": {
+    "id": 125788449403
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155914248,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:25:13Z",
+   "completed_at": "2026-11-30T20:25:30Z",
+   "check_suite": {
+    "id": 125788393526
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155470400,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:33Z",
+   "completed_at": "2026-11-30T20:34:54Z",
+   "check_suite": {
+    "id": 125788055283
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155463687,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:32Z",
+   "completed_at": "2026-11-30T20:25:39Z",
+   "check_suite": {
+    "id": 125788050664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155463378,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:32Z",
+   "completed_at": "2026-11-30T20:31:13Z",
+   "check_suite": {
+    "id": 125788050842
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155458385,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:32Z",
+   "completed_at": "2026-11-30T20:25:34Z",
+   "check_suite": {
+    "id": 125788047352
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155435863,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:30Z",
+   "completed_at": "2026-11-30T20:25:01Z",
+   "check_suite": {
+    "id": 125788028253
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155435776,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:30Z",
+   "completed_at": "2026-11-30T20:34:28Z",
+   "check_suite": {
+    "id": 125788028891
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142155433509,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-30T20:24:30Z",
+   "completed_at": "2026-11-30T20:24:52Z",
+   "check_suite": {
+    "id": 125788028235
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047821727,
+   "name": "CI result",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-30T17:37:16Z",
+   "completed_at": "2026-11-30T17:37:19Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047405670,
+   "name": "Validate Bicep files",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:36Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047386350,
+   "name": "App images",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:34Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047384347,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:34Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047367922,
+   "name": "Build and smoke-test mock IdP image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:32Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047296075,
+   "name": "Lint workflows",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:26Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047295771,
+   "name": "Shell script lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:26Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047295154,
+   "name": "Check Go toolchain consistency",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:26Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047294958,
+   "name": "Build and test .NET solution",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:26Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047294275,
+   "name": "Proxy image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-30T17:36:26Z",
+   "completed_at": "2026-11-30T17:36:25Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 142047292261,
+   "name": "Scan proxy module for reachable vulnerabilities",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-30T17:36:28Z",
+   "completed_at": "2026-11-30T17:37:13Z",
+   "check_suite": {
+    "id": 125705552510
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137989145074,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:25:33Z",
+   "completed_at": "2026-11-23T20:26:02Z",
+   "check_suite": {
+    "id": 122473809982
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137989106487,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:25:30Z",
+   "completed_at": "2026-11-23T20:25:57Z",
+   "check_suite": {
+    "id": 122473779099
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137988675119,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:24:49Z",
+   "completed_at": "2026-11-23T20:25:15Z",
+   "check_suite": {
+    "id": 122473389902
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137988626159,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:24:45Z",
+   "completed_at": "2026-11-23T20:36:39Z",
+   "check_suite": {
+    "id": 122473426024
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137988610578,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:24:42Z",
+   "completed_at": "2026-11-23T20:37:02Z",
+   "check_suite": {
+    "id": 122473389063
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137988610138,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:24:42Z",
+   "completed_at": "2026-11-23T20:31:51Z",
+   "check_suite": {
+    "id": 122473413735
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137988593090,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-23T20:24:40Z",
+   "completed_at": "2026-11-23T20:25:16Z",
+   "check_suite": {
+    "id": 122473388651
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137849088914,
+   "name": "CI result",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-23T16:41:39Z",
+   "completed_at": "2026-11-23T16:41:42Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848677983,
+   "name": "Validate Bicep files",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:59Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848669285,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:58Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848668356,
+   "name": "Build and smoke-test mock IdP image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:58Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848657472,
+   "name": "Lint workflows",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:57Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848570596,
+   "name": "App images",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:49Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848570594,
+   "name": "Proxy image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:49Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848570311,
+   "name": "Build and test .NET solution",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:49Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848569820,
+   "name": "Check Go toolchain consistency",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:49Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848569686,
+   "name": "Shell script lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T16:40:49Z",
+   "completed_at": "2026-11-23T16:40:48Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 137848567159,
+   "name": "Scan proxy module for reachable vulnerabilities",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-23T16:40:52Z",
+   "completed_at": "2026-11-23T16:41:36Z",
+   "check_suite": {
+    "id": 122365423859
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133588525465,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:25:51Z",
+   "completed_at": "2026-11-16T20:26:25Z",
+   "check_suite": {
+    "id": 118979829645
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133588489514,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:25:47Z",
+   "completed_at": "2026-11-16T20:26:11Z",
+   "check_suite": {
+    "id": 118979803984
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133588021548,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:25:02Z",
+   "completed_at": "2026-11-16T20:26:12Z",
+   "check_suite": {
+    "id": 118979441996
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133588005634,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:25:00Z",
+   "completed_at": "2026-11-16T20:33:02Z",
+   "check_suite": {
+    "id": 118979427865
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133588001881,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:24:59Z",
+   "completed_at": "2026-11-16T20:31:51Z",
+   "check_suite": {
+    "id": 118979421599
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133587992849,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:24:58Z",
+   "completed_at": "2026-11-16T20:25:58Z",
+   "check_suite": {
+    "id": 118979416137
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133587982250,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:24:58Z",
+   "completed_at": "2026-11-16T20:25:30Z",
+   "check_suite": {
+    "id": 118979401978
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133587970264,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:24:56Z",
+   "completed_at": "2026-11-16T20:25:21Z",
+   "check_suite": {
+    "id": 118979400159
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133587970036,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-11-16T20:24:56Z",
+   "completed_at": "2026-11-16T20:34:46Z",
+   "check_suite": {
+    "id": 118979399170
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133352248800,
+   "name": "CI result",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-16T14:08:28Z",
+   "completed_at": "2026-11-16T14:08:30Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351949067,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:54Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351884866,
+   "name": "Validate Bicep files",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351884186,
+   "name": "Shell script lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883748,
+   "name": "Check Go toolchain consistency",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883707,
+   "name": "App images",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883387,
+   "name": "Build and smoke-test mock IdP image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883286,
+   "name": "Proxy image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883264,
+   "name": "Build and test .NET solution",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351883256,
+   "name": "Lint workflows",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-11-16T14:07:48Z",
+   "completed_at": "2026-11-16T14:07:47Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 133351881064,
+   "name": "Scan proxy module for reachable vulnerabilities",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-11-16T14:07:50Z",
+   "completed_at": "2026-11-16T14:08:25Z",
+   "check_suite": {
+    "id": 118795596017
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827553003,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:59Z",
+   "completed_at": "2026-10-26T20:26:35Z",
+   "check_suite": {
+    "id": 109488903075
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827535898,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:57Z",
+   "completed_at": "2026-10-26T20:26:25Z",
+   "check_suite": {
+    "id": 109488888988
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827069956,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:05Z",
+   "completed_at": "2026-10-26T20:35:11Z",
+   "check_suite": {
+    "id": 109488525224
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827059794,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:04Z",
+   "completed_at": "2026-10-26T20:32:08Z",
+   "check_suite": {
+    "id": 109488518874
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827059161,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:14Z",
+   "completed_at": "2026-10-26T20:26:49Z",
+   "check_suite": {
+    "id": 109488516408
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827058875,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:04Z",
+   "completed_at": "2026-10-26T20:26:13Z",
+   "check_suite": {
+    "id": 109488515363
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827037297,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:01Z",
+   "completed_at": "2026-10-26T20:25:40Z",
+   "check_suite": {
+    "id": 109488500942
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827035572,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:01Z",
+   "completed_at": "2026-10-26T20:35:18Z",
+   "check_suite": {
+    "id": 109488497966
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121827034945,
+   "name": "Dependabot",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-10-26T20:25:01Z",
+   "completed_at": "2026-10-26T20:25:42Z",
+   "check_suite": {
+    "id": 109488498428
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552332938,
+   "name": "CI result",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-10-26T11:42:53Z",
+   "completed_at": "2026-10-26T11:42:57Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552067260,
+   "name": "Build and smoke-test mock IdP image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552067203,
+   "name": "Validate Bicep files",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552067176,
+   "name": "Check Go toolchain consistency",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066999,
+   "name": "Build and test .NET solution",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066972,
+   "name": "Proxy image",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066887,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066861,
+   "name": "Shell script lint",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066818,
+   "name": "Lint workflows",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552066788,
+   "name": "App images",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-10-26T11:42:12Z",
+   "completed_at": "2026-10-26T11:42:11Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  },
+  {
+   "id": 121552064776,
+   "name": "Scan proxy module for reachable vulnerabilities",
+   "status": "completed",
+   "conclusion": "failure",
+   "started_at": "2026-10-26T11:42:15Z",
+   "completed_at": "2026-10-26T11:42:50Z",
+   "check_suite": {
+    "id": 109267715664
+   },
+   "app": {
+    "slug": "github-actions"
+   }
+  }
+ ]
+}

@@ -142,6 +142,10 @@ ALIASES = [
 ]
 
 
+# How a gap reads for a declaration whose value floats to the newest release (skip_reason).
+FLOATS = "which floats to the newest release"
+
+
 @dataclass
 class Result:
     inconsistencies: list[dict[str, Any]] = field(default_factory=list)
@@ -254,6 +258,23 @@ def declared(dep: dict) -> tuple[list[str], str | None]:
     return names, value or dep.get("currentDigest")
 
 
+def declared_value(alias: Alias, manager: str, dep: dict) -> str | None:
+    """The value of Renovate's entry as it declares the alias, whether `check` can compare it
+    or not (`""` when it declares none), or None when no matcher takes the entry or its value
+    floats to the newest release, such as Go `1.x`, which no other version pins down. A value
+    `check` can't compare, such as `${GO_VERSION}-alpine` or a digest alone, is still a
+    declaration of the alias. go.mod's directives other than the one that sets the toolchain
+    are left to the caller, who knows the file's directives."""
+    names, value = declared(dep)
+    matcher = _matcher(alias, manager, dep, names)
+    if matcher is None:
+        return None
+    found = re.fullmatch(matcher.value, value or "")
+    if found is not None and len(_parts(found)) < alias.minimum_parts:
+        return None
+    return value or ""
+
+
 def _matcher(alias: Alias, manager: str, dep: dict, names: list[str]) -> Matcher | None:
     return next((m for m in alias.matchers if m.matches(manager, dep, names)), None)
 
@@ -267,7 +288,7 @@ def skip_reason(value: str | None, *, floats: bool, shape: str | None = None) ->
     if value.startswith("sha256:"):
         return "is pinned by digest only, which has no version to compare"
     if floats:
-        return f"declares {value!r}, which floats to the newest release"
+        return f"declares {value!r}, {FLOATS}"
     if shape:
         return f"declares {value!r}, which isn't {shape}"
     return f"declares {value!r}, which isn't one version"

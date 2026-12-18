@@ -1,7 +1,7 @@
 # How updates are applied
 
 ## Status
-Accepted. Partly superseded by [ADR-0002](ADR-0002-deterministic-decisions-agent-work.md): our own code, not Renovate, selects, applies and delivers updates. The fork, the draft PRs, the credentials and the validation by the subject's CI still stand.
+Accepted. Partly superseded by [ADR-0002](ADR-0002-deterministic-decisions-agent-work.md): our own code, not Renovate, selects, applies and delivers updates. The fork, the credentials and the validation by the subject's CI still stand. Also partly superseded by [ADR-0004](ADR-0004-integrate-on-the-fork-one-release-pr.md): updates are integrated on the fork and reach the subject as one release PR, not a draft PR per unit.
 
 ## Created / Updated
 10-Oct-2026

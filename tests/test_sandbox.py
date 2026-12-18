@@ -88,6 +88,51 @@ def test_the_token_goes_by_name_only(podman):
 
 
 @pytest.mark.parametrize("podman", [True, False])
+def test_a_verification_gets_no_credential_and_the_settings_by_value(podman):
+    argv = args(podman, token=False, settings={"GOTOOLCHAIN": "go1.27.5"})
+    envs = options(argv, "--env")
+    assert TOKEN_ENV not in envs
+    assert not [e for e in envs if e.startswith(TOKEN_ENV)]
+    assert "GOTOOLCHAIN=go1.27.5" in envs
+    # The settings come before the image and the command.
+    assert argv.index("GOTOOLCHAIN=go1.27.5") < argv.index("0" * 64)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {TOKEN_ENV: "x"},
+        {"HTTPS_PROXY": "http://elsewhere"},
+        {"NO_PROXY": "*"},
+        {"GOTOOLCHAIN": "go1.27.5 --privileged"},
+        {"GOTOOLCHAIN": "auto"},
+        {"GOTOOLCHAIN": "path"},
+        {"GOTOOLCHAIN": "go1.27.5+auto"},
+        {"GOTOOLCHAIN": "local+path"},
+        {"GOTOOLCHAIN": "go1.27.5-custom"},
+        {"GITHUB_TOKEN": "ghp_abc"},
+        {"GOPROXY": "direct"},
+        {"GOFLAGS": "-insecure"},
+        {"PATH": "x"},
+        {"GOTOOLCHAIN": "$(id)"},
+        {"GOTOOLCHAIN": ""},
+        {"gotoolchain": "local"},
+        {"GO TOOLCHAIN": "local"},
+    ],
+)
+def test_a_setting_that_isnt_plain_is_refused(settings):
+    with pytest.raises(SandboxError, match="not a setting"):
+        args(settings=settings)
+
+
+def test_a_runtime_without_a_token_has_none(monkeypatch):
+    monkeypatch.setenv("SDLC_GITHUB_TOKEN", "ghp_secret")
+    env = runtime_env(dict(os.environ), None)
+    assert TOKEN_ENV not in env
+    assert "SDLC_GITHUB_TOKEN" not in env
+
+
+@pytest.mark.parametrize("podman", [True, False])
 def test_the_container_is_locked_down(podman):
     argv = args(podman)
     assert options(argv, "--network") == ["sdlc-sandbox-test"]
@@ -156,15 +201,27 @@ def logs_through_run(runtime, container, limit):
     return result.returncode, result.stdout, result.stderr, True
 
 
-def started(monkeypatch, calls, stdout="out", stderr=""):
-    """A Sandbox that believes it is started, with subprocess.run recorded."""
+def started(monkeypatch, calls, stdout="out", stderr="", state=None, returncode=0):
+    """A Sandbox that believes it is started, with the runtime's commands recorded: a run's,
+    and every other but the inspection and removal of a run's container."""
     monkeypatch.setattr(sandbox, "container_runtime", lambda: ("podman", True))
 
+    if state is None:
+        state = f"2026-12-14T10:00:00Z|{returncode}|"
+
     def fake_run(argv, **kwargs):
-        calls.append((argv, kwargs))
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(argv, 0, state, "")
+        if argv[1] != "rm":
+            calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
+    def fake_bounded(argv, env, timeout):
+        calls.append((argv, {"env": env, "timeout": timeout}))
+        return returncode, stdout, stderr
+
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "_bounded_run", fake_bounded)
     monkeypatch.setattr(sandbox, "_read_logs", logs_through_run)
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
@@ -189,6 +246,46 @@ def test_a_run_puts_the_token_in_the_environment_only(monkeypatch, tmp_path):
     assert "1" * 64 in argv
 
 
+def test_the_tools_name_python3_in_the_agent_image(monkeypatch):
+    box = started(monkeypatch, [])
+    box.proxy = Image("localhost/sdlc-proxy:abc", "2" * 64)
+    tools = {t["name"]: t for t in box.tools()}
+    assert tools["python3"] == {
+        "name": "python3",
+        "version": sandbox.PYTHON3_VERSION,
+        "image": f"localhost/sdlc-agent:abc@sha256:{'1' * 64}",
+    }
+    assert tools["go"]["image"] == tools["python3"]["image"]
+
+
+@pytest.mark.parametrize("value", ["local", "go1.27.5", "go1.28rc1", "go1.28.0"])
+def test_gotoolchain_takes_local_or_one_release(value):
+    assert f"GOTOOLCHAIN={value}" in options(args(settings={"GOTOOLCHAIN": value}), "--env")
+
+
+def test_withheld_values_are_redacted_without_reaching_a_container(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls, stdout=f"build: {TOKEN}", stderr=TOKEN)
+    box.withhold([TOKEN, " "])
+    result = box.run(tmp_path, ["go", "build"], token=None)
+    assert result == Result(0, "build: [redacted]", "[redacted]")
+    [(argv, kwargs)] = calls
+    assert TOKEN not in " ".join(argv)
+    assert TOKEN not in kwargs["env"].values()
+
+
+def test_a_verification_run_holds_no_token(monkeypatch, tmp_path):
+    calls = []
+    box = started(monkeypatch, calls)
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    result = box.run(tmp_path, ["go", "version"], token=None, settings={"GOTOOLCHAIN": "local"})
+    assert result == Result(0, "out", "")
+    [(argv, kwargs)] = calls
+    assert TOKEN_ENV not in kwargs["env"]
+    assert TOKEN_ENV not in argv
+    assert "GOTOOLCHAIN=local" in argv
+
+
 def test_a_run_needs_a_token_and_a_started_sandbox(monkeypatch, tmp_path):
     box = started(monkeypatch, [])
     with pytest.raises(SandboxError, match="no Claude token"):
@@ -201,23 +298,93 @@ def test_a_run_needs_a_token_and_a_started_sandbox(monkeypatch, tmp_path):
 def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
     calls = []
     box = started(monkeypatch, calls)
+    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, TOKEN, TOKEN))
 
-    def slow(argv, **kwargs):
+    def recorded(argv, **kwargs):
         calls.append(argv[1:])
-        if argv[1] == "run":
-            raise subprocess.TimeoutExpired(argv, 5, output=TOKEN, stderr=TOKEN)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(sandbox.subprocess, "run", slow)
+    monkeypatch.setattr(sandbox.subprocess, "run", recorded)
     with pytest.raises(SandboxError, match="ran out of time") as raised:
         box.run(tmp_path, ["sleep", "60"], token=TOKEN, timeout=5)
-    # The timeout's output isn't redacted, so the error doesn't lead to it.
-    assert raised.value.__cause__ is None
-    assert raised.value.__context__ is None
-    name = calls[0][calls[0].index("--name") + 1]
-    assert calls[1] == ["rm", "--force", "--volumes", name]
-    # Leaving the sandbox tries again, in case the container outlived the first removal.
-    assert ("container", name) in box._created
+    assert not isinstance(raised.value, sandbox.Lingering)
+    # The timeout's output isn't kept, so the error doesn't lead to it.
+    assert TOKEN not in str(raised.value)
+    [removal] = calls
+    assert removal[:3] == ["rm", "--force", "--volumes"]
+    assert not [c for c in box._created if c[0] == "container"]
+
+
+def test_a_container_that_outlives_its_time_is_lingering(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, "", ""))
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "device busy"),
+    )
+    with pytest.raises(sandbox.Lingering, match="couldn't be removed"):
+        box.run(tmp_path, ["sleep", "60"], token=None, timeout=5)
+    # Leaving the sandbox tries again.
+    assert [c for c in box._created if c[0] == "container"]
+
+
+def test_a_container_that_never_started_couldnt_run(monkeypatch, tmp_path):
+    box = started(
+        monkeypatch,
+        [],
+        stderr="Error: no such image",
+        returncode=125,
+        state="0001-01-01T00:00:00Z|0|",
+    )
+    with pytest.raises(SandboxError, match="couldn't run: Error: no such image"):
+        box.run(tmp_path, ["true"], token=None)
+
+
+def test_a_runtime_error_state_couldnt_run(monkeypatch, tmp_path):
+    box = started(monkeypatch, [], state="2026-12-14T10:00:00Z|0|OCI runtime error")
+    with pytest.raises(SandboxError, match="couldn't run"):
+        box.run(tmp_path, ["true"], token=None)
+
+
+def test_a_runtime_that_failed_after_the_start_is_no_result(monkeypatch, tmp_path):
+    """Docker exits 125 when waiting for a container that started fails: not the command's."""
+    box = started(monkeypatch, [], returncode=125, state="2026-12-14T10:00:00Z|0|")
+    with pytest.raises(SandboxError, match="the runtime exited 125, but the container's command"):
+        box.run(tmp_path, ["make"], token=None)
+
+
+def test_a_container_that_cant_be_inspected_or_removed_is_lingering(monkeypatch, tmp_path):
+    box = started(monkeypatch, [])
+
+    def failing(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "Error: the client crashed")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", failing)
+    with pytest.raises(sandbox.Lingering):
+        box.run(tmp_path, ["make"], token=None)
+    assert [c for c in box._created if c[0] == "container"]
+
+
+def test_a_command_that_prints_a_runtime_error_still_ran(monkeypatch, tmp_path):
+    """Only the container's state says it didn't run: a build can print anything."""
+    box = started(monkeypatch, [], stderr="Error: the runtime failed", returncode=125)
+    assert box.run(tmp_path, ["make"], token=None) == Result(
+        125, "out", "Error: the runtime failed"
+    )
+
+
+def test_a_commands_output_is_kept_to_its_end(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "OUTPUT_BYTES", 1000)
+    script = "i=0; while [ $i -lt 5000 ]; do echo line$i; i=$((i+1)); done; echo last >&2"
+    code, out, err = sandbox._bounded_run(["sh", "-c", script], dict(os.environ), 30)
+    assert code == 0
+    assert len(out) <= 1000 and out.endswith("line4999\n")
+    assert err == "last\n"
+
+
+def test_a_command_out_of_time_has_no_code(tmp_path):
+    assert sandbox._bounded_run(["sleep", "30"], dict(os.environ), 0.5)[0] is None
 
 
 def test_a_failed_start_takes_down_what_it_started(monkeypatch):
@@ -407,7 +574,8 @@ def test_output_that_isnt_utf8_is_decoded_not_fatal(monkeypatch, tmp_path):
     monkeypatch.undo()  # the real subprocess.run, on a runtime that writes stray bytes
     box.runtime = fake_runtime(
         tmp_path,
-        r"""printf 'a\377b\n'; printf 'c\376\n' >&2
+        r"""[ "$1" = inspect ] && { echo '2026-12-14T10:00:00Z|0|'; exit 0; }
+printf 'a\377b\n'; printf 'c\376\n' >&2
 printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "x\377.example:443"\n'
 printf 'NOTICE    Dec 05 10:00:00.000 [7]: Proxying refused on filtered url "ok.example:443"\n'""",
     )
@@ -446,7 +614,10 @@ def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
     monkeypatch.setattr(
         sandbox.subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", f"Error: {TOKEN}"),
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", "no such container"),
+    )
+    monkeypatch.setattr(
+        sandbox, "_bounded_run", lambda argv, env, timeout: (125, "", f"Error: {TOKEN}")
     )
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)
@@ -558,6 +729,13 @@ def test_the_agent_image_uses_the_pinned_versions():
     assert native.GO_IMAGE.split(":")[1].split("-")[0] == sandbox.GO_VERSION.rsplit(".", 1)[0]
     assert f"claude-code-linux-x64-{sandbox.CLAUDE_CODE_VERSION}.tgz" in dockerfile
     assert re.search(r"[0-9a-f]{128}  /tmp/claude-code\.tgz", dockerfile)
+    # python3 and the interpreter's own packages, each at an exact version.
+    # Every package the apt layer adds, each at an exact version, from a fixed snapshot.
+    packages = dict(re.findall(r"^ +([a-z0-9][\w.+-]*)=(\S+) \\$", dockerfile, re.M))
+    assert packages == sandbox.PYTHON3_PACKAGES
+    assert packages["python3"] == sandbox.PYTHON3_VERSION
+    assert re.search(r"^ARG UBUNTU_SNAPSHOT=[0-9]{8}T[0-9]{6}Z$", dockerfile, re.M)
+    assert dockerfile.count('--snapshot "$UBUNTU_SNAPSHOT"') == 2
     for variable in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"):
         assert f"{variable}=1" in dockerfile
     assert "ANTHROPIC" not in dockerfile

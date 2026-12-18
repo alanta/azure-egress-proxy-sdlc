@@ -1,5 +1,7 @@
-"""Deliver a checked change: push its branch to the machine account's fork, and open or update
-its draft PR on the subject (design decision 6).
+"""Deliver to GitHub: push the units' marker branches and the factory's own branches to the
+machine account's fork, open, close and read PRs, and dispatch a workflow there. The release
+PR is built on these in `release`. The per-unit draft PRs of `end-to-end-update` (`ensure_pr`,
+`title`, `body`) are no longer opened by a run (integrated-release).
 
 Only the machine account's token is used, and only at run time. Git gets it from a credential
 helper given with `-c` for github.com only, which reads it from the environment of the one git
@@ -8,18 +10,19 @@ disk or a log. No other process gets it, or any other token (`subject.child_env`
 the token's value taken out before it is recorded.
 
 What may be pushed is checked in code before git runs (`guard`): one commit, to
-`refs/heads/sdlc/<unit>` of the machine account's own fork of the subject, at the fork's URL;
-never the subject itself, and never the fork's default branch. A push replaces the fork's branch
-only as a lease on the head this run read from it, so a branch that moved in the meantime is
-left alone and the push fails.
+`refs/heads/sdlc/<unit>` or one of the factory's own branches of the machine account's own fork
+of the subject, at the fork's URL; never the subject itself, and never the fork's default
+branch. A push replaces the fork's branch only as a lease on the head this run read from it, so
+a branch that moved in the meantime is left alone and the push fails.
 
-PRs are opened on the subject from `<account>:sdlc/<unit>`, always as drafts. An open PR is
-found by that head, and only its title and body are ever changed: delivery never reopens,
-un-drafts, approves or merges a PR. It closes one only after GitHub confirms that the machine
-account opened it, from the unit's branch on its fork, into the base branch, and that it is
-still open at the head the run read (`close_pr`). The body is rendered from the records with
-the reports' escaping, since names, versions and advisories come from upstream, and is cut to
-stay under GitHub's size limit.
+PRs are opened from a branch of the fork, and only their title and body are ever changed:
+delivery never reopens, un-drafts, approves or merges a PR. It closes a PR on the subject only
+after GitHub confirms that the machine account opened it, from the expected branch on its fork,
+into the base branch, and that it is still open at the head the run read (`close_pr`,
+`close_pr_from`). A PR inside the fork is closed only when its head and base are the expected
+branches of the fork (`close_fork_pr`).
+A body is rendered from the records with the reports' escaping, since names, versions and
+advisories come from upstream, and is cut to stay under GitHub's size limit.
 """
 
 import http.client
@@ -70,6 +73,11 @@ _REFSPEC = re.compile(r"^([0-9a-f]{40}):refs/heads/(sdlc/[^\s:]+)$")
 Send = Callable[[str, str, str, dict[str, Any] | None], Response]
 
 
+# The factory's own branches on the fork (integrated-release, design decisions 3, 8 and 10):
+# the integration, the scanned commit it is built on, the prefix under test and the release.
+FACTORY_BRANCHES = ("sdlc/integration", "sdlc/base", "sdlc/trial", "sdlc/release")
+
+
 class DeliveryError(Exception):
     """The push or the PR failed; the message says why. `pr` is the unit's PR, when one exists."""
 
@@ -92,6 +100,10 @@ class CloseFailed(DeliveryError):
     def __init__(self, message: str, commented: bool) -> None:
         super().__init__(message)
         self.commented = commented
+
+
+class WrongAccount(DeliveryError):
+    """The machine token is another account's than the fork's."""
 
 
 class LeaseRefused(DeliveryError):
@@ -222,28 +234,29 @@ def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     return replace(fork, default_branch=default)
 
 
-def actions_off(fork: Fork, token: str, *, send: Send = send) -> None:
-    """Confirm that GitHub Actions is disabled on the fork, so nothing pushed there runs with
-    the fork's token, agent-written code included. Raises DeliveryError when it is enabled, or
-    when GitHub's answer doesn't say."""
-    where = f"{API}/repos/{fork.repository}/actions/permissions"
-    try:
-        answer = _call(send, "GET", where, token)
-    except DeliveryError as error:
-        raise DeliveryError(
-            f"whether Actions is off on {fork.repository} isn't known: {error}"
-        ) from error
-    enabled = answer.get("enabled") if isinstance(answer, dict) else None
-    if enabled is not False:
-        said = "on" if enabled is True else "not known"
-        raise DeliveryError(
-            f"GitHub Actions is {said} on {fork.repository}; nothing is pushed until it is "
-            "disabled, so that what is pushed never runs there with the fork's token."
-        )
+def identity(fork: Fork, token: str, *, send: Send = send) -> tuple[str, str]:
+    """The name and email the factory's commits are made with: the machine account's login and
+    its GitHub noreply address, `<id>+<login>@users.noreply.github.com`, as GitHub gives them
+    for the machine token (GET /user). GitHub links a commit with that address to the account,
+    so a commit the factory pushes counts as the account's, never as an unknown author's.
+    Raises WrongAccount when the token is another account's, and DeliveryError when the answer
+    can't be read."""
+    answer = _call(send, "GET", f"{API}/user", token)
+    if not isinstance(answer, dict):
+        raise DeliveryError("GitHub's answer for the machine token's user isn't an object.")
+    login, number = answer.get("login"), answer.get("id")
+    if not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login):
+        raise DeliveryError("GitHub's answer doesn't give the machine token's login.")
+    if login.casefold() != fork.account.casefold():
+        raise WrongAccount(f"The machine token is {login}'s, not {fork.account}'s.")
+    if type(number) is not int or number < 1:
+        raise DeliveryError("GitHub's answer doesn't give the machine account's id.")
+    return login, f"{number}+{login}@users.noreply.github.com"
 
 
 def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
-    """Refuse any push but one commit to sdlc/<unit> of the verified fork. Raises PushRefused."""
+    """Refuse any push but one commit to sdlc/<unit> or one of the factory's own branches
+    (`FACTORY_BRANCHES`) of the verified fork, never its default branch. Raises PushRefused."""
     owner, _, _ = fork.repository.partition("/")
     if fork.default_branch is None:
         raise PushRefused("the fork hasn't been verified as the machine account's fork")
@@ -260,11 +273,12 @@ def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
     if not match:
         raise PushRefused(f"the refspec {refspec!r} isn't a commit to refs/heads/sdlc/<unit>")
     branch = match.group(2)
-    try:
-        if branch_name(branch.removeprefix("sdlc/")) != branch:
-            raise ValueError(branch)
-    except ValueError as error:
-        raise PushRefused(f"{branch!r} isn't a unit's branch") from error
+    if branch not in FACTORY_BRANCHES:
+        try:
+            if branch_name(branch.removeprefix("sdlc/")) != branch:
+                raise ValueError(branch)
+        except ValueError as error:
+            raise PushRefused(f"{branch!r} isn't a unit's branch or the factory's") from error
     if branch == fork.default_branch:
         raise PushRefused(f"{branch} is the fork's default branch")
     if lease is not None and not COMMIT.match(lease):
@@ -274,15 +288,23 @@ def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
 def push(
     checkout: Path, fork: Fork, unit_name: str, head: str, expected: str | None, token: str
 ) -> None:
-    """Push `head` to sdlc/<unit> on the fork, replacing only `expected`, the fork's head as
-    this run read it (None: the fork must not have the branch). Raises DeliveryError, and
-    LeaseRefused when the fork's branch isn't at `expected` any more.
+    """Push `head` to sdlc/<unit> on the fork, as `push_branch` does."""
+    push_branch(checkout, fork, branch_name(unit_name), head, expected, token)
+
+
+def push_branch(
+    checkout: Path, fork: Fork, branch: str, head: str, expected: str | None, token: str
+) -> None:
+    """Push `head` to a branch of the fork, sdlc/<unit> or one of the factory's own
+    (`FACTORY_BRANCHES`), replacing only `expected`, the fork's head as this run read it
+    (None: the fork must not have the branch). Raises DeliveryError, PushRefused when the
+    guard refuses it, and LeaseRefused when the fork's branch isn't at `expected` any more.
 
     The push doesn't run in the checkout, whose git config a tool run on it could have
     written. It runs in a bare repository made for it, with only the commit fetched into it,
     no configuration but its own, and the credential helper scoped to github.com. The guard
     then checks the URL git itself says it will use."""
-    ref = f"refs/heads/{branch_name(unit_name)}"
+    ref = f"refs/heads/{branch}"
     refspec = f"{head}:{ref}"
     guard(fork, fork.url, refspec, expected)
     with tempfile.TemporaryDirectory(prefix="sdlc-push-") as tmp:
@@ -458,7 +480,14 @@ def open_pr(
 def _open_pr(
     fork: Fork, base: str, unit_name: str, token: str, send: Send
 ) -> dict[str, Any] | None:
-    branch = branch_name(unit_name)
+    return open_pr_from(fork, base, branch_name(unit_name), token, send=send)
+
+
+def open_pr_from(
+    fork: Fork, base: str, branch: str, token: str, *, send: Send = send
+) -> dict[str, Any] | None:
+    """GitHub's answer for the one open PR from the fork's `branch` into `base`, or None when
+    there is none. Raises DeliveryError when the answer doesn't say, or names more than one."""
     head = f"{fork.account}:{branch}"
     query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
     found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
@@ -519,7 +548,21 @@ def close_pr(
     the machine account. The comment isn't posted again when the machine account's closing
     comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
     PR isn't closed, saying whether the closing comment is on it."""
-    branch = branch_name(unit_name)
+    close_pr_from(fork, base, number, branch_name(unit_name), head, comment, token, send=send)
+
+
+def close_pr_from(
+    fork: Fork,
+    base: str,
+    number: int,
+    branch: str,
+    head: str,
+    comment: str,
+    token: str,
+    *,
+    send: Send = send,
+) -> None:
+    """Close PR `number` from the fork's `branch` into `base`, as `close_pr` does."""
     url = f"{API}/repos/{fork.subject}/pulls/{number}"
     pr = _call(send, "GET", url, token)
     why = _not_ours(pr, fork, branch, base, head)
@@ -582,3 +625,120 @@ def _not_ours(pr: Any, fork: Fork, branch: str, base: str, head: str) -> str | N
     if _at(pr, "head", "sha") != head:
         return "its head moved since this run read it"
     return None
+
+
+# The PRs inside the fork, from sdlc/integration or sdlc/trial into sdlc/base, through which
+# the subject's own CI runs on a commit with its paths compared against the scanned commit
+# (integrated-release, design decision 8). They never leave the fork.
+FORK_BASE = "sdlc/base"
+FORK_PR_HEADS = ("sdlc/integration", "sdlc/trial")
+FORK_PR_TITLE = "sdlc: CI of {branch}"
+FORK_PR_BODY = (
+    "The factory's PR inside its fork, so that the subject's CI runs on `{branch}`, compared "
+    "with the scanned commit on `sdlc/base`. It is never merged; nothing here reaches the "
+    "subject."
+)
+
+
+def fork_pr_link(fork: Fork, number: int) -> dict[str, Any]:
+    return {"number": number, "url": f"https://github.com/{fork.repository}/pull/{number}"}
+
+
+def ensure_fork_pr(
+    fork: Fork, head_branch: str, token: str, *, send: Send = send
+) -> tuple[dict[str, Any], str]:
+    """The open PR inside the fork from `head_branch` into `sdlc/base`, opened if there is
+    none, and what was done: opened or unchanged. Only the factory's branches take part, and
+    the PR is opened on the fork, never on the subject. Raises DeliveryError."""
+    if head_branch not in FORK_PR_HEADS:
+        raise DeliveryError(f"{head_branch!r} has no PR inside the fork")
+    if fork.repository.casefold() == fork.subject.casefold():
+        raise DeliveryError("a PR inside the fork asked for on the subject itself")
+    query = urllib.parse.urlencode(
+        {
+            "head": f"{fork.account}:{head_branch}",
+            "base": FORK_BASE,
+            "state": "open",
+            "per_page": 100,
+        }
+    )
+    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    if not isinstance(found, list):
+        raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
+    ours = [pr for pr in found if _inside(pr, fork, head_branch)]
+    if len(ours) > 1:
+        numbers = ", ".join(f"#{_number(pr)}" for pr in ours)
+        raise DeliveryError(
+            f"{fork.repository} has more than one open PR from {head_branch}: {numbers}."
+        )
+    if ours:
+        return fork_pr_link(fork, _number(ours[0])), "unchanged"
+    payload = {
+        "title": FORK_PR_TITLE.format(branch=head_branch),
+        "body": FORK_PR_BODY.format(branch=head_branch),
+        "head": head_branch,
+        "base": FORK_BASE,
+    }
+    url = f"{API}/repos/{fork.repository}/pulls"
+    created = _call(send, "POST", url, token, payload, ok=(201,))
+    if not isinstance(created, dict) or not _inside(created, fork, head_branch):
+        raise DeliveryError(f"GitHub's answer to opening the PR from {head_branch} isn't it.")
+    return fork_pr_link(fork, _number(created)), "opened"
+
+
+def _inside(pr: Any, fork: Fork, head_branch: str) -> bool:
+    """Whether an answer's PR is from the fork's `head_branch` into the fork's `sdlc/base`."""
+    head_repo = _at(pr, "head", "repo", "full_name")
+    base_repo = _at(pr, "base", "repo", "full_name")
+    return (
+        isinstance(pr, dict)
+        and _at(pr, "head", "ref") == head_branch
+        and _at(pr, "base", "ref") == FORK_BASE
+        and isinstance(head_repo, str)
+        and head_repo.casefold() == fork.repository.casefold()
+        and isinstance(base_repo, str)
+        and base_repo.casefold() == fork.repository.casefold()
+    )
+
+
+def dispatch(
+    fork: Fork, workflow: str, ref: str, inputs: dict[str, str], token: str, *, send: Send = send
+) -> None:
+    """Dispatch a workflow of the fork on one of the factory's branches. GitHub answers 204,
+    or 200 where it gives the run's details. Raises DeliveryError."""
+    if ref not in FACTORY_BRANCHES or ref == fork.default_branch:
+        raise DeliveryError(f"a dispatch on {ref!r}, which isn't one of the factory's branches")
+    if fork.repository.casefold() == fork.subject.casefold():
+        raise DeliveryError("a dispatch asked for on the subject itself")
+    name = urllib.parse.quote(workflow, safe="")
+    url = f"{API}/repos/{fork.repository}/actions/workflows/{name}/dispatches"
+    where = f"POST /repos/{fork.repository}/actions/workflows/{name}/dispatches"
+    try:
+        response = send("POST", url, token, {"ref": ref, "inputs": inputs})
+    except OSError as error:
+        reason = getattr(error, "reason", None) or error
+        raise DeliveryError(f"GitHub's API couldn't be reached for {where}: {reason}.") from error
+    except http.client.HTTPException as error:
+        raise DeliveryError(f"GitHub's answer to {where} broke off: {error!r}.") from error
+    if response.status not in (200, 204):
+        raise DeliveryError(f"GitHub answered {response.status} to {where}{_said(response)}.")
+
+
+def close_fork_pr(fork: Fork, head_branch: str, token: str, *, send: Send = send) -> None:
+    """Close the open PR inside the fork from `head_branch` into `sdlc/base`, if there is one,
+    so that a new one starts the subject's CI again. Raises DeliveryError."""
+    if head_branch not in FORK_PR_HEADS:
+        raise DeliveryError(f"{head_branch!r} has no PR inside the fork")
+    query = urllib.parse.urlencode(
+        {"head": f"{fork.account}:{head_branch}", "base": FORK_BASE, "state": "open"}
+    )
+    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    if not isinstance(found, list):
+        raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
+    for pr in found:
+        if not _inside(pr, fork, head_branch):
+            continue
+        url = f"{API}/repos/{fork.repository}/pulls/{_number(pr)}"
+        closed = _call(send, "PATCH", url, token, {"state": "closed"})
+        if not isinstance(closed, dict) or closed.get("state") != "closed":
+            raise DeliveryError(f"GitHub didn't close PR #{_number(pr)} inside the fork.")

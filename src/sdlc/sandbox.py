@@ -12,6 +12,8 @@ A sandbox is two networks and the proxy:
 The agent's container gets the proxy in every proxy variable, and one credential: the Claude
 token, as `CLAUDE_CODE_OAUTH_TOKEN`, passed by name so its value is never on a command line.
 Nothing else of the host's environment, no GitHub token and no `ANTHROPIC_API_KEY` reach it.
+A verification's container (design decision 6) gets no credential at all, not even that one.
+Either may be given plain settings that the code chose, such as `GOTOOLCHAIN`, by value.
 It resolves no names: the internal network's DNS server doesn't forward, and the proxy
 resolves the allowlisted hosts. Its /etc/hosts is a fixed file that names only localhost, so
 nothing of the host's own /etc/hosts reaches it. Its only other mount is the workspace: a
@@ -59,6 +61,26 @@ from sdlc.subject import SubjectError, _git, child_env
 CLAUDE_CODE_VERSION = "2.1.336"
 GO_VERSION = "1.27.4"
 DOTNET_SDK_VERSION = "10.0.404"
+# What the agent image's apt layer adds or upgrades, each at the exact version its Dockerfile
+# pins from the Ubuntu snapshot. The record names python3 and the interpreter's package, which
+# security updates move while python3 stays.
+PYTHON3_PACKAGES = {
+    "python3": "3.12.3-0ubuntu2.1",
+    "python3-minimal": "3.12.3-0ubuntu2.1",
+    "libpython3-stdlib": "3.12.3-0ubuntu2.1",
+    "python3.12": "3.12.3-1ubuntu0.18",
+    "python3.12-minimal": "3.12.3-1ubuntu0.18",
+    "libpython3.12-minimal": "3.12.3-1ubuntu0.18",
+    "libpython3.12-stdlib": "3.12.3-1ubuntu0.18",
+    "libexpat1": "2.6.1-2ubuntu0.9",
+    "libreadline8t64": "8.2-4build1",
+    "libsqlite3-0": "3.45.1-1ubuntu2.12",
+    "media-types": "10.1.0",
+    "netbase": "6.4",
+    "readline-common": "8.2-4build1",
+}
+PYTHON3_VERSION = PYTHON3_PACKAGES["python3"]
+PYTHON3_INTERPRETER = "python3.12"
 TINYPROXY_VERSION = "1.11.3"
 
 AGENT = "agent"
@@ -103,6 +125,12 @@ UNKNOWN_HOST = "[unknown host]"
 # Files that steer the host's git when copied into a checkout: never copied back.
 GIT_STEERING = frozenset({".gitattributes", ".gitmodules", ".lfsconfig"})
 HOSTS = "127.0.0.1 localhost\n::1 localhost\n"
+# The settings the code may pass to a container by value, each with the values it may take:
+# nothing else, so never a credential or a variable the sandbox or the image sets. GOTOOLCHAIN
+# is `local` or one exact release, never `auto`, `path` or a `+` form that switches further.
+SETTINGS = {
+    "GOTOOLCHAIN": re.compile(r"local|go1\.[0-9]{1,4}(?:\.[0-9]{1,4}|(?:alpha|beta|rc)[0-9]{1,4})"),
+}
 # A host name or IPv4 address, optionally with a port: what `refused` may report.
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
@@ -112,6 +140,11 @@ URL = re.compile(r"(?i)http://([^/@?#\s]+)(?:[/?#]|$)")
 
 class SandboxError(Exception):
     """The sandbox couldn't be built, started, used or taken down."""
+
+
+class Lingering(SandboxError):
+    """A container of a run may still be running, with the workspace mounted: nothing more
+    should be done with that workspace."""
 
 
 class UnreadableWorkspace(SandboxError):
@@ -277,12 +310,21 @@ def ensure_image(runtime: str, name: str) -> Image:
     return Image(tag, image_id)
 
 
-def runtime_env(environ: dict[str, str], token: str) -> dict[str, str]:
-    """The environment of the runtime's own process: ours without credentials, plus the token
-    under the one name the container is given."""
+def runtime_env(environ: dict[str, str], token: str | None) -> dict[str, str]:
+    """The environment of the runtime's own process: ours without credentials, plus the token,
+    when there is one, under the one name the container is given."""
     env = child_env(environ)
-    env[TOKEN_ENV] = token
+    if token is not None:
+        env[TOKEN_ENV] = token
     return env
+
+
+def check_settings(settings: dict[str, str]) -> None:
+    """Refuse a setting that isn't one the sandbox passes on, with a value it may take."""
+    for name, value in settings.items():
+        allowed = SETTINGS.get(name)
+        if allowed is None or not isinstance(value, str) or not allowed.fullmatch(value):
+            raise SandboxError(f"not a setting the sandbox passes on: {str(name)[:64]!r}")
 
 
 def run_args(
@@ -298,13 +340,22 @@ def run_args(
     command: list[str],
     uid: int,
     gid: int,
+    token: bool = True,
+    settings: dict[str, str] | None = None,
+    directory: str = ".",
+    home: str | None = None,
 ) -> list[str]:
     """The command line that runs a command in the agent's container.
 
-    It holds no secret: the token goes by name, from the runtime's environment. `hosts` is
-    the file that becomes the container's /etc/hosts.
+    It holds no secret: the token goes by name, from the runtime's environment, and only when
+    `token` says so. `settings` are plain values the code chose. `hosts` is the file that
+    becomes the container's /etc/hosts. `directory` is where the command runs, inside the
+    workspace; `home` a volume of the sandbox's own for the home directory, else a fresh one.
     """
-    args = [runtime, "run", "--rm", "--name", name, "--label", LABEL]
+    check_settings(settings or {})
+    workdir = WORK if directory == "." else f"{WORK}/{_inside_workspace(directory)}"
+    # Not removed on exit: whether it started is read from its state before it is removed.
+    args = [runtime, "run", "--name", name, "--label", LABEL]
     # The internal network's DNS server doesn't forward: podman's aardvark serves only the
     # network's container names for an `--internal` network. Under podman, resolv.conf
     # still names that server; the flag is there in case a runtime's server would forward.
@@ -322,8 +373,13 @@ def run_args(
     # A read-only root; the home directory, which holds every cache, is a fresh volume that
     # goes with the container, and /tmp is memory. Builds and tests run binaries from both.
     args += ["--read-only", "--tmpfs", f"{CONTAINER_TMP}:rw,exec,nosuid,nodev,mode=1777"]
-    args += ["--mount", f"type=volume,destination={HOME}"]
-    args += ["--volume", f"{workspace}:{WORK}:Z", "--workdir", WORK]
+    if home is None:
+        args += ["--mount", f"type=volume,destination={HOME}"]
+    else:
+        if not re.fullmatch(r"sdlc-home-[0-9a-f]{8}-[0-9]{1,6}", home):
+            raise SandboxError("not a home volume of the sandbox")
+        args += ["--mount", f"type=volume,source={home},destination={HOME}"]
+    args += ["--volume", f"{workspace}:{WORK}:Z", "--workdir", workdir]
     # The image's /etc/hosts is empty, and then not even localhost resolves for Go. A fixed
     # file names only localhost. Both runtimes leave a mounted /etc/hosts alone: podman
     # doesn't write into it, and docker doesn't mount its own file over it.
@@ -331,8 +387,23 @@ def run_args(
     for variable in PROXY_VARIABLES:
         args += ["--env", f"{variable}={proxy_url}"]
     args += ["--env", f"NO_PROXY={NO_PROXY}", "--env", f"no_proxy={NO_PROXY}"]
-    args += ["--env", TOKEN_ENV]
+    for name, value in sorted((settings or {}).items()):
+        args += ["--env", f"{name}={value}"]
+    if token:
+        args += ["--env", TOKEN_ENV]
     return [*args, image, *command]
+
+
+def _inside_workspace(directory: str) -> str:
+    """A directory relative to the workspace's root, refused when it could leave it."""
+    parts = directory.split("/")
+    if (
+        not directory
+        or len(directory) > 500
+        or not all(re.fullmatch(r"[A-Za-z0-9._+@-]+", p) and p not in (".", "..") for p in parts)
+    ):
+        raise SandboxError(f"not a directory of the workspace: {directory[:80]!r}")
+    return directory
 
 
 @contextmanager
@@ -459,7 +530,10 @@ class Sandbox:
     def _stop(self) -> list[str]:
         problems = []
         for kind, name in reversed(self._created):
-            command = _remove(name) if kind == "container" else ["network", "rm", name]
+            command = {
+                "container": _remove(name),
+                "volume": ["volume", "rm", "--force", name],
+            }.get(kind, ["network", "rm", name])
             result = _call(self.runtime, *command, check=False)
             if result.returncode != 0 and not _absent(result.stderr):
                 problems.append(f"{kind} {name}: {_last_line(result.stderr)}")
@@ -470,18 +544,30 @@ class Sandbox:
         return problems
 
     def run(
-        self, workspace: Path, command: list[str], *, token: str, timeout: float | None = None
+        self,
+        workspace: Path,
+        command: list[str],
+        *,
+        token: str | None,
+        timeout: float | None = None,
+        settings: dict[str, str] | None = None,
+        directory: str = ".",
+        home: str | None = None,
     ) -> Result:
         """Run a command in a fresh agent container on the workspace, and return what it did.
 
-        A non-zero exit is a result, not an error; a container that couldn't run or ran out
-        of time is a SandboxError, which carries none of the container's output.
+        With `token` None, as for verification, the container gets no credential at all.
+        `settings` are plain values the code chose, such as `GOTOOLCHAIN`. A non-zero exit is
+        a result, not an error; a container that couldn't run or ran out of time is a
+        SandboxError, which carries none of the container's output.
         """
         if self.agent is None or not self.proxy_url:
             raise SandboxError("the sandbox isn't started")
-        if not token.strip():
+        if token is not None and not token.strip():
             raise SandboxError("no Claude token for the sandbox")
-        self._secrets.update({token, token.strip()})
+        check_settings(settings or {})
+        if token is not None:
+            self._secrets.update({token, token.strip()})
         self._runs += 1
         name = f"sdlc-agent-{self._suffix}-{self._runs}"
         args = run_args(
@@ -496,34 +582,72 @@ class Sandbox:
             command=command,
             uid=os.getuid(),
             gid=os.getgid(),
+            token=token is not None,
+            settings=settings,
+            directory=directory,
+            home=home,
         )
         self._created.append(("container", name))
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed command; values are data
-                args,
-                env=runtime_env(dict(os.environ), token),
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            result = None  # its output isn't redacted: raised outside, it isn't the context
-        except OSError as error:
-            raise SandboxError(f"the container runtime couldn't start: {error}") from error
-        if result is None:
-            _call(self.runtime, *_remove(name), check=False)
+        returncode, out, err = _bounded_run(args, runtime_env(dict(os.environ), token), timeout)
+        if returncode is None:
+            # Its output isn't kept: it isn't redacted.
+            if not self._remove(name):
+                raise Lingering(
+                    f"the sandbox ran out of time after {timeout} seconds, and its container "
+                    "couldn't be removed"
+                )
             raise SandboxError(f"the sandbox ran out of time after {timeout} seconds")
-        # The container removed itself. One that may still run, after a timeout or an
-        # interruption, stays on the list, so leaving the sandbox removes it.
-        self._created.remove(("container", name))
-        stdout = redact(result.stdout, self._secrets)
-        stderr = redact(result.stderr, self._secrets)
-        if result.returncode in (125, 126, 127) and _runtime_failed(stderr):
-            # The agent can write this line too: it is untrusted, if redacted, text.
+        # Whether the command ran, and how it exited, is the container's state, never its
+        # output, which the command writes: a build can print a runtime's error line and exit
+        # 125 too. The error goes last: its text can hold anything.
+        state = _call(
+            self.runtime,
+            "inspect",
+            "--format",
+            "{{.State.StartedAt}}|{{.State.ExitCode}}|{{.State.Error}}",
+            name,
+            check=False,
+        )
+        started, _, rest = state.stdout.strip().partition("|")
+        exit_code, _, error = rest.partition("|")
+        # A container that couldn't be removed may still run, whatever its state said: it
+        # still has the workspace mounted.
+        if not self._remove(name):
+            raise Lingering("the agent's container couldn't be removed")
+        stdout, stderr = redact(out, self._secrets), redact(err, self._secrets)
+        if state.returncode != 0 or not started or started.startswith("0001-01-01") or error:
+            # The runtime's error line, which only the runtime wrote: the command never ran.
             raise SandboxError(f"the agent's container couldn't run: {_last_line(stderr)}")
-        return Result(result.returncode, stdout, stderr)
+        if exit_code != str(returncode):
+            # The runtime failed after the command started, such as while waiting for it.
+            raise SandboxError(
+                f"the runtime exited {returncode}, but the container's command "
+                f"{'exited ' + exit_code[:12] if exit_code else 'has no exit code'}"
+            )
+        return Result(returncode, stdout, stderr)
+
+    def _remove(self, name: str) -> bool:
+        """Remove a container of a run; one that can't be removed stays on the list, so
+        leaving the sandbox tries again."""
+        result = _call(self.runtime, *_remove(name), check=False)
+        if result.returncode != 0 and not _absent(result.stderr):
+            return False
+        self._created.remove(("container", name))
+        return True
+
+    def volume(self) -> str:
+        """A volume of the sandbox's own, which containers can share as their home directory,
+        as a verification's commands do; removed with the sandbox."""
+        self._runs += 1
+        name = f"sdlc-home-{self._suffix}-{self._runs}"
+        self._created.append(("volume", name))
+        _call(self.runtime, "volume", "create", "--label", LABEL, name, what="create a volume")
+        return name
+
+    def withhold(self, values: Iterable[str]) -> None:
+        """Redact these values too from everything the sandbox returns, without giving them to
+        any container: the tokens of an agent step whose tree a verification builds."""
+        self._secrets.update(v for value in values for v in (value, value.strip()) if v.strip())
 
     def proxy_log(self) -> str:
         """The proxy's log, redacted, up to PROXY_LOG_BYTES of each stream. The requests in it
@@ -566,6 +690,12 @@ class Sandbox:
             {"name": "claude-code", "version": CLAUDE_CODE_VERSION, "image": self.agent.pinned},
             {"name": "go", "version": GO_VERSION, "image": self.agent.pinned},
             {"name": "dotnet-sdk", "version": DOTNET_SDK_VERSION, "image": self.agent.pinned},
+            {"name": "python3", "version": PYTHON3_VERSION, "image": self.agent.pinned},
+            {
+                "name": PYTHON3_INTERPRETER,
+                "version": PYTHON3_PACKAGES[PYTHON3_INTERPRETER],
+                "image": self.agent.pinned,
+            },
             {"name": "tinyproxy", "version": TINYPROXY_VERSION, "image": self.proxy.pinned},
         ]
 
@@ -631,6 +761,53 @@ def _read_logs(runtime: str, container: str, limit: int) -> tuple[int, str, str,
     return code, decoded[0], decoded[1], not cut.is_set()
 
 
+# How much of each of a command's output streams is kept: the end of it. A command in the
+# sandbox runs code an agent or a package wrote, which can print without end.
+OUTPUT_BYTES = 5 * 1024 * 1024
+
+
+def _bounded_run(
+    args: list[str], env: dict[str, str], timeout: float | None
+) -> tuple[int | None, str, str]:
+    """Run the runtime's command: its exit code, None when it ran out of time, and the last
+    OUTPUT_BYTES of its stdout and stderr, decoded with errors replaced."""
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed command; values are data
+            args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+    except OSError as error:
+        raise SandboxError(f"the container runtime couldn't start: {error}") from error
+    kept: dict[str, bytes] = {}
+
+    def drain(name: str, stream: IO[bytes]) -> None:
+        tail = bytearray()
+        while chunk := stream.read(65536):
+            tail += chunk
+            if len(tail) > 2 * OUTPUT_BYTES:
+                del tail[:-OUTPUT_BYTES]
+        kept[name] = bytes(tail[-OUTPUT_BYTES:])
+
+    assert process.stdout is not None and process.stderr is not None  # noqa: S101 - PIPEs
+    threads = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        returncode: int | None = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        returncode = None
+    for thread in threads:
+        thread.join()
+    process.stdout.close()
+    process.stderr.close()
+    decoded = [kept.get(n, b"").decode("utf-8", errors="replace") for n in ("stdout", "stderr")]
+    return returncode, decoded[0], decoded[1]
+
+
 def _remove(container: str) -> list[str]:
     """Remove a container, with its anonymous volumes: the home directory holds the agent's
     caches. Docker and podman both take `--volumes`."""
@@ -648,8 +825,3 @@ def _last_line(output: str) -> str:
 
 def _absent(stderr: str) -> bool:
     return bool(re.search(r"no such|not found|no container|unknown network", stderr, re.I))
-
-
-def _runtime_failed(stderr: str) -> bool:
-    """Whether a 125-127 exit came from the runtime rather than the command in the container."""
-    return bool(re.search(r"^(Error|docker:)", stderr, re.MULTILINE))

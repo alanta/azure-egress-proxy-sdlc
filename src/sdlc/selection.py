@@ -10,7 +10,8 @@ It returns a JSON-serialisable section for the record, in a stable order:
 - `date`: the scan's date, which the batch window and release ages are measured against;
 - `defaults`: the batch window and minimum release age in use;
 - `batch_window`: whether the window is open on that date, and when the next one opens;
-- `units`: what to prepare, each with its name, reasons, targets, breaking mark and evidence;
+- `units`: what to prepare, in order, each with its name, position, reasons, targets, breaking
+  mark, scopes and evidence;
 - `not_prepared`: every reason that didn't become a unit, and why.
 
 Only in-scope candidates are ever targets, whatever the reason, so the policy's holds always
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sdlc import lifecycle, native, osv
+from sdlc import lifecycle, native, osv, pseudo, scope
 from sdlc.policy import Policy
 
 # The batch window: these days of every month, inclusive. It starts on the first, so the next
@@ -49,7 +50,17 @@ NO_CANDIDATE = "no_candidate"  # there is a fix, but no candidate reaches it
 EARLY_WARNING = "early_warning"  # a line is ending, but no in-scope candidate leaves it
 NOT_EVALUATED = "not_evaluated"  # data the decision needs is missing
 WAITING = "waiting"  # a batch update too young for this window
-KINDS = (FIX_HELD, NO_ROUTE, NO_CANDIDATE, EARLY_WARNING, NOT_EVALUATED, WAITING)
+RESERVED_NAME = "reserved_name"  # the unit would take a name the factory keeps for itself
+KINDS = (FIX_HELD, NO_ROUTE, NO_CANDIDATE, EARLY_WARNING, NOT_EVALUATED, WAITING, RESERVED_NAME)
+# The names the factory uses for its own branches on the fork, `sdlc/<name>`, which no unit
+# may take, since a unit's markers go to `sdlc/<unit>` (integrated-release, design decisions 3,
+# 8, 9 and 10). `integration` also names the integration's repair group on its branch.
+RESERVED = {
+    "integration": "the integration branch and its repair",
+    "base": "the fork's copy of the scanned commit",
+    "trial": "the branch that tests a prefix of the integration",
+    "release": "the release PR's branch",
+}
 
 # The fields that identify a report of something not prepared, where a unit names it.
 REPORT_REFERENCE = ("kind", "dependency", "advisory", "advisories", "alert", "held_by")
@@ -76,7 +87,8 @@ class SelectionError(Exception):
 @dataclass
 class _Fix:
     """A declaration's security fix: its advisories, and the in-scope candidates that reach
-    the fix of every one of them, smallest first."""
+    the fix of every one of them: tagged releases before Go pseudo-versions, then smallest
+    first."""
 
     advisories: list[dict[str, Any]]
     reaching: list[dict[str, Any]]
@@ -90,8 +102,13 @@ class _Fix:
         return {c["version"] for c in self.reaching}
 
 
-def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any]:
-    """The units to prepare for the scanned revision, and what can't be prepared.
+def select(
+    record: dict[str, Any], policy: Policy, today: date, *, scanned: date | None = None
+) -> dict[str, Any]:
+    """The units to prepare for the scanned revision, and what can't be prepared, as on
+    `today`. Given the scan's own date, `scanned`, for a `today` that stands in for it
+    (`sdlc prepare --date`), release ages are measured against the earlier of the two, so that
+    another date moves the batch window but never makes a release old enough sooner.
 
     The policy's holds and groups are read from the record, where the scan recorded them per
     candidate, so the policy is only checked to be the one the record names.
@@ -107,15 +124,22 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
 
     not_prepared: list[dict[str, Any]] = []
     fixes = _security_fixes(record, entries, candidates, not_prepared)
+    scopes = scope.scopes(record["inventory"], record["gaps"])
     # A lifecycle unit takes over the security fixes of its dependencies, so it goes first.
-    units = _lifecycle_units(record, entries, candidates, fixes, today, not_prepared)
-    units += _security_units(fixes, entries, today)
+    aged = today if scanned is None else min(today, scanned)
+    units = _lifecycle_units(record, entries, candidates, fixes, aged, not_prepared)
+    units += _security_units(fixes, entries, aged)
+    units = _merged(units, scopes)
     in_units = {t["dependency"] for unit in units for t in unit["targets"]}
     # A security reason that is only reported doesn't keep its dependency out of the batch,
     # but its batch unit names the report.
     open_reports = [r for r in not_prepared if r["reason"] == SECURITY and "dependency" in r]
-    units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared)
-    units = _named(units)
+    units += _batch_units(entries, candidates, in_units, open_reports, today, not_prepared, aged)
+    units = sorted(_reserved(_named(units, scopes), not_prepared), key=_order)
+    units = [
+        {"name": u["name"], "position": i + 1} | {k: v for k, v in u.items() if k != "name"}
+        for i, u in enumerate(units)
+    ]
 
     return {
         "date": today.isoformat(),
@@ -127,7 +151,7 @@ def select(record: dict[str, Any], policy: Policy, today: date) -> dict[str, Any
             "minimum_release_age_days": MINIMUM_RELEASE_AGE_DAYS,
         },
         "batch_window": batch_window(today),
-        "units": sorted(units, key=lambda u: (REASONS.index(u["reasons"][0]), u["name"])),
+        "units": units,
         "not_prepared": sorted(not_prepared, key=_report_order),
     }
 
@@ -227,7 +251,7 @@ def _security_fixes(
                 and c["update_type"] != "digest"
                 and c["version"] in common
             ),
-            key=_size,
+            key=lambda c: _fix_order(entries[dep_id], c),
         )
         if reaching:
             fixes[dep_id] = _Fix(advisories, reaching)
@@ -449,7 +473,8 @@ def _leaving(
             f"of {entry['name']} is {lookup['state']}. {lookup['reason']}",
         }
     held, left, leaves_all = [], set(), False
-    for candidate in sorted(candidates, key=_size):
+    # Smallest first, with a tagged release before a Go pseudo-version, as for a fix alone.
+    for candidate in sorted(candidates, key=lambda c: _fix_order(entry, c)):
         if candidate["update_type"] == "digest":
             continue
         found = [
@@ -524,6 +549,7 @@ def _batch_units(
     open_reports: list[dict[str, Any]],
     today: date,
     not_prepared: list[dict[str, Any]],
+    aged: date | None = None,
 ) -> list[dict[str, Any]]:
     """Inside the batch window, every other dependency's newest in-scope candidate, if it is
     old enough, in units by the group the scan recorded for it.
@@ -539,6 +565,7 @@ def _batch_units(
     window = batch_window(today)
     if not window["open"]:
         return []
+    aged = today if aged is None else aged  # what release ages are measured against
     batched: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for dep_id in sorted(candidates):
         if dep_id in in_units:
@@ -547,7 +574,7 @@ def _batch_units(
         if not in_scope:
             continue
         newest = max(in_scope, key=_newness)
-        age = _age(newest, today)
+        age = _age(newest, aged)
         if age is not None and age < MINIMUM_RELEASE_AGE_DAYS:
             ready = datetime.fromisoformat(newest["released_at"]).astimezone(UTC).date()
             ready += timedelta(days=MINIMUM_RELEASE_AGE_DAYS)
@@ -567,7 +594,7 @@ def _batch_units(
             continue
         entry = entries[dep_id]
         key = ("group", newest["group"]) if "group" in newest else ("package", *_package(entry))
-        batched.setdefault(key, []).append(_target(newest, entry, today))
+        batched.setdefault(key, []).append(_target(newest, entry, aged))
 
     units = []
     for key, batch in batched.items():
@@ -604,23 +631,137 @@ def _batch_units(
     return units
 
 
-def _named(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _scopes(unit: dict[str, Any], scopes: dict[str, scope.Scope | None]) -> list[scope.Scope]:
+    """The scopes of a unit's targets, sorted."""
+    return sorted({s for t in unit["targets"] if (s := scopes[t["dependency"]]) is not None})
+
+
+def _reserved(
+    units: list[dict[str, Any]], not_prepared: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The units, less any that would take a reserved name, each reported instead.
+
+    Only a policy group can be named so: every other unit's name starts with its reason or
+    holds its ecosystem and scope joined by a dash. Its updates stay unprepared until the
+    group is renamed.
+    """
+    kept = []
+    for unit in units:
+        name = unit["name"]
+        if name not in RESERVED:
+            kept.append(unit)
+            continue
+        group = unit["subject"].get("group")
+        if group is None:
+            raise AssertionError(f"a unit that isn't a policy group named {name}: {unit}")
+        not_prepared.append(
+            {
+                "kind": RESERVED_NAME,
+                "reason": min(unit["reasons"], key=REASONS.index),
+                "dependencies": [t["dependency"] for t in unit["targets"]],
+                "detail": f"The policy's group {group} would be a unit named {name}, a name "
+                f"reserved for {RESERVED[name]}, sdlc/{name}, so it can't be prepared. Rename "
+                "the group in the policy.",
+            }
+        )
+    return kept
+
+
+def _order(unit: dict[str, Any]) -> tuple[int, str]:
+    """A unit's place: by its most urgent reason, then by name. A lifecycle unit that carries
+    a security fix lists lifecycle first, as its subject is a line, but ranks as security."""
+    return min(REASONS.index(r) for r in unit["reasons"]), unit["name"]
+
+
+def _merged(
+    units: list[dict[str, Any]], scopes: dict[str, scope.Scope | None]
+) -> list[dict[str, Any]]:
+    """Security and lifecycle units whose targets share a scope, transitively, as one unit
+    named after its first scope (design decision 1).
+
+    A unit with a scope takes the scope's name even when nothing merges with it, so that its
+    name stays the same when a second reason arrives. It takes every target, reason and piece
+    of evidence of its parts; targets can't clash, since each dependency is in one unit
+    already. A unit without a scope stays as it is.
+    """
+    # Union-find over the units, joined through the scopes they share.
+    parent = list(range(len(units)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: dict[scope.Scope, int] = {}
+    for i, unit in enumerate(units):
+        for found in _scopes(unit, scopes):
+            if found in owner:
+                parent[root(i)] = root(owner[found])
+            else:
+                owner[found] = i
+    groups: dict[int, list[dict[str, Any]]] = {}
+    kept = []
+    for i, unit in enumerate(units):
+        if _scopes(unit, scopes):
+            groups.setdefault(root(i), []).append(unit)
+        else:
+            kept.append(unit)
+    for parts in groups.values():
+        first = min(s for part in parts for s in _scopes(part, scopes))
+        reasons = {r for part in parts for r in part["reasons"]}
+        keys = {k for part in parts for k in part["evidence"]}
+        if not keys <= {"advisories", "lifecycle"}:
+            raise AssertionError(f"evidence a merged unit can't carry yet: {sorted(keys)}")
+        advisories = [a for part in parts for a in part["evidence"].get("advisories", [])]
+        lines = {
+            (e["product"], e["line"]): e
+            for part in parts
+            for e in part["evidence"].get("lifecycle", [])
+        }
+        evidence: dict[str, Any] = {}
+        if advisories:
+            evidence["advisories"] = sorted(
+                advisories, key=lambda a: (a["dependency"], a["advisory"])
+            )
+        if lines:
+            evidence["lifecycle"] = [lines[key] for key in sorted(lines)]
+        kept.append(
+            {
+                "name": scope.name(first),
+                "reasons": sorted(reasons, key=REASONS.index),
+                "subject": {"scope": scope.as_record(first)},
+                "targets": sorted(
+                    (t for part in parts for t in part["targets"]),
+                    key=lambda t: t["dependency"],
+                ),
+                "evidence": evidence,
+            }
+        )
+    return kept
+
+
+def _named(
+    units: list[dict[str, Any]], scopes: dict[str, scope.Scope | None]
+) -> list[dict[str, Any]]:
     """Each unit with a name safe for a branch, and its breaking mark.
 
     A name comes only from the unit's reason and its group, package or line, never from its
     targets, so the same unit keeps its name across scans. Two units whose names end up the
     same once made safe, such as a group named after a package, both get a suffix from
     their own reason and subject, and are marked as such, rather than one taking the other's
-    name.
+    name. A unit named after its scope is the exception: it keeps the scope's name, which
+    says where it applies, so it stays the same while other units come and go.
     """
     names: dict[str, list[dict[str, Any]]] = {}
     for unit in units:
         names.setdefault(branch_name(unit["name"]), []).append(unit)
     named = []
     for name, same in names.items():
+        scoped = [u for u in same if "scope" in u["subject"]]
         for unit in same:
             finished = {"name": name, "reasons": unit["reasons"], "subject": unit["subject"]}
-            if len(same) > 1:
+            if len(same) > 1 and not (len(scoped) == 1 and unit is scoped[0]):
                 # Rare; a colliding name changes again when the other unit goes away.
                 identity = json.dumps([unit["reasons"][0], unit["subject"]], sort_keys=True)
                 finished["name"] = branch_name(f"{unit['name']}-{_digest(identity)}")
@@ -629,7 +770,14 @@ def _named(units: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finished["breaking"] = LIFECYCLE in unit["reasons"] or any(
                 t["update_type"] == "major" for t in unit["targets"]
             )
-            named.append(finished | {"targets": unit["targets"], "evidence": unit["evidence"]})
+            named.append(
+                finished
+                | {
+                    "targets": unit["targets"],
+                    "scopes": [scope.as_record(s) for s in _scopes(unit, scopes)],
+                    "evidence": unit["evidence"],
+                }
+            )
     return named
 
 
@@ -691,6 +839,8 @@ def _target(candidate: dict[str, Any], entry: dict[str, Any], today: date) -> di
         "version": candidate["version"],
         "update_type": candidate["update_type"],
     }
+    if pseudo.of_go_module(entry, candidate["version"]):
+        target["pseudo_version"] = True
     age = _age(candidate, today)
     if age is not None:
         target["released_at"] = candidate["released_at"]
@@ -727,6 +877,12 @@ def _size(candidate: dict[str, Any]) -> tuple:
     version last, as the scan orders fix_reached_by."""
     version = osv.version_order(candidate["version"])
     return SIZES.index(candidate["update_type"]), version is None, version or ()
+
+
+def _fix_order(entry: dict[str, Any], candidate: dict[str, Any]) -> tuple:
+    """Among candidates that reach a fix: a tagged release before a Go pseudo-version, which
+    pins a commit, then the smallest (design decision 2)."""
+    return pseudo.of_go_module(entry, candidate["version"]), *_size(candidate)
 
 
 def _newness(candidate: dict[str, Any]) -> tuple:

@@ -9,11 +9,10 @@ import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from sdlc import (
-    closing,
     consistency,
     coverage,
     deliver,
@@ -26,10 +25,11 @@ from sdlc import (
     policy,
     renovate,
     selection,
+    verify_policy,
 )
 from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
-from sdlc.prepare_record import SCHEMA_VERSION as PREPARE_SCHEMA_VERSION
+from sdlc.prepare import RECORD_VERSION as PREPARE_SCHEMA_VERSION
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.prepare_report import render as render_prepare
 from sdlc.record import SCHEMA_VERSION, assembled_problems
@@ -76,12 +76,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     prepare = commands.add_parser(
         "prepare",
-        help="Scan, then prepare the selected updates as draft PRs from the machine account.",
+        help="Scan, then integrate the selected updates on the machine account's fork and "
+        "open one release PR once they are releasable.",
         description=(
-            "Run the scan exactly as `sdlc scan` does, then prepare the units it selected: "
-            "apply each routine unit, give each breaking unit to the agent in its sandbox, "
-            "check the change, push its branch sdlc/<unit> to the machine account's fork, and "
-            "open or update its draft PR on the subject. "
+            "Run the scan exactly as `sdlc scan` does, then integrate the units it selected, "
+            "in order, on sdlc/integration on the machine account's fork: apply each routine "
+            "unit, give each breaking unit to the agent in its sandbox, check and verify each "
+            "change on the units before it. Run the subject's CI and a release dry run on the "
+            "fork, and once the integration is releasable, push it to sdlc/release and open or "
+            "update one release PR on the subject. "
             "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
             f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
             f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
@@ -90,6 +93,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
         prepare.add_argument(name, **option, help=scan_help[name])
     prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
+    prepare.add_argument(
+        "--trial-verify",
+        type=Path,
+        help="Verification policy to use instead of the subject's "
+        f"{verify_policy.POLICY_PATH} at the scanned commit (JSON5).",
+    )
     prepare.add_argument("--out", type=Path, default=Path("runs"), help=scan_help["--out"])
     prepare.add_argument(
         "--fork-account",
@@ -114,6 +123,13 @@ def build_parser() -> argparse.ArgumentParser:
         f"selection's order (default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a "
         "later run.",
     )
+    prepare.add_argument(
+        "--date",
+        type=_date,
+        metavar="YYYY-MM-DD",
+        help="Select as on this date instead of the scan's, such as inside a batch window on a "
+        "scratch repository (default: the scan's date). The record names the date used.",
+    )
     return parser
 
 
@@ -121,6 +137,15 @@ def _count(value: str) -> int:
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"{value!r} isn't a count of units")
     return int(value)
+
+
+def _date(value: str) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a date as YYYY-MM-DD")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a date as YYYY-MM-DD") from error
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
             args.fork_account,
             agent_units,
             args.max_agent_units,
+            args.trial_verify,
+            args.date,
         )
     return 2
 
@@ -155,6 +182,8 @@ def prepare(
     fork_account: str,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
+    trial_verify: Path | None = None,
+    on: date | None = None,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -175,63 +204,55 @@ def prepare(
             file=sys.stderr,
         )
         return 1
-    scanned = run_scan(repository, ref, trial_policy, out)
+    trial_checks = None
+    if trial_verify is not None:
+        # A trial policy that can't be read fails the run before anything is scanned; it is
+        # read once, so what the run uses is what was checked.
+        try:
+            trial_checks = verify_policy.load_trial(trial_verify)
+        except verify_policy.VerifyPolicyError as error:
+            print(f"error: {error}; nothing was scanned or written.", file=sys.stderr)
+            return 1
+    scanned = run_scan(repository, ref, trial_policy, out, on)
     record_path, record = scanned.record_path, scanned.record
     if scanned.code or record_path is None or record is None:
         return scanned.code or 1
-    name = repository.split("/")[1]
     units: list[dict] = []
     tokens = tuple(
         os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
     )
-    gone: dict = {
-        "closing": {"state": "not_done", "reason": "the run stopped before it got there"},
-        "closed_prs": [],
-        "batch_prs_left_open": [],
-        "prs_not_closed": [],
-    }
     try:
-        unexpected = prepare_units(
+        run, integration = prepare_units(
             repository,
             ref,
             record,
             scanned.policy,
             fork_account,
             units,
-            gone,
             agent_units,
             max_agent_units,
+            trial_checks,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
-        if not units:
-            # No unit was reached, so nothing was pushed.
-            print(f"error: {message}; no prepare record written", file=sys.stderr)
-            return 1
-        # A unit done may have pushed and opened a PR: the record says what is on GitHub.
-        print(f"error: {message}; the units not reached are recorded as stopped", file=sys.stderr)
-        done = {unit["name"] for unit in units}
-        units += [
-            preparing.stopped_by(unit, error, tokens)
-            for unit in record["selection"]["units"]
-            if unit["name"] not in done
-        ]
-        unexpected = ["the run"]
-    prepared = {
-        "schema_version": PREPARE_SCHEMA_VERSION,
-        "scan": {"path": record_path.name, "commit": record["subject"]["commit"]},
-        "subject": {"repository": repository},
-        "fork": {"account": fork_account, "repository": f"{fork_account}/{name}"},
-        "prepared_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "units": units,
-        **gone,
-    }
-    problems = validate_prepare_record(prepared)
+        # The units done may have pushed markers; the fork keeps them, and the next run reads
+        # them. Without the integration's state there is no record that holds together.
+        print(f"error: {message}; no prepare record written", file=sys.stderr)
+        return 1
+    prepared = preparing.record(
+        run,
+        units,
+        integration,
+        scan_path=record_path.name,
+        prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        date_source="scan" if on is None else "option",
+    )
+    problems = validate_prepare_record(prepared, PREPARE_SCHEMA_VERSION)
     if problems:
         print("error: the prepare record fails its schema:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
-        # What was pushed and opened is kept for whoever looks into it.
+        # What was pushed is kept for whoever looks into it.
         kept = record_path.with_name("prepare.invalid.json")
         try:
             kept.write_text(json.dumps(prepared, indent=2) + "\n")
@@ -249,8 +270,8 @@ def prepare(
         return 1
     print(f"prepare record: {json_path}")
     print(f"prepare report: {report_path}")
-    if unexpected:
-        print(f"error: an unexpected error stopped {', '.join(unexpected)}", file=sys.stderr)
+    if run.unexpected:
+        print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)
         return 1
     return 0
 
@@ -273,13 +294,12 @@ def prepare_units(
     policy_text: str | None,
     fork_account: str,
     entries: list[dict],
-    gone: dict,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
-) -> list[str]:
-    """Take each unit the scan selected through apply, check and delivery, adding its entry
-    to `entries`, then close the PRs of units that are gone, updating `gone`; return the
-    units and PRs an unexpected error stopped."""
+    trial_checks: verify_policy.VerifyPolicy | None = None,
+) -> tuple[preparing.Run, dict]:
+    """Build the integration from the units the scan selected, adding each unit's entry to
+    `entries`; return the run and the record's integration."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -293,20 +313,17 @@ def prepare_units(
     )
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
-        preparing.prepare_units(path, run, entries=entries)
-        gone.update(closing.close_gone(path, run))
-    for kind, entries_of in (("closed", "closed_prs"), ("left open", "prs_not_closed")):
-        for pr in gone[entries_of]:
-            print(f"PR #{pr['pr']['number']} of {pr['unit']}: {kind}, {pr['reason']}")
-    for pr in gone["batch_prs_left_open"]:
-        print(f"PR #{pr['pr']['number']} of {pr['unit']}: left open, the batch window is closed")
-    if gone["closing"]["state"] == "not_done":
-        print(f"no PR was closed: {gone['closing']['reason']}")
-    return run.unexpected
+        # Strictly, from the scanned commit or the trial file, before anything is applied.
+        run.verification_policy = trial_checks or verify_policy.load_at(path, revision.commit)
+        integration = preparing.prepare_units(path, run, entries=entries)
+    return run, integration
 
 
-def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) -> Scanned:
-    """The scan's exit code, and the record's path and content when it was written."""
+def run_scan(
+    repository: str, ref: str, trial_policy: Path | None, out: Path, on: date | None = None
+) -> Scanned:
+    """Scan the subject and select its units, as on `on` when given, else on the scan's date;
+    return the scan's exit code, and the record's path and content when it was written."""
     try:
         revision = resolve(repository, ref)
         print(f"{repository}@{ref} is {revision.commit}")
@@ -428,11 +445,12 @@ def run_scan(repository: str, ref: str, trial_policy: Path | None, out: Path) ->
     problems = assembled_problems(record)
     if not problems:
         try:
+            scan_day = datetime.fromisoformat(looked_up_at).astimezone(UTC).date()
             record["selection"] = selection.select(
-                record,
-                subject_policy,
-                datetime.fromisoformat(looked_up_at).astimezone(UTC).date(),
+                record, subject_policy, on or scan_day, scanned=scan_day if on else None
             )
+            if on is not None:
+                record["selection"]["date_source"] = "option"
         except Exception as error:  # a bug in the selection must not lose the scan
             problems = [f"$.selection: it couldn't be made: {error!r}"]
     try:

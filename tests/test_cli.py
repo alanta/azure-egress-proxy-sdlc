@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from sdlc import verify_policy
 from sdlc.cli import main
 from sdlc.coverage import gaps as coverage_gaps
 from sdlc.record import validate_record
@@ -664,8 +665,8 @@ def test_a_selection_failing_the_schema_fails_the_scan_without_a_report(
 
     real = cli.selection.select
 
-    def malformed(*args):
-        selection = real(*args)
+    def malformed(*args, **kw):
+        selection = real(*args, **kw)
         selection["units"][0]["reasons"] = ["urgent"]
         return selection
 
@@ -710,7 +711,7 @@ def test_a_selection_that_crashes_keeps_the_record_without_one(
 ):
     from sdlc import cli
 
-    def crash(*args):
+    def crash(*args, **kw):
         raise KeyError("fix_reached_by")
 
     monkeypatch.setattr(cli.selection, "select", crash)
@@ -756,8 +757,8 @@ def test_a_scan_records_the_trial_policys_groups_on_its_candidates(scan_064aa09)
 
 def test_the_selection_of_064aa09_moves_go_off_its_ended_line(scan_064aa09):
     """Go 1.25 is past its end of life at 064aa09, with standard library vulnerabilities on
-    the go directive: one breaking lifecycle unit carries both, and the batch, inside its
-    window, follows the trial policy's groups."""
+    the go directive: one breaking unit for the proxy module carries both, with the module's
+    other security fixes, and the batch, inside its window, follows the trial policy's groups."""
     from datetime import date
 
     from sdlc import policy
@@ -768,25 +769,26 @@ def test_the_selection_of_064aa09_moves_go_off_its_ended_line(scan_064aa09):
 
     outside = select(record, trial, date(2026, 10, 12))
     found = {u["name"]: u for u in outside["units"]}
-    assert set(found) == {
-        "lifecycle-go-1.25",
-        "security-go-golang.org-x-crypto",
-        "security-go-golang.org-x-net",
-    }
-    go = found["lifecycle-go-1.25"]
-    assert go["reasons"] == ["lifecycle", "security"] and go["breaking"] is True
-    assert {t["dependency"]: t["version"] for t in go["targets"]} == {
+    assert set(found) == {"go-proxy"}
+    go = found["go-proxy"]
+    assert go["reasons"] == ["security", "lifecycle"] and go["breaking"] is True
+    assert go["scopes"] == [{"ecosystem": "go", "directory": "proxy"}]
+    targets = {t["dependency"]: t["version"] for t in go["targets"]}
+    assert {
         "dockerfile:proxy/Dockerfile:docker.io/library/golang": "1.27-alpine",
         "github-actions:.github/workflows/ci.yml:go": "1.27",
         "github-actions:.github/workflows/release.yml:go": "1.27",
         "gomod:proxy/go.mod:go": "1.27.2",
-    }
+    }.items() <= targets.items()
+    assert {"gomod:proxy/go.mod:golang.org/x/crypto", "gomod:proxy/go.mod:golang.org/x/net"} < set(
+        targets
+    )
     standard_library = {
         v["advisory"]
         for v in record["vulnerabilities"]
         if v["dependency"] == "gomod:proxy/go.mod:go"
     }
-    assert {a["advisory"] for a in go["evidence"]["advisories"]} == standard_library
+    assert standard_library < {a["advisory"] for a in go["evidence"]["advisories"]}
     assert all(not u["name"].startswith("security-golang-version") for u in outside["units"])
 
     inside = select(record, trial, date(2026, 11, 3))
@@ -851,11 +853,13 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
 
 
 TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
+# The fixture's only unit is breaking, and the fake checkout has no commit to build it on.
+DEFER_AGENT = ("--max-agent-units", "0")
 
 
 @pytest.fixture
 def prepare_tokens(offline_scan, monkeypatch):
-    from sdlc import closed, dependabot
+    from sdlc import closed, deliver, dependabot, fork_guard, integration_branch, marker
 
     def unavailable(repository, token):
         raise dependabot.Unavailable("not read in this test")
@@ -864,35 +868,146 @@ def prepare_tokens(offline_scan, monkeypatch):
     # No PR of a unit was closed: GitHub isn't reached in these tests, and a listing that
     # fails would leave every unit alone (tests/test_closed.py).
     monkeypatch.setattr(closed, "respected", lambda *args: None)
+    # The fake checkout isn't a git repository: the subject declares no verification checks.
+    monkeypatch.setattr(verify_policy, "load_at", lambda *args: verify_policy.NO_POLICY)
+    # The fork has no integration branch and no markers, and its guard is met: GitHub isn't
+    # reached in these tests.
+    monkeypatch.setattr(integration_branch, "read", lambda *args: None)
+    monkeypatch.setattr(marker, "read", lambda *args: None)
+    monkeypatch.setattr(deliver, "verify", lambda fork, token, send: fork)
+    identity = ("alanta-factory", "4242+alanta-factory@users.noreply.github.com")
+    monkeypatch.setattr(deliver, "identity", lambda fork, token, send: identity)
+    monkeypatch.setattr(fork_guard, "check", lambda fork, token, send, workflows=None: [])
+    monkeypatch.setattr(fork_guard, "pushed", lambda checkout, commit, workflows: [])
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 
 
+def test_prepare_with_a_trial_verification_policy_gives_it_to_the_run(
+    prepare_tokens, monkeypatch, tmp_path
+):
+    from sdlc import cli
+
+    seen = []
+    real = cli.preparing.prepare_units
+
+    def prepare_units(path, run, entries):
+        seen.append(run)
+        return real(path, run, entries=entries)
+
+    monkeypatch.setattr(cli.preparing, "prepare_units", prepare_units)
+    trial = Path(__file__).parents[1] / "policies" / "azure-egress-proxy.verify.json5"
+    argv = ["prepare", "--repo", "alanta/demo", "--trial-verify", str(trial), *DEFER_AGENT]
+    assert main(argv) == 0
+    [run] = seen
+    assert run.verification_policy.source == {"source": "trial", "path": str(trial)}
+    assert [c.name for c in run.verification_policy.checks] == ["Go toolchain consistency"]
+    # The record names the trial file, not the directory it was in.
+    [prepared] = Path.cwd().rglob("prepare.json")
+    assert json.loads(prepared.read_text())["verification_policy"] == {
+        "source": "trial",
+        "path": "azure-egress-proxy.verify.json5",
+    }
+
+
+def test_prepare_with_a_bad_trial_verification_policy_scans_nothing(
+    prepare_tokens, tmp_path, capsys
+):
+    trial = tmp_path / "verify.json5"
+    trial.write_text('{checks: [], schedule: "daily"}')
+    assert main(["prepare", "--repo", "alanta/demo", "--trial-verify", str(trial)]) == 1
+    err = capsys.readouterr().err
+    assert "unknown keys: ['schedule']" in err
+    assert "nothing was scanned or written" in err
+    assert not (tmp_path / "runs").exists()
+
+
+def test_prepare_with_a_bad_subject_verification_policy_applies_nothing(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc import cli
+
+    def bad(checkout, commit):
+        raise verify_policy.VerifyPolicyError(
+            f"verification policy {verify_policy.POLICY_PATH} at {commit}, check 1 has "
+            "unknown keys: ['shell']"
+        )
+
+    applied = []
+    monkeypatch.setattr(verify_policy, "load_at", bad)
+    monkeypatch.setattr(cli.preparing, "prepare_units", lambda *args, **kw: applied.append(1))
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    assert applied == []
+    assert "unknown keys: ['shell']" in capsys.readouterr().err
+    assert not list(tmp_path.rglob("prepare.json"))
+
+
 def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch, tmp_path):
-    from sdlc import branch
     from sdlc.prepare import AGENT_NOT_GIVEN
     from sdlc.prepare_record import validate_prepare_record
 
-    monkeypatch.setattr(branch, "read", lambda *args: None)
     assert main(["prepare", "--repo", "alanta/demo", "--agent-unit", "another-unit"]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
-    assert validate_prepare_record(prepared) == []
+    assert prepared["schema_version"] == "2"
+    assert validate_prepare_record(prepared, "2") == []
+    assert prepared["verification_policy"] == {"source": "none"}
+    # Nothing joined: the integration is the scanned commit, and the fork has nothing to replace.
+    integration = prepared["integration"]
+    assert integration["tip"] == integration["scanned"] == "a" * 40
+    assert integration["found"] == {"state": "absent"}
+    assert integration["guard"] == {"state": "passed", "problems": []}
+    assert integration["push"] == {"state": "not_needed"}
+    assert integration["releasable"]["value"] is False
+    assert prepared["spending"]["spent_usd"] == 0
     assert prepared["scan"] == {"path": "record.json", "commit": "a" * 40}
     # The fixture's only unit is breaking, and this run gives the agent another one.
     [unit] = prepared["units"]
     assert unit["breaking"] and unit["outcome"] == "deferred"
     assert unit["stopped"]["detail"] == AGENT_NOT_GIVEN
-    assert prepared["fork"] == {"account": "alanta-factory", "repository": "alanta-factory/demo"}
+    assert prepared["fork"] == {
+        "account": "alanta-factory",
+        "repository": "alanta-factory/demo",
+        "commit_identity": {
+            "name": "alanta-factory",
+            "email": "4242+alanta-factory@users.noreply.github.com",
+        },
+    }
     assert (directory / "record.json").exists()
     report = (directory / "prepare.md").read_text()
     assert "alanta/demo" in report and "deferred" in report
 
 
-def test_prepare_gives_the_agent_no_unit_beyond_its_maximum(prepare_tokens, monkeypatch, tmp_path):
-    from sdlc import branch
+def test_prepare_selects_for_the_date_it_is_given(prepare_tokens, tmp_path):
+    argv = ["prepare", "--repo", "alanta/demo", "--date", "2027-01-04", *DEFER_AGENT]
+    assert main(argv) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    scanned = json.loads((directory / "record.json").read_text())
+    prepared = json.loads((directory / "prepare.json").read_text())
+    # Selection was made for the date given, and the prepare record says it came from --date.
+    assert scanned["selection"]["date"] == "2027-01-04"
+    assert scanned["selection"]["date_source"] == "option"
+    assert "on 2027-01-04 (UTC, given with --date)" in (directory / "report.md").read_text()
+    assert scanned["selection"]["batch_window"]["open"] is True
+    assert prepared["date"] == {"value": "2027-01-04", "source": "option"}
+    assert "for 2027-01-04 (option)" in (directory / "prepare.md").read_text()
 
-    monkeypatch.setattr(branch, "read", lambda *args: None)
+
+def test_prepare_selects_for_the_scans_date_by_default(prepare_tokens, tmp_path):
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert prepared["date"] == {"value": SCAN_DAY.date().isoformat(), "source": "scan"}
+
+
+@pytest.mark.parametrize("value", ["2027-1-4", "2027-02-30", "04-01-2027", "tomorrow"])
+def test_prepare_refuses_a_date_that_isnt_one(prepare_tokens, tmp_path, value):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--date", value])
+    assert not (tmp_path / "runs").exists()
+
+
+def test_prepare_gives_the_agent_no_unit_beyond_its_maximum(prepare_tokens, tmp_path):
     assert main(["prepare", "--repo", "alanta/demo", "--max-agent-units", "0"]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     [unit] = json.loads((directory / "prepare.json").read_text())["units"]
@@ -907,7 +1022,7 @@ def test_prepare_refuses_a_maximum_that_isnt_a_count(prepare_tokens, capsys):
 
 def test_prepare_takes_the_fork_account_from_the_environment(prepare_tokens, monkeypatch, tmp_path):
     monkeypatch.setenv("SDLC_FORK_ACCOUNT", "someone-else")
-    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     fork = json.loads((directory / "prepare.json").read_text())["fork"]
     assert fork["repository"] == "someone-else/demo"
@@ -952,7 +1067,7 @@ def test_a_failed_scan_inside_prepare_writes_no_prepare_record(
 
 
 def test_prepare_never_writes_or_prints_a_token(prepare_tokens, tmp_path, capsys):
-    assert main(["prepare", "--repo", "alanta/demo"]) == 0
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
     captured = capsys.readouterr()
     for name in TOKENS:
         assert "secret-" + name not in captured.out + captured.err
@@ -1008,47 +1123,16 @@ def test_wrapper_sets_the_requested_tokens_for_the_child_only(monkeypatch):
     assert "SDLC_MACHINE_TOKEN" not in __import__("os").environ
 
 
-def test_an_error_after_a_unit_was_done_still_writes_the_record(monkeypatch, tmp_path, capsys):
+def test_an_error_the_run_didnt_expect_writes_no_record(prepare_tokens, monkeypatch, capsys):
     from sdlc import cli
 
-    for name in (cli.READ_TOKEN_ENV, cli.MACHINE_TOKEN_ENV, cli.CLAUDE_TOKEN_ENV):
-        monkeypatch.setenv(name, f"token-of-{name}")
-    targets = [{"dependency": "d", "current": "1", "version": "2"}]
-    units = [
-        {
-            "name": name,
-            "breaking": False,
-            "targets": [t | {"update_type": "minor"} for t in targets],
-        }
-        for name in ("first", "second")
-    ]
-    record = {"subject": {"commit": "c" * 40}, "selection": {"units": units}}
-    record_path = tmp_path / "record.json"
-    monkeypatch.setattr(cli, "run_scan", lambda *args: cli.Scanned(0, record_path, record, None))
+    def broken(path, run, entries):
+        entries.append({"name": "first"})
+        raise RuntimeError(f"broken with secret-{cli.MACHINE_TOKEN_ENV}")
 
-    def stops_after_the_first(repository, ref, scan, policy, account, entries, gone, *agents):
-        entries.append(
-            {
-                "name": "first",
-                "breaking": False,
-                "targets": targets,
-                "outcome": "apply_failed",
-                "steps": [],
-                "stopped": {"detail": "x"},
-            }
-        )
-        raise RuntimeError(f"broken with token-of-{cli.MACHINE_TOKEN_ENV}")
-
-    monkeypatch.setattr(cli, "prepare_units", stops_after_the_first)
-    assert cli.prepare("alanta/demo", "main", None, tmp_path, "alanta-factory") == 1
-    written = json.loads((tmp_path / "prepare.json").read_text())
-    assert [u["name"] for u in written["units"]] == ["first", "second"]
-    assert written["units"][1]["outcome"] == "apply_failed"
-    assert "RuntimeError" in written["units"][1]["stopped"]["detail"]
-    assert "token-of-" not in (tmp_path / "prepare.json").read_text() + capsys.readouterr().err
-    # No PR was closed, and the record says why.
-    assert written["closing"] == {
-        "state": "not_done",
-        "reason": "the run stopped before it got there",
-    }
-    assert written["closed_prs"] == written["prs_not_closed"] == []
+    monkeypatch.setattr(cli.preparing, "prepare_units", broken)
+    assert main(["prepare", "--repo", "alanta/demo"]) == 1
+    err = capsys.readouterr().err
+    assert "no prepare record written" in err
+    assert "secret-" not in err
+    assert not list(Path.cwd().rglob("prepare.json"))

@@ -27,6 +27,7 @@ disposable checkout of the scanned commit.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -46,9 +47,9 @@ STEP = "Sdlc-Step"
 KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 
 # Step fields the trailer doesn't hold: whether this run took it, the files it changed, which
-# come from the commit itself, and what the sandbox's proxy refused the agent, which is the
-# agent's text and stays in the run's record.
-DERIVED = ("this_run", "changed_files", "refused_hosts")
+# come from the commit itself, what the sandbox's proxy refused the agent, which is the agent's
+# text and stays in the run's record, and the budget this run gave the step.
+DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd")
 
 # The system's own commit identity: no person's name or address.
 IDENTITY = ("sdlc", "sdlc@noreply.invalid")
@@ -211,6 +212,16 @@ def _valid(value: Any, definition: str) -> bool:
     return _validator(definition).is_valid(value)
 
 
+def fork_head(checkout: Path, fork_url: str, ref: str) -> str | None:
+    """The head of a branch on the fork, as `ls-remote` lists it; None when it has no such
+    branch. Raises SubjectError when the fork can't be read."""
+    wanted = f"refs/heads/{ref}"
+    listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
+    # ls-remote matches the pattern's tail, so refs/heads/x/<ref> would match too.
+    heads = [line.split("\t")[0] for line in listing.splitlines() if line.split("\t")[-1] == wanted]
+    return heads[0] if heads else None
+
+
 def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | None:
     """Fetch the unit's branch from the fork into the checkout, read-only, and read it.
 
@@ -218,9 +229,7 @@ def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | 
     name = branch_name(unit_name)
     wanted = f"refs/heads/{name}"
     try:
-        listing = _git("ls-remote", fork_url, wanted, cwd=checkout)
-        # ls-remote matches the pattern's tail, so refs/heads/x/sdlc/<unit> would match too.
-        if not any(line.split("\t")[-1] == wanted for line in listing.splitlines()):
+        if fork_head(checkout, fork_url, name) is None:
             return None
         ref = FORK_REF + unit_name
         _git("fetch", "--quiet", "--no-tags", fork_url, f"+{wanted}:{ref}", cwd=checkout)
@@ -381,6 +390,25 @@ def commit_step(
         raise BranchError(str(error)) from error
     if not COMMIT.match(base) or not _valid(kept, "targets"):
         raise BranchError("the step needs a commit as its base and the unit's targets")
+    return _commit_all(
+        checkout, step, lambda full: message(subject, full, base, targets, repair, reasons=reasons)
+    )
+
+
+def commit_unstamped(checkout: Path, subject: str, step: dict[str, Any]) -> dict[str, Any]:
+    """Commit every change in the checkout as one step with a subject line and no trailers,
+    for the integration's repair, which has no targets and which the host stamps with the
+    integration branch's trailers right after its check (`integration_branch.stamp`). Returns
+    the step as the record lists it. Raises BranchError when nothing changed or the step isn't
+    one the record accepts."""
+    return _commit_all(checkout, step, lambda full: subject)
+
+
+def _commit_all(
+    checkout: Path, step: dict[str, Any], text: Callable[[dict[str, Any]], str]
+) -> dict[str, Any]:
+    """Commit every change in the checkout with the message `text` gives for the step as the
+    record lists it, and return that step."""
     try:
         _git("add", "--all", cwd=checkout)
         # Without rename detection, a moved file lists both its old and its new path, as
@@ -404,7 +432,7 @@ def commit_step(
             "--no-verify",
             "--cleanup=verbatim",
             "-m",
-            message(subject, full, base, targets, repair, reasons=reasons),
+            text(full),
             cwd=checkout,
             env={
                 "GIT_AUTHOR_NAME": name,

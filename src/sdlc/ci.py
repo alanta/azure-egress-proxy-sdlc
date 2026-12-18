@@ -14,6 +14,7 @@ kept apart from the record (`read`), so a repair can read a failed job's output 
 
 import re
 import urllib.parse
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -33,6 +34,7 @@ NO_RUNS = (
     "The commit has no check runs, and its workflow runs don't await approval; CI may not have "
     "started yet."
 )
+RUNNING = "A workflow run of the commit hasn't completed yet, so more of its jobs may still come."
 NOTHING_SAID = (
     "The check runs show no success: each was neutral or skipped, or concluded in a way that "
     "says nothing about the change (such as stale)."
@@ -131,16 +133,42 @@ def read_ci(repository: str, head: str, token: str | None, *, get: Get = http_ge
 
 
 def read(
-    repository: str, head: str, token: str | None, *, get: Get = http_get
+    repository: str,
+    head: str,
+    token: str | None,
+    *,
+    get: Get = http_get,
+    apart: frozenset[int] = frozenset(),
+    latest: bool = False,
+    running: bool = False,
 ) -> tuple[dict, list[dict[str, Any]]]:
     """The record's `ci` object for a head commit, and its check runs as read, each with its
-    id (an int, or None when GitHub gave none) and its app's slug (None when not given)
-    besides its name, status and conclusion. A
-    check suite that awaits approval sets `awaiting_approval`, with the reason."""
+    id (an int, or None when GitHub gave none), its app's slug (None when not given) and its
+    check suite's id (None when not given) besides its name, status and conclusion. A
+    check suite that awaits approval sets `awaiting_approval`, with the reason.
+
+    The runs of the check suites in `apart` are left out: those of a workflow run that isn't
+    CI, such as a dispatched release dry run; a run whose suite isn't given then can't be told
+    apart, and makes CI unknown. With `latest`, only the latest run of each name counts
+    (`latest_per_name`), as the integration's CI is read (integrated-release, design decision
+    8); a name with a run GitHub gave no id makes CI unknown, since which is the latest isn't
+    known. Without it, runs of the same name from different suites are all kept. `running`
+    says a workflow run of the commit hasn't completed, so jobs may still be to come: CI is
+    then pending unless a run failed, and the record says so (`workflows_running`)."""
     try:
         found = _read_runs(repository, head, token, get)
     except Unavailable as error:
         return _unknown(head, [], f"The check runs couldn't be read: {error}"), []
+    if apart and any(r["suite"] is None for r in found):
+        reason = "A check run's suite isn't given, so CI's runs can't be told from a dispatch's."
+        return _unknown(head, [], reason), []
+    found = [r for r in found if r["suite"] not in apart]
+    if latest:
+        names = Counter(r["name"] for r in found)
+        if any(r["id"] is None and names[r["name"]] > 1 for r in found):
+            reason = "A check name has several runs, one without an id, so the latest isn't known."
+            return _unknown(head, [], reason), []
+        found = latest_per_name(found)
     try:
         awaiting = _awaiting_approval(repository, head, token, get)
     except Unavailable as error:
@@ -151,16 +179,33 @@ def read(
         | ({"app": r["app"]} if r["app"] is not None else {})
         for r in found
     ]
-    state = _ci_state(runs, awaiting)
+    state = _ci_state(runs, awaiting, running)
     ci: dict[str, Any] = {"state": state, "head": head, "check_runs": runs}
     reasons = [AWAITING_APPROVAL] if awaiting else []
+    if running:
+        reasons.append(RUNNING)
     if state == "unknown":
         reasons.append(NOTHING_SAID if runs else NO_RUNS)
     if awaiting:
         ci["awaiting_approval"] = True
+    if running:
+        ci["workflows_running"] = True
     if reasons:
         ci["reason"] = " ".join(reasons)
     return ci, found
+
+
+def latest_per_name(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The latest run of each check name, in the order the names first appear: the one GitHub
+    gave the highest id, as it numbers runs in the order it makes them. A run without an id
+    counts as the earliest (`read` refuses a name with several runs where one has none)."""
+    kept: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        found = kept.get(run["name"])
+        if found is None or (run["id"] or 0) > (found["id"] or 0):
+            kept[run["name"]] = run
+    order = list(dict.fromkeys(r["name"] for r in runs))
+    return [kept[name] for name in order]
 
 
 def _unknown(head: str, runs: list[dict[str, Any]], reason: str) -> dict:
@@ -224,9 +269,31 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
         number = run.get("id")
         if not isinstance(number, int) or isinstance(number, bool) or number < 1:
             number = None
+        found_suite = run.get("check_suite")
+        suite = found_suite.get("id") if isinstance(found_suite, dict) else None
+        if not isinstance(suite, int) or isinstance(suite, bool) or suite < 1:
+            suite = None
         runs.append(
-            {"name": name, "status": status, "conclusion": conclusion, "id": number, "app": slug}
+            {
+                "name": name,
+                "status": status,
+                "conclusion": conclusion,
+                "id": number,
+                "app": slug,
+                "suite": suite,
+            }
         )
-    if len(runs) < max(totals, default=0):
-        raise Unavailable(f"Only {len(runs)} of {max(totals)} check runs were read.")
+    complete(totals, [r["id"] for r in runs], "check runs")
     return runs
+
+
+def complete(totals: list[int], ids: list[int | None], what: str) -> None:
+    """That a paged listing was read whole: every page gave the same total, no item came twice,
+    and as many came as the total says. Raises Unavailable."""
+    if len(set(totals)) > 1:
+        raise Unavailable(f"The {what} changed while they were read.")
+    known = [i for i in ids if i is not None]
+    if len(set(known)) < len(known):
+        raise Unavailable(f"GitHub listed one of the {what} twice.")
+    if len(ids) < max(totals, default=0):
+        raise Unavailable(f"Only {len(ids)} of {max(totals)} {what} were read.")
