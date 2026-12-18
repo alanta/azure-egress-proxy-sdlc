@@ -97,8 +97,8 @@ def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None)
 
 def commit_as(checkout: Path, identity: tuple[str, str], *args: str) -> str:
     """Run a git command that makes commits, such as `commit` or `cherry-pick`, in the checkout,
-    with `identity` as their author and committer, unsigned and with no hooks: every commit the
-    system makes goes through here. Raises SubjectError."""
+    with `identity` as their author and committer, unsigned and with no hooks: every commit a
+    prepare run makes goes through here. Raises SubjectError."""
     name, email = identity
     return _git(
         "-c",

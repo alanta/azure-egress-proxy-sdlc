@@ -1615,9 +1615,11 @@ def test_a_group_judged_by_other_gate_rules_is_never_reusable(rules):
     group = integration_branch.Group(
         "u", ["b"], [], [], False, [], [], [], rules=rules, identities=frozenset({IDENTITY})
     )
+    other = ("sdlc", "sdlc@noreply.invalid")
     for kept in (True, False):
-        why = integration_branch.reusable(group, kept=kept, identity=IDENTITY)
-        assert why == f"it was judged by gate rules {rules}, not {integration_branch.RULES}"
+        for identity in (IDENTITY, other):  # the rules' reason, whoever made the commits
+            why = integration_branch.reusable(group, kept=kept, identity=identity)
+            assert why == f"it was judged by gate rules {rules}, not {integration_branch.RULES}"
 
 
 def test_a_marker_is_committed_as_the_machine_account(repos, checked, verifier, tmp_path):

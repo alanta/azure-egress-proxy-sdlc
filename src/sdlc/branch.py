@@ -51,11 +51,12 @@ KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 # text and stays in the run's record, and the budget this run gave the step.
 DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd")
 
-# The system's own placeholder identity: no person's name or address. Only two kinds of commit
-# carry it: an applier's or the agent's step (`commit_step`, `commit_unstamped`), which
-# `integration_branch.stamp` commits again as the machine account before anything is pushed;
-# and any commit of a run whose guard didn't read the machine account (`Run.identity`), which
-# then pushes nothing. Every other commit is made as the machine account (`subject.commit_as`).
+# The system's own placeholder identity: no person's name or address. In a prepare run, only
+# two kinds of commit carry it: an applier's or the agent's step (`commit_step`,
+# `commit_unstamped`), and a pick of one until it is stamped, which `integration_branch.stamp`
+# commits again as the machine account before anything is pushed; and any commit of a run
+# whose guard didn't read the machine account (`Run.identity`), which then pushes nothing.
+# Every other commit a run makes is the machine account's (`subject.commit_as`).
 IDENTITY = ("sdlc", "sdlc@noreply.invalid")
 
 # Where the fork's branch is fetched to in the checkout, apart from the branch being built.

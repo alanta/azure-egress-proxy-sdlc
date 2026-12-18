@@ -8,7 +8,7 @@
 
 ## 3. One reuse decision and one commit helper
 
-- [ ] 3.1 Replace the four inline checks of whether a found group is reused with `integration_branch.reusable`, which returns None or the reason, and route every commit through one helper that takes the identity, naming once which commits use the placeholder. Verify: the keep and carry tests pass unchanged, new tests cover each reason `reusable` gives, `uv run pytest` and ruff pass.
+- [x] 3.1 Replace the four inline checks of whether a found group is reused with `integration_branch.reusable`, which returns None or the reason, and route every commit through one helper that takes the identity, naming once which commits use the placeholder. Verify: the keep and carry tests pass unchanged, new tests cover each reason `reusable` gives, `uv run pytest` and ruff pass.
 
 ## 4. Orientation and #85
 
