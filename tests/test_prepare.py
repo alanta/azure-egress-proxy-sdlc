@@ -15,7 +15,19 @@ import pytest
 from test_deliver import ACCOUNT, IDENTITY, SUBJECT, TOKEN, FakeGitHub, git
 from test_deliver import calls as calls  # a fixture, used by name
 
-from sdlc import check, deliver, integration_branch, marker, prepare, subject, verify
+from sdlc import (
+    agent,
+    check,
+    deliver,
+    derive,
+    footprint,
+    fork_guard,
+    integration_branch,
+    marker,
+    prepare,
+    subject,
+    verify,
+)
 from sdlc.dependabot import Response
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
@@ -184,10 +196,10 @@ def checked(monkeypatch):
             "derived_targets": verdict["derived"],
         } | ({"raised_targets": verdict["raised"]} if verdict["raised"] else {})
 
-    monkeypatch.setattr(prepare.check, "check", fake_check)
-    monkeypatch.setattr(prepare.check, "inventory_at", lambda path, at, pol: f"inventory of {at}")
+    monkeypatch.setattr(check, "check", fake_check)
+    monkeypatch.setattr(check, "inventory_at", lambda path, at, pol: f"inventory of {at}")
     monkeypatch.setattr(
-        prepare.check, "toolchain_declarations", lambda inventory: [f"declarations in {inventory}"]
+        check, "toolchain_declarations", lambda inventory: [f"declarations in {inventory}"]
     )
     return verdict
 
@@ -333,7 +345,7 @@ def wide_footprint(monkeypatch):
     here have only a Dockerfile, whose content the check holds exactly."""
     from test_agent import WIDE
 
-    monkeypatch.setattr(prepare.footprint, "of_units", lambda *args, **kwargs: WIDE)
+    monkeypatch.setattr(footprint, "of_units", lambda *args, **kwargs: WIDE)
 
 
 def fixed(path):
@@ -621,9 +633,9 @@ def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
     checked["passes"] = lambda targets: targets[0]["dependency"] != NGINX_DEP
     checked["failure"] = OTHER_CHANGED
     events = []
-    check, push = prepare.fork_guard.check, deliver.push_branch
+    check, push = fork_guard.check, deliver.push_branch
     monkeypatch.setattr(
-        prepare.fork_guard, "check", lambda *a, **k: events.append("guard") or check(*a, **k)
+        fork_guard, "check", lambda *a, **k: events.append("guard") or check(*a, **k)
     )
     monkeypatch.setattr(
         deliver, "push_branch", lambda *a, **k: events.append(a[2]) or push(*a, **k)
@@ -1079,7 +1091,7 @@ def test_the_applier_gets_the_toolchain_of_the_commit_it_builds_on(
         return real(checkout_path, unit, inventory, base, toolchains=toolchains)
 
     monkeypatch.setattr(prepare, "apply_unit", recording)
-    monkeypatch.setattr(prepare.derive, "record_declarations", lambda scan: ["the scan's"])
+    monkeypatch.setattr(derive, "record_declarations", lambda scan: ["the scan's"])
     record = run_whole(repo, fork_path, FakeGitHub(), scan_of(repo, nginx=True), verifier=verifier)
     top = record["integration"]["groups"][0]["top"]
     # The first unit builds on the scanned commit, the second on the first: its commit's own
@@ -1121,13 +1133,13 @@ def test_a_repair_gets_the_changes_derived_targets(repos, checked, verifier, mon
     repo, fork_path = repos
     verifier.judge = fixed
     given = []
-    real = prepare.agent.repair_unit
+    real = agent.repair_unit
 
     def recording(*args, **kwargs):
         given.append(kwargs)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(prepare.agent, "repair_unit", recording)
+    monkeypatch.setattr(agent, "repair_unit", recording)
     [unit] = run_once(repo, fork_path, FakeGitHub(), verifier=verifier, runner=Fake(repair_fix))
     assert unit["outcome"] == "integrated"
     [kwargs] = given
@@ -1232,7 +1244,7 @@ def test_an_unread_fork_and_nothing_built_pushes_nothing(repos, checked, verifie
     def unreadable(path, url):
         raise integration_branch.IntegrationError("the fork can't be read")
 
-    monkeypatch.setattr(prepare.integration_branch, "read", unreadable)
+    monkeypatch.setattr(integration_branch, "read", unreadable)
     verifier.judge = lambda path: "unknown"
     record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
     assert record["integration"]["found"]["state"] == "unknown"
@@ -1245,7 +1257,7 @@ def test_a_guard_that_cant_be_checked_isnt_met(repos, checked, verifier, monkeyp
     def broken(*args, **kwargs):
         raise KeyError("a response without a field")
 
-    monkeypatch.setattr(prepare.fork_guard, "check", broken)
+    monkeypatch.setattr(fork_guard, "check", broken)
     record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier)
     guard = record["integration"]["guard"]
     assert guard["state"] == "unknown"
@@ -1260,14 +1272,14 @@ def test_a_marker_whose_branch_moved_since_it_was_read_isnt_pushed(
     repo, fork_path = repos
     checked["passes"] = False
     checked["failure"] = OTHER_CHANGED
-    real = prepare.marker.commit
+    real = marker.commit
 
     def moved_meanwhile(path, unit, *args, **kwargs):
         made = real(path, unit, *args, **kwargs)
         git(repo, "push", "--quiet", str(fork_path), f"main:refs/heads/sdlc/{unit}")
         return made
 
-    monkeypatch.setattr(prepare.marker, "commit", moved_meanwhile)
+    monkeypatch.setattr(marker, "commit", moved_meanwhile)
     [unit] = run_once(repo, fork_path, FakeGitHub(), verifier=verifier)
     assert unit["marker"]["state"] == "failed"
     assert on_fork(fork_path, f"sdlc/{UNIT}") == git(repo, "rev-parse", "main")
@@ -1392,9 +1404,9 @@ def test_a_carried_agent_change_outside_the_footprint_is_built_from_scratch(
 
     repo, fork_path = repos
     wide = {"on": True}
-    real = prepare.footprint.of_units
+    real = footprint.of_units
     monkeypatch.setattr(
-        prepare.footprint,
+        footprint,
         "of_units",
         lambda *args, **kwargs: WIDE if wide["on"] else real(*args, **kwargs),
     )
