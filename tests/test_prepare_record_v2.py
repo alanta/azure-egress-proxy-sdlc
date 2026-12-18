@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.v2.valid.json"
 FIXTURE_V1 = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -1304,3 +1305,19 @@ def test_the_report_says_which_target_go_raised_and_why(record):
         "gomod:proxy/go.mod:golang.org/x/net at v0.64.0 requires"
     ) in out
     assert f"raised by Go's version selection to v0.60.0 ({CRYPTO})" in out
+
+
+def test_a_record_without_the_closing_sections_is_valid(record):
+    for section in ("closing", "closed_prs", "prs_not_closed"):
+        del record[section]
+    assert validate(record) == []
+    assert "Unit PRs not closed" not in render(record)
+
+
+def test_an_earlier_record_whose_closing_wasnt_done_still_reads_as_written(record):
+    record["closing"] = {"state": "not_done", "reason": "Not closed yet."}
+    record["closed_prs"] = record["prs_not_closed"] = []
+    assert validate(record) == []
+    assert "Unit PRs not closed: Not closed yet." in render(record)
+    record["closed_prs"] = [{"unit": "gone", "pr": record["release_pr"]["pr"], "reason": "gone"}]
+    assert "$.closed_prs: PRs are listed, yet closing says it wasn't done" in validate(record)

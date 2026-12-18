@@ -1,6 +1,6 @@
 ## 1. Remove the per-unit PR code
 
-- [ ] 1.1 Delete `closing.py`, `deliver.push`/`needs_review`/`title`/`body`/`ensure_pr`/`open_pr`/`_open_pr`/`close_pr`, `ci.managed_prs`/`read_ci`, `branch.read`/`decide`/`Decision`/`start`/`commit_marker`, `agent.template_sha256` and `prepare._file_of`, with the tests that only exercised them; keep the tests of live code by calling the live function. New records leave out `closing`, `closed_prs` and `prs_not_closed`, which v2 keeps as optional. Verify: the reachability script finds nothing unreachable from `sdlc.cli:main`, the v2 fixture with `closing` still validates and renders, `uv run pytest` and ruff pass.
+- [x] 1.1 Delete `closing.py`, `deliver.push`/`needs_review`/`title`/`body`/`ensure_pr`/`open_pr`/`_open_pr`/`close_pr`, `ci.managed_prs`/`read_ci`, `branch.read`/`decide`/`Decision`/`start`/`commit_marker`, `agent.template_sha256` and `prepare._file_of`, with the tests that only exercised them; keep the tests of live code by calling the live function. New records leave out `closing`, `closed_prs` and `prs_not_closed`, which v2 keeps as optional. Verify: the reachability script finds nothing unreachable from `sdlc.cli:main`, the v2 fixture with `closing` still validates and renders, `uv run pytest` and ruff pass.
 
 ## 2. Split prepare.py into a package
 

@@ -24,7 +24,6 @@ from sdlc.prepare_record import ACTIONS_APP, AWAITING, _ci_state
 PERMISSION = "Checks: read"
 PULLS_PERMISSION = "Pull requests: read"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_PREFIX = "sdlc/"
 AWAITING_APPROVAL = (
     "CI awaits approval: GitHub holds the subject's workflow runs for this commit until the "
     'maintainer approves them ("Approve and run" on the PR).'

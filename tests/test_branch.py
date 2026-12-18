@@ -13,12 +13,13 @@ from sdlc.branch import (
     branch_name,
     canonical_targets,
     commit_step,
+    fork_head,
     message,
     parse,
     read_pr_head,
 )
 from sdlc.prepare_record import validate_prepare_record
-from sdlc.subject import Revision, _git, checkout
+from sdlc.subject import Revision, SubjectError, _git, checkout
 
 TARGETS = [
     {"dependency": "go.mod:golang.org/x/net", "current": "v0.30.0", "version": "v0.31.0"},
@@ -583,3 +584,11 @@ def test_a_failed_repair_marker_after_a_repair_is_unreadable(origin):
 def test_a_failed_repair_marker_as_written_is_read_back(origin):
     existing = repair_marker_on_delivered(origin)
     assert isinstance(existing, Found) and existing.repair and existing.failed == "refused"
+
+
+def test_an_unreachable_fork_is_an_error_not_a_missing_branch(origin, tmp_path):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        assert fork_head(path, str(origin), "sdlc/batch-go") is None
+        with pytest.raises(SubjectError):
+            fork_head(path, str(tmp_path / "no-such-fork"), "sdlc/batch-go")

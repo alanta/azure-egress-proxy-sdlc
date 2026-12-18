@@ -768,3 +768,105 @@ def test_an_unreachable_api_is_a_failure():
 def test_send_only_calls_githubs_api():
     with pytest.raises(deliver.DeliveryError, match="isn't in GitHub's API"):
         deliver.send("POST", "https://example.com/repos/x/y/pulls", TOKEN, {})
+
+
+# Closing a PR on the subject: only the machine account's own, still open at the head read.
+
+BRANCH = "sdlc/docker-minor-patch"
+
+
+def close(send):
+    fork = deliver.fork_for(SUBJECT, ACCOUNT)
+    deliver.close_pr_from(fork, "main", 1, BRANCH, "0" * 40, "gone", TOKEN, send=send)
+
+
+def closable():
+    github = FakeGitHub()
+    github.add(1, BRANCH)
+    github.view = lambda pr: (
+        pr | ({"head": pr["head"] | {"sha": "0" * 40}} if isinstance(pr["head"], dict) else {})
+    )
+    return github
+
+
+def test_a_pr_is_closed_with_its_comment_once():
+    github = closable()
+    close(github)
+    [comment] = github.comments[1]
+    assert comment == f"{deliver.CLOSING_MARKER}\ngone"
+    assert github.prs[1]["state"] == "closed"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda pr: pr.update(state="closed"), "it isn't open"),
+        (
+            lambda pr: pr["head"]["repo"].update(full_name=f"{ACCOUNT}/other"),
+            f"its head isn't on {ACCOUNT}/demo",
+        ),
+        (lambda pr: pr.update(user="someone"), f"{ACCOUNT} didn't open it"),
+        (lambda pr: pr.update(head="sdlc/x"), "it isn't from"),
+        (lambda pr: pr["head"].update(repo=[]), "it isn't from"),
+    ],
+)
+def test_a_pr_that_isnt_ours_to_close_is_refused(change, why):
+    github = closable()
+    change(github.prs[1])
+    with pytest.raises(deliver.NotOurs, match=why):
+        close(github)
+    assert github.writes() == []
+
+
+def test_a_failed_close_says_the_comment_is_on_it_and_isnt_posted_again():
+    github = closable()
+    github.fail["PATCH"] = Response(500, {}, b'{"message": "oops"}')
+    with pytest.raises(deliver.CloseFailed) as raised:
+        close(github)
+    assert raised.value.commented and TOKEN not in str(raised.value)
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "open"
+    del github.fail["PATCH"]
+    close(github)
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "closed"
+
+
+def test_a_failed_comment_says_it_isnt_on_it():
+    github = closable()
+    github.fail["POST"] = Response(500, {}, b'{"message": "oops"}')
+    with pytest.raises(deliver.CloseFailed) as raised:
+        close(github)
+    assert not raised.value.commented
+    assert github.comments == {} and github.prs[1]["state"] == "open"
+
+
+def test_another_accounts_comment_with_the_marker_doesnt_count():
+    github = closable()
+    real = github.__call__
+
+    def with_foreign_comment(method, url, token, payload=None):
+        if method == "GET" and url.split("?")[0].endswith("/issues/1/comments"):
+            body = deliver.CLOSING_MARKER + "\nfake"
+            return Response(200, {}, json.dumps([{"user": {"login": "x"}, "body": body}]).encode())
+        return real(method, url, token, payload)
+
+    close(with_foreign_comment)
+    assert len(github.comments[1]) == 1 and github.prs[1]["state"] == "closed"
+
+
+def test_a_text_under_the_limit_is_left_whole():
+    assert deliver.cut("a\nb\n") == "a\nb\n"
+    assert deliver.cut("x" * 10 + "\n", limit=200) == "x" * 10 + "\n"
+
+
+def test_a_text_over_the_limit_is_cut_at_a_line_with_a_note():
+    text = "".join(f"line {i}\n" for i in range(20_000))
+    cut = deliver.cut(text)
+    assert len(cut) <= deliver.BODY_LIMIT
+    assert cut.endswith(deliver.CUT_NOTE + "\n")
+    assert cut.removesuffix(deliver.CUT_NOTE + "\n").endswith("\n\n")
+
+
+def test_github_line_endings_dont_count_as_a_change():
+    assert deliver._same("a\r\nb", "a\nb\n")
+    assert not deliver._same("a\r\nc", "a\nb\n")
+    assert not deliver._same(None, "a\n")
