@@ -1580,12 +1580,10 @@ def test_a_failed_guard_builds_nothing_again_for_its_identity(repos, checked, ve
     assert [u["joined"] for u in units] == ["kept", "kept"]
 
 
-def test_a_group_is_attributed_only_when_every_commit_is_the_machine_accounts():
+def test_a_kept_group_is_reusable_only_when_every_commit_is_the_machine_accounts():
     from dataclasses import replace
 
-    from sdlc.prepare import _State
-
-    state = _State("a", "a", identity=IDENTITY)
+    reusable = integration_branch.reusable
     group = integration_branch.Group(
         "integration",
         ["b"],
@@ -1598,9 +1596,28 @@ def test_a_group_is_attributed_only_when_every_commit_is_the_machine_accounts():
         rules=integration_branch.RULES,
         identities=frozenset({("sdlc", "sdlc@noreply.invalid")}),
     )
-    assert not state.attributed(group)
-    assert state.attributed(replace(group, identities=frozenset({IDENTITY})))
-    assert _State("a", "a").attributed(group)  # without the identity, nothing is pushed
+    mine = replace(group, identities=frozenset({IDENTITY}))
+    both = replace(group, identities=frozenset({IDENTITY, ("sdlc", "sdlc@noreply.invalid")}))
+    assert reusable(group, kept=True, identity=IDENTITY) == (
+        "its commits aren't all the machine account's"
+    )
+    assert reusable(both, kept=True, identity=IDENTITY) is not None
+    assert reusable(mine, kept=True, identity=IDENTITY) is None
+    # Without the identity nothing is pushed; a carried group is stamped again.
+    assert reusable(group, kept=True, identity=None) is None
+    assert reusable(group, kept=False, identity=IDENTITY) is None
+
+
+@pytest.mark.parametrize(
+    "rules", [None, integration_branch.UNVERSIONED, integration_branch.RULES - 1]
+)
+def test_a_group_judged_by_other_gate_rules_is_never_reusable(rules):
+    group = integration_branch.Group(
+        "u", ["b"], [], [], False, [], [], [], rules=rules, identities=frozenset({IDENTITY})
+    )
+    for kept in (True, False):
+        why = integration_branch.reusable(group, kept=kept, identity=IDENTITY)
+        assert why == f"it was judged by gate rules {rules}, not {integration_branch.RULES}"
 
 
 def test_a_marker_is_committed_as_the_machine_account(repos, checked, verifier, tmp_path):

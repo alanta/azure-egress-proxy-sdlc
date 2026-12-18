@@ -341,8 +341,8 @@ class _State:
     def keepable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit keeps: the next one from the bottom, found for the same
         scanned commit, when it is the unit's with the same targets and reasons, sits on the
-        state so far, was judged by this version of the gate rules, and whose commits are all
-        the machine account's (`attributed`). None when there is none."""
+        state so far, and that may be reused as it is (`integration_branch.reusable`). None when
+        there is none."""
         found = self.found
         if found is None or found.base != self.scanned or self.kept >= len(found.groups):
             return None
@@ -350,17 +350,9 @@ class _State:
         below = found.groups[self.kept - 1].top if self.kept else found.base
         if below != self.built_on or not _same(group, name, targets, reasons):
             return None
-        if group.rules != integration_branch.RULES or not self.attributed(group):
+        if integration_branch.reusable(group, kept=True, identity=self.identity):
             return None
         return group
-
-    def attributed(self, group: integration_branch.Group) -> bool:
-        """Whether every commit of the group is authored and committed by the machine account,
-        as a commit GitHub attributes to it: a group made with another identity is built again
-        rather than kept, so that no commit the subject would count as an unknown author's
-        reaches the release PR. A carried group is stamped again, as the account. Without the
-        identity, or the guard, nothing is pushed, so any group may be kept."""
-        return self.identity is None or group.identities == {self.identity}
 
     def blamable(self, name: str, targets: list[dict], reasons: list[str]) -> bool:
         """Whether the found group the search blamed is the unit's, with the same targets and
@@ -370,13 +362,15 @@ class _State:
 
     def carriable(self, name: str, targets: list[dict], reasons: list[str]):
         """The found group the unit carries onto the new scanned commit: the unit's, with the
-        same targets and reasons, on a branch found for an earlier scanned commit, judged by
-        this version of the gate rules."""
+        same targets and reasons, on a branch found for an earlier scanned commit, that may be
+        reused (`integration_branch.reusable`)."""
         found = self.found
         if found is None or found.base == self.scanned:
             return None
         group = next((g for g in found.groups if _same(g, name, targets, reasons)), None)
-        return group if group is not None and group.rules == integration_branch.RULES else None
+        if group is None or integration_branch.reusable(group, kept=False, identity=self.identity):
+            return None
+        return group
 
 
 def _same(group: integration_branch.Group, name: str, targets: list[dict], reasons: list[str]):

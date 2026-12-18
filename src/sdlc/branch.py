@@ -37,7 +37,7 @@ from jsonschema import Draft202012Validator
 
 from sdlc.prepare_record import TARGET_FIELDS, canonical_targets, schema, step_problems
 from sdlc.selection import REASONS as REASON_VALUES
-from sdlc.subject import COMMIT, SubjectError, _git
+from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
 BASE = "Sdlc-Base"
 TARGETS = "Sdlc-Targets"
@@ -51,7 +51,11 @@ KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 # text and stays in the run's record, and the budget this run gave the step.
 DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd")
 
-# The system's own commit identity: no person's name or address.
+# The system's own placeholder identity: no person's name or address. Only two kinds of commit
+# carry it: an applier's or the agent's step (`commit_step`, `commit_unstamped`), which
+# `integration_branch.stamp` commits again as the machine account before anything is pushed;
+# and any commit of a run whose guard didn't read the machine account (`Run.identity`), which
+# then pushes nothing. Every other commit is made as the machine account (`subject.commit_as`).
 IDENTITY = ("sdlc", "sdlc@noreply.invalid")
 
 # Where the fork's branch is fetched to in the checkout, apart from the branch being built.
@@ -366,25 +370,15 @@ def _commit_all(
         full |= {"this_run": True, "changed_files": changed}
         if not _valid(full, "step"):
             raise BranchError(f"not a step the prepare record accepts: {_line(step)[:200]}")
-        name, email = IDENTITY
-        _git(
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
+        commit_as(
+            checkout,
+            IDENTITY,
             "commit",
             "--quiet",
             "--no-verify",
             "--cleanup=verbatim",
             "-m",
             text(full),
-            cwd=checkout,
-            env={
-                "GIT_AUTHOR_NAME": name,
-                "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name,
-                "GIT_COMMITTER_EMAIL": email,
-            },
         )
     except SubjectError as error:
         raise BranchError(f"can't commit the step: {error}") from error

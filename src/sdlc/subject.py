@@ -95,6 +95,27 @@ def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None)
     return result.stdout
 
 
+def commit_as(checkout: Path, identity: tuple[str, str], *args: str) -> str:
+    """Run a git command that makes commits, such as `commit` or `cherry-pick`, in the checkout,
+    with `identity` as their author and committer, unsigned and with no hooks: every commit the
+    system makes goes through here. Raises SubjectError."""
+    name, email = identity
+    return _git(
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        *args,
+        cwd=checkout,
+        env={
+            "GIT_AUTHOR_NAME": name,
+            "GIT_AUTHOR_EMAIL": email,
+            "GIT_COMMITTER_NAME": name,
+            "GIT_COMMITTER_EMAIL": email,
+        },
+    )
+
+
 def resolve(repository: str, ref: str, url: str | None = None) -> Revision:
     """Resolve a branch, tag or full commit hash to the commit it names right now."""
     url = url or github_url(repository)

@@ -48,7 +48,7 @@ from jsonschema import Draft202012Validator
 from sdlc import branch
 from sdlc.branch import _changed, _json, _line, _message, _ok
 from sdlc.prepare_record import TARGET_FIELDS, canonical_targets, schema, step_problems
-from sdlc.subject import COMMIT, SubjectError, _git
+from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
 NAME = "integration"
 BRANCH = f"sdlc/{NAME}"
@@ -116,6 +116,20 @@ class Group:
             "commits": len(self.commits),
             "repair": self.repair,
         }
+
+
+def reusable(group: Group, *, kept: bool, identity: tuple[str, str] | None) -> str | None:
+    """Why a found group can't be reused, or None when it can. A group judged by another
+    version of the gate rules is built again. A group kept as it is (`kept`: the branch was
+    found for the same scanned commit) must also be the machine account's in every commit, as
+    a commit GitHub attributes to it, so that no commit the subject would count as an unknown
+    author's reaches the release PR; a carried group is stamped again as the account, and
+    without the `identity` nothing is pushed, so either may have been made by anyone."""
+    if group.rules != RULES:
+        return f"it was judged by gate rules {group.rules}, not {RULES}"
+    if kept and identity is not None and group.identities != {identity}:
+        return "its commits aren't all the machine account's"
+    return None
 
 
 @dataclass(frozen=True)
@@ -477,13 +491,10 @@ def stamp(
         text = message(subject, unit, step, base, targets, reasons, repair, derived, review)
     except (ValueError, KeyError, TypeError) as error:
         raise IntegrationError(f"the commit can't be stamped: {error}") from error
-    name, email = identity
     try:
-        _git(
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
+        commit_as(
+            checkout,
+            identity,
             "commit",
             "--quiet",
             "--amend",
@@ -493,13 +504,6 @@ def stamp(
             "--cleanup=verbatim",
             "-m",
             text,
-            cwd=checkout,
-            env={
-                "GIT_AUTHOR_NAME": name,
-                "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name,
-                "GIT_COMMITTER_EMAIL": email,
-            },
         )
         stamped = _git("rev-parse", "HEAD", cwd=checkout).strip()
         same = _git("rev-parse", "HEAD^{tree}", cwd=checkout).strip() == tree

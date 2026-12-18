@@ -354,11 +354,11 @@ def _held_back(entries: list[dict[str, Any]], state: _State) -> list[str]:
     agent, run after run."""
     if state.found is None:
         return []
+    kept = state.found.base == state.scanned
     usable = [
         g
         for g in state.found.groups
-        if g.rules == integration_branch.RULES
-        and (state.found.base != state.scanned or state.attributed(g))
+        if integration_branch.reusable(g, kept=kept, identity=state.identity) is None
     ]
     held = []
     for entry in entries:

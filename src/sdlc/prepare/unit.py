@@ -39,7 +39,7 @@ from sdlc.prepare.run import Run, _detail, _entry, _start, _State, _targets
 from sdlc.prepare_record import (
     FAILED_ATTEMPTS,
 )
-from sdlc.subject import SubjectError, _git
+from sdlc.subject import SubjectError, _git, commit_as
 
 
 def stopped_by(unit: dict[str, Any], error: BaseException) -> dict[str, Any]:
@@ -54,23 +54,13 @@ def _picked(checkout: Path, commit: str, identity: tuple[str, str]) -> bool:
     """Pick a commit onto the checkout's HEAD, committed as `identity`; False when it doesn't
     apply cleanly or comes out empty, with the pick abandoned. The pick keeps the commit's
     author until it is stamped (`integration_branch.stamp`)."""
-    name, email = identity
     try:
-        _git(
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
+        commit_as(
+            checkout,
+            identity,
             "cherry-pick",
             "--no-rerere-autoupdate",
             commit,
-            cwd=checkout,
-            env={
-                "GIT_AUTHOR_NAME": name,
-                "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name,
-                "GIT_COMMITTER_EMAIL": email,
-            },
         )
     except SubjectError:
         _ok(checkout, "cherry-pick", "--abort")

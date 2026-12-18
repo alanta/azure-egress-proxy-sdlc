@@ -58,10 +58,9 @@ def _found_repair(
     if state.culprit == integration_branch.NAME:
         return None  # the search blamed it
     group, below = found.groups[-1], found.groups[:-1]
-    if group.rules != integration_branch.RULES:
-        return None  # judged by other gate rules: dropped, and repaired again if CI fails
-    if found.base == state.scanned and not state.attributed(group):
-        return None  # made as another identity: dropped, as for other gate rules
+    kept = found.base == state.scanned
+    if integration_branch.reusable(group, kept=kept, identity=state.identity):
+        return None  # dropped, and repaired again if CI fails
     joined = [e for e in entries if e["outcome"] == INTEGRATED]
     if [e["name"] for e in joined] != [g.unit for g in below]:
         return None
