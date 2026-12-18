@@ -345,7 +345,7 @@ def _moved_on(checkout: Path, run: Run, tip: str) -> str | None:
     return None
 
 
-def _held_back(entries: list[dict[str, Any]], state: "_State") -> list[str]:
+def _held_back(entries: list[dict[str, Any]], state: _State) -> list[str]:
     """The units this run left out for a reason that may pass (deferred, unknown, an error, or
     a marker that wasn't pushed) whose group, for the same targets and reasons, the branch
     found on the fork holds, where a later run could still keep or carry it: a group judged by

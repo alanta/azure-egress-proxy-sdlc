@@ -1,4 +1,5 @@
-"""Where a check's line moved to in a change, and the Go toolchains a change names."""
+"""Where a line of the scan's inventory moved to in a change, and the toolchain declarations
+of the commit a change is built on."""
 
 import re
 from pathlib import Path

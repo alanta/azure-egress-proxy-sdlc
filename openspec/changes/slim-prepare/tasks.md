@@ -4,7 +4,7 @@
 
 ## 2. Split prepare.py into a package
 
-- [x] 2.1 Move `prepare.py` into `prepare/` (`__init__`, `run`, `unit`, `carry`, `fork`, `integration_repair`, `record`) and the bisection search into `search.py`, keeping `sdlc.prepare`'s public names. Verify: the moves change no logic (`git diff --color-moved` shows only moved blocks and imports), `uv run pytest` and ruff pass.
+- [x] 2.1 Move `prepare.py` into `prepare/` (`__init__` with `prepare_units` and `prepare_unit`, `reasons`, `run`, `relocate`, `unit`, `carry`, `fork`, `integration_repair`, `records`) and the bisection search into `search.py`, keeping `sdlc.prepare`'s public names. Verify: the moves change no logic (`git diff --color-moved` shows only moved blocks and imports; tests change only where they patched a module through `prepare`), `uv run pytest` and ruff pass.
 
 ## 3. One reuse decision and one commit helper
 

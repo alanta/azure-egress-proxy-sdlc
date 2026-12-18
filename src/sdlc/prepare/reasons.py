@@ -1,4 +1,5 @@
-"""The outcomes a prepare run gives and the reasons its record states."""
+"""The outcomes a prepare run gives, the reasons its record states, and the run's limits and
+names."""
 
 from sdlc import (
     check,

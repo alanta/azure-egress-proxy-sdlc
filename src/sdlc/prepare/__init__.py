@@ -73,6 +73,8 @@ from sdlc import (
     integration_branch,
     marker,
     release,
+    # sdlc.search imports from this package, so its stages are only looked up when called
+    # (`search._searched`): importing them by name breaks when sdlc.search is imported first.
     search,
 )
 from sdlc.apply import Stopped, apply_unit
