@@ -1,7 +1,6 @@
 """Deliver to GitHub: push the units' marker branches and the factory's own branches to the
 machine account's fork, open, close and read PRs, and dispatch a workflow there. The release
-PR is built on these in `release`. The per-unit draft PRs of `end-to-end-update` (`ensure_pr`,
-`title`, `body`) are no longer opened by a run (integrated-release).
+PR is built on these in `release`.
 
 Only the machine account's token is used, and only at run time. Git gets it from a credential
 helper given with `-c` for github.com only, which reads it from the environment of the one git
@@ -18,8 +17,8 @@ a branch that moved in the meantime is left alone and the push fails.
 PRs are opened from a branch of the fork, and only their title and body are ever changed:
 delivery never reopens, un-drafts, approves or merges a PR. It closes a PR on the subject only
 after GitHub confirms that the machine account opened it, from the expected branch on its fork,
-into the base branch, and that it is still open at the head the run read (`close_pr`,
-`close_pr_from`). A PR inside the fork is closed only when its head and base are the expected
+into the base branch, and that it is still open at the head the run read (`close_pr_from`).
+A PR inside the fork is closed only when its head and base are the expected
 branches of the fork (`close_fork_pr`).
 A body is rendered from the records with the reports' escaping, since names, versions and
 advisories come from upstream, and is cut to stay under GitHub's size limit.
@@ -37,13 +36,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from sdlc import prepare_report, report
 from sdlc.branch import branch_name
 from sdlc.dependabot import API, Response
 from sdlc.subject import COMMIT, SubjectError, _git, github_url
 
 MACHINE_TOKEN_ENV = "SDLC_MACHINE_TOKEN"  # noqa: S105 - a variable name
-NEEDS_REVIEW = "[needs review] "
 # GitHub refuses a PR body over 65536 characters; this leaves room for the closing note.
 BODY_LIMIT = 60_000
 CUT_NOTE = (
@@ -285,13 +282,6 @@ def guard(fork: Fork, url: str, refspec: str, lease: str | None) -> None:
         raise PushRefused(f"the lease {lease!r} isn't a commit")
 
 
-def push(
-    checkout: Path, fork: Fork, unit_name: str, head: str, expected: str | None, token: str
-) -> None:
-    """Push `head` to sdlc/<unit> on the fork, as `push_branch` does."""
-    push_branch(checkout, fork, branch_name(unit_name), head, expected, token)
-
-
 def push_branch(
     checkout: Path, fork: Fork, branch: str, head: str, expected: str | None, token: str
 ) -> None:
@@ -357,60 +347,6 @@ def push_branch(
             raise DeliveryError(message) from error
 
 
-def needs_review(unit: dict[str, Any]) -> bool:
-    """The check marked the change, or the agent made part of it (until issue #50)."""
-    return bool(unit.get("check", {}).get("needs_review")) or any(
-        s["kind"] == "agent" for s in unit["steps"]
-    )
-
-
-def title(unit: dict[str, Any]) -> str:
-    """The PR's title: the unit's name, which the record restricts to a safe set of characters,
-    after the review mark where it applies."""
-    return f"{NEEDS_REVIEW if needs_review(unit) else ''}Update {unit['name']}"
-
-
-def body(unit: dict[str, Any], selected: dict[str, Any], scan: dict[str, Any]) -> str:
-    """The PR's body, from the prepare record's unit and the scan record it came from: the
-    unit's reason, evidence and targets, the steps that made the change, its check and the
-    review mark. It holds nothing that changes from run to run for the same change, such as
-    CI, a time or a release's age, so an unchanged change leaves its PR unchanged."""
-    lines = []
-    if needs_review(unit):
-        why = []
-        paths = unit.get("check", {}).get("review_paths", [])
-        if paths:
-            why.append("it changes " + ", ".join(report.text(p) for p in paths))
-        raises = unit.get("check", {}).get("directive_raises", [])
-        if raises:
-            why.append(
-                "Go's tooling raised "
-                + ", ".join(prepare_report.raise_text(r, raises) for r in raises)
-                + ", so CI, the Dockerfiles' Go images and developers' machines need that Go"
-            )
-        if any(s["kind"] == "agent" for s in unit["steps"]):
-            why.append("the agent made part of it")
-        lines += [f"**Needs review:** {'; '.join(why)}.", ""]
-    subject = scan["subject"]
-    lines += [
-        f"Prepared by the SDLC system from a scan of {report.text(subject['repository'])} at "
-        f"{report.text(subject['commit'])}. It stays a draft until a maintainer decides.",
-        "",
-    ]
-    lines += report._unit(report._View(scan), selected, ages=False)
-    agent = any(s["kind"] == "agent" for s in unit["steps"])
-    lines += [
-        "### Change",
-        "",
-        f"- The agent made changes: {'yes' if agent else 'no'}",
-        f"- Steps: {len(unit['steps'])}",
-    ]
-    for step in unit["steps"]:
-        lines += prepare_report._step(step, run=False)
-    lines += prepare_report._check(unit["check"])
-    return cut("\n".join(lines) + "\n")
-
-
 def cut(text: str, limit: int = BODY_LIMIT) -> str:
     """The text, or as many whole lines of it as fit under the limit with the closing note."""
     if len(text) <= limit:
@@ -430,57 +366,6 @@ def _same(found: Any, wanted: str) -> bool:
 
 def pr_link(subject: str, number: int) -> dict[str, Any]:
     return {"number": number, "url": f"https://github.com/{subject}/pull/{number}"}
-
-
-def ensure_pr(
-    fork: Fork,
-    base: str,
-    unit_name: str,
-    pr_title: str,
-    pr_body: str,
-    token: str,
-    *,
-    send: Send = send,
-) -> tuple[dict[str, Any], str]:
-    """The unit's open PR, opened as a draft if there is none, else with its title and body
-    updated where they differ; and what was done: opened, updated or unchanged.
-    Raises DeliveryError, with the PR when there is one."""
-    head = f"{fork.account}:{branch_name(unit_name)}"
-    found = _open_pr(fork, base, unit_name, token, send)
-    if found is not None:
-        link = pr_link(fork.subject, _number(found))
-        if _same(found.get("title"), pr_title) and _same(found.get("body"), pr_body):
-            return link, "unchanged"
-        url = f"{API}/repos/{fork.subject}/pulls/{link['number']}"
-        try:
-            _call(send, "PATCH", url, token, {"title": pr_title, "body": pr_body})
-        except DeliveryError as error:
-            raise DeliveryError(str(error), link) from error
-        return link, "updated"
-
-    payload = {"title": pr_title, "body": pr_body, "head": head, "base": base, "draft": True}
-    created = _call(send, "POST", f"{API}/repos/{fork.subject}/pulls", token, payload, ok=(201,))
-    if not isinstance(created, dict):
-        raise DeliveryError(f"GitHub's answer to opening the PR from {head} isn't an object.")
-    link = pr_link(fork.subject, _number(created))
-    if created.get("draft") is not True:
-        raise DeliveryError(f"GitHub opened PR #{link['number']}, but not as a draft.", link)
-    return link, "opened"
-
-
-def open_pr(
-    fork: Fork, base: str, unit_name: str, token: str, *, send: Send = send
-) -> dict[str, Any] | None:
-    """The unit's open PR, as a link, or None when it has none. Raises DeliveryError when
-    GitHub's answer doesn't say."""
-    found = _open_pr(fork, base, unit_name, token, send)
-    return None if found is None else pr_link(fork.subject, _number(found))
-
-
-def _open_pr(
-    fork: Fork, base: str, unit_name: str, token: str, send: Send
-) -> dict[str, Any] | None:
-    return open_pr_from(fork, base, branch_name(unit_name), token, send=send)
 
 
 def open_pr_from(
@@ -532,25 +417,6 @@ def _number(pr: Any) -> int:
     return number
 
 
-def close_pr(
-    fork: Fork,
-    base: str,
-    number: int,
-    unit_name: str,
-    head: str,
-    comment: str,
-    token: str,
-    *,
-    send: Send = send,
-) -> None:
-    """Comment on the unit's PR, then close it. Before either, GitHub must confirm that the PR
-    is still open at `head`, from the unit's branch on the fork into `base`, and was opened by
-    the machine account. The comment isn't posted again when the machine account's closing
-    comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
-    PR isn't closed, saying whether the closing comment is on it."""
-    close_pr_from(fork, base, number, branch_name(unit_name), head, comment, token, send=send)
-
-
 def close_pr_from(
     fork: Fork,
     base: str,
@@ -562,7 +428,11 @@ def close_pr_from(
     *,
     send: Send = send,
 ) -> None:
-    """Close PR `number` from the fork's `branch` into `base`, as `close_pr` does."""
+    """Comment on PR `number`, then close it. Before either, GitHub must confirm that the PR
+    is still open at `head`, from the fork's `branch` into `base`, and was opened by the
+    machine account. The comment isn't posted again when the machine account's closing
+    comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
+    PR isn't closed, saying whether the closing comment is on it."""
     url = f"{API}/repos/{fork.subject}/pulls/{number}"
     pr = _call(send, "GET", url, token)
     why = _not_ours(pr, fork, branch, base, head)

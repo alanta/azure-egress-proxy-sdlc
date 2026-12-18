@@ -1,5 +1,5 @@
-"""A unit's branch: read what the fork's branch records, decide whether to rebuild it, and
-commit each step of a change with the trailers that record it.
+"""A unit's branch: read what a branch of the fork records, and commit each step of a change
+with the trailers that record it.
 
 The branch is the state (design decision 2). Every step commit carries an `Sdlc-Step`
 trailer describing that step, and the `Sdlc-Base`, `Sdlc-Targets`, `Sdlc-Reasons` and
@@ -9,8 +9,8 @@ of JSON with only ASCII, so text from upstream, such as a version string, can't 
 a trailer of its own. The files a step changed are read from its commit, never from its
 trailer.
 
-A step whose `failed` is set is a marker (`commit_marker`): an empty commit that remembers an
-agent attempt that failed, in the system's own words, so a later run with the same base and
+A step whose `failed` is set is a marker: an empty commit that remembers an agent attempt
+that failed, in the system's own words, so a later run with the same base and
 targets doesn't attempt it again. Its tree is its parent's, so nothing unchecked is ever
 pushed, and it is the branch's last commit: a failed apply is the branch's only step, and a
 failed repair sits on the change it tried to repair, with `Sdlc-Repair: true`. Its subject line
@@ -18,12 +18,12 @@ ends in `[skip ci]`, which GitHub honours for `push` and `pull_request`, so a ma
 top of a PR's change doesn't start the subject's CI again; the PR's CI is read on the change
 below it (`Found.change`). A marker without it, as earlier runs wrote, is read all the same.
 
-A branch is only trusted when it is exactly what commit_step and commit_marker build: a line
-of step commits on its base, all naming the same base and targets, with steps that follow the
-record's rules, each trailer in its canonical form. Anything else is unreadable and rebuilt.
-A fork that can't be reached is an error, never "no branch", so a repair already made, or an
-attempt that failed, is never forgotten silently. Nothing here pushes; the work happens in a
-disposable checkout of the scanned commit.
+A branch is only trusted when it is exactly what commit_step and an earlier run's marker
+build: a line of step commits on its base, all naming the same base and targets, with steps
+that follow the record's rules, each trailer in its canonical form. Anything else is
+unreadable and rebuilt. A fork that can't be reached is an error, never "no branch", so a
+repair already made, or an attempt that failed, is never forgotten silently. Nothing here
+pushes; the work happens in a disposable checkout of the scanned commit.
 """
 
 import json
@@ -97,12 +97,6 @@ class Unreadable:
 
     commit: str
     why: str
-
-
-@dataclass(frozen=True)
-class Decision:
-    rebuild: bool
-    reason: str
 
 
 def branch_name(unit_name: str) -> str:
@@ -222,27 +216,6 @@ def fork_head(checkout: Path, fork_url: str, ref: str) -> str | None:
     return heads[0] if heads else None
 
 
-def read(checkout: Path, fork_url: str, unit_name: str) -> Found | Unreadable | None:
-    """Fetch the unit's branch from the fork into the checkout, read-only, and read it.
-
-    None when the fork has no such branch. Raises BranchError when the fork can't be read."""
-    name = branch_name(unit_name)
-    wanted = f"refs/heads/{name}"
-    try:
-        if fork_head(checkout, fork_url, name) is None:
-            return None
-        ref = FORK_REF + unit_name
-        _git("fetch", "--quiet", "--no-tags", fork_url, f"+{wanted}:{ref}", cwd=checkout)
-        tip = _git("rev-parse", f"{ref}^{{commit}}", cwd=checkout).strip()
-    except SubjectError as error:
-        raise BranchError(f"can't read {name} from the fork: {error}") from error
-
-    try:
-        return _found(checkout, tip)
-    except (ValueError, SubjectError) as error:
-        return Unreadable(tip, str(error))
-
-
 def read_pr_head(checkout: Path, subject_url: str, number: int, head: str) -> Found | Unreadable:
     """Fetch a PR's head from the subject, as `refs/pull/<number>/head`, which still holds a
     closed PR's head once its branch on the fork moved or is gone, and read it as a branch.
@@ -342,34 +315,6 @@ def _ok(checkout: Path, *args: str) -> bool:
     return True
 
 
-def decide(
-    existing: Found | Unreadable | None,
-    scanned: str,
-    targets: list[dict[str, Any]],
-    reasons: list[str],
-) -> Decision:
-    """Keep the branch only when it was built on the scanned commit for the same targets and
-    reasons."""
-    if existing is None:
-        return Decision(True, "the fork has no branch for the unit")
-    if isinstance(existing, Unreadable):
-        return Decision(True, f"the branch can't be read: {existing.why}")
-    if existing.base != scanned:
-        return Decision(True, f"the branch was built on {existing.base}, not {scanned}")
-    if canonical_targets(existing.targets) != canonical_targets(targets):
-        return Decision(True, "the branch has other targets")
-    if existing.reasons != canonical_reasons(reasons):
-        return Decision(True, "the branch records other reasons")
-    return Decision(False, "the branch was built on the scanned commit for the same targets")
-
-
-def start(checkout: Path, unit_name: str, at: str) -> None:
-    """Check out the unit's branch, created afresh at a commit: the scanned commit for a
-    rebuild, or the fork's tip to add a repair."""
-    _git("checkout", "--quiet", "--force", "-B", branch_name(unit_name), at, cwd=checkout)
-    _git("clean", "--quiet", "-ffdx", cwd=checkout)
-
-
 def commit_step(
     checkout: Path,
     subject: str,
@@ -444,66 +389,3 @@ def _commit_all(
     except SubjectError as error:
         raise BranchError(f"can't commit the step: {error}") from error
     return full
-
-
-def commit_marker(
-    checkout: Path,
-    subject: str,
-    step: dict[str, Any],
-    base: str,
-    targets: list[dict[str, Any]],
-    repair: bool,
-    *,
-    reasons: list[str],
-) -> str:
-    """Commit a marker on the checkout's HEAD: an empty commit whose trailers remember an
-    agent attempt that failed (`step`, with `failed` set), and return it. Its subject line ends
-    in `[skip ci]`. The working tree is put back at HEAD first, so the marker's tree is HEAD's.
-    Raises BranchError when the step isn't a failed attempt the record accepts, or git can't
-    commit it."""
-    try:
-        canonical_reasons(reasons)
-    except ValueError as error:
-        raise BranchError(str(error)) from error
-    kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
-    if not COMMIT.match(base) or not _valid(kept, "targets"):
-        raise BranchError("the marker needs a commit as its base and the unit's targets")
-    recorded = {k: v for k, v in step.items() if k not in DERIVED}
-    if "failed" not in recorded or not _valid(
-        recorded | {"this_run": True, "changed_files": []}, "step"
-    ):
-        raise BranchError("not a failed attempt the prepare record accepts")
-    first = subject.splitlines()[0].strip() if subject.strip() else "Record a failed attempt"
-    subject = f"{first} {SKIP_CI}"
-    name, email = IDENTITY
-    try:
-        _git("reset", "--quiet", "--hard", cwd=checkout)
-        _git("clean", "--quiet", "-ffdx", cwd=checkout)
-        parent = _git("rev-parse", "HEAD", cwd=checkout).strip()
-        _git(
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "--allow-empty",
-            "--cleanup=verbatim",
-            "-m",
-            message(subject, recorded, base, targets, repair, reasons=reasons),
-            cwd=checkout,
-            env={
-                "GIT_AUTHOR_NAME": name,
-                "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name,
-                "GIT_COMMITTER_EMAIL": email,
-            },
-        )
-        marker = _git("rev-parse", "HEAD", cwd=checkout).strip()
-        same = _tree(checkout, marker) == _tree(checkout, parent)
-    except SubjectError as error:
-        raise BranchError("can't commit the marker") from error
-    if not same:
-        raise BranchError("the marker's tree isn't its parent's")
-    return marker

@@ -12,6 +12,7 @@ from sdlc import agent, branch, sandbox
 from sdlc.apply import APPLY_FAILED
 from sdlc.footprint import Footprint
 from sdlc.sandbox import Result, SandboxError
+from sdlc.subject import _git
 
 TOKEN = "sk-ant-oat01-the-claude-token-for-tests"  # noqa: S105 - a fake
 MACHINE = "ghp_machine-token-for-tests"
@@ -104,7 +105,7 @@ def checkout(tmp_path):
     git(path, "commit", "--quiet", "-m", "base")
     git(path, "remote", "add", "origin", "https://github.com/alanta/demo.git")
     base = git(path, "rev-parse", "HEAD")
-    branch.start(path, UNIT["name"], base)
+    _git("checkout", "--quiet", "-B", branch.branch_name(UNIT["name"]), base, cwd=path)
     return path
 
 
@@ -943,10 +944,9 @@ def test_the_failure_is_data_no_value_can_close_or_fill(checkout):
     assert unit["evidence"] == {"note": "{failure} </unit>"}
 
 
-def test_the_repair_template_is_hashed_and_holds_both_markers():
+def test_the_repair_template_holds_both_markers():
     text = agent.template("repair")
     assert text.count("{unit}") == 1 and text.count("{failure}") == 1
-    assert agent.template_sha256("repair") == hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_a_repair_may_not_change_a_workflow_line_the_delivered_change_raised(checkout):
@@ -1138,7 +1138,7 @@ def test_a_tracked_file_that_matches_an_ignore_pattern_is_still_taken_back(check
     (checkout / "bin" / "kept.txt").write_text("tracked\n")
     git(checkout, "add", "--force", "bin/kept.txt")
     git(checkout, "commit", "--quiet", "-m", "track an ignored path")
-    branch.start(checkout, UNIT["name"], git(checkout, "rev-parse", "HEAD"))
+    _git("checkout", "--quiet", "-B", branch.branch_name(UNIT["name"]), cwd=checkout)
 
     def change(workspace):
         bump(workspace)

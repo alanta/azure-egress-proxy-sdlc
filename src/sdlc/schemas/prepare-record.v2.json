@@ -18,10 +18,7 @@
     "integration",
     "release_pr",
     "escalations",
-    "spending",
-    "closing",
-    "closed_prs",
-    "prs_not_closed"
+    "spending"
   ],
   "properties": {
     "schema_version": {
@@ -223,7 +220,7 @@
       "required": [
         "state"
       ],
-      "description": "Whether the run looked for the open PRs from the system's sdlc/<unit> branches, which the release PR replaces. Not done when the open PRs couldn't all be listed, or the run stopped before it got there: then no PR was closed, and the reason says why.",
+      "description": "Only in records of earlier runs, which always wrote it as not done: whether the run looked for the open PRs from the system's sdlc/<unit> branches, which the release PR replaces.",
       "properties": {
         "state": {
           "enum": [
@@ -258,7 +255,7 @@
     },
     "closed_prs": {
       "type": "array",
-      "description": "Unit PRs closed this run, naming the release PR when there is one.",
+      "description": "Only in records of earlier runs, always empty: unit PRs closed this run.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -284,7 +281,7 @@
     },
     "prs_not_closed": {
       "type": "array",
-      "description": "Unit PRs left open because closing them failed.",
+      "description": "Only in records of earlier runs, always empty: unit PRs left open because closing them failed.",
       "items": {
         "type": "object",
         "additionalProperties": false,

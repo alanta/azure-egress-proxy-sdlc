@@ -496,7 +496,7 @@ def render_integration(record: dict[str, Any]) -> str:
     if "ci" in release:
         lines += ["", "Its CI on the subject:", ""]
         lines += _ci(release["ci"]) + _failed_checks(release["ci"])
-    if record["closing"]["state"] == "not_done":
+    if record.get("closing", {}).get("state") == "not_done":
         lines += ["", f"Unit PRs not closed: {text(record['closing']['reason'])}"]
     return "\n".join(lines) + "\n"
 

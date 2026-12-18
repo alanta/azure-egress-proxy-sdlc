@@ -1823,10 +1823,6 @@ def _refused_again(
     return False
 
 
-def _file_of(by_id: dict[str, dict[str, Any]], dependency: str) -> str | None:
-    return (by_id.get(dependency) or {}).get("location", {}).get("file")
-
-
 def _picked(checkout: Path, commit: str, identity: tuple[str, str]) -> bool:
     """Pick a commit onto the checkout's HEAD, committed as `identity`; False when it doesn't
     apply cleanly or comes out empty, with the pick abandoned. The pick keeps the commit's
@@ -2490,12 +2486,6 @@ def record(
         or {"action": "none", "reason": "This run didn't get as far as the release PR."},
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
-        "closing": {
-            "state": "not_done",
-            "reason": "This run doesn't close the PRs of the units' branches yet.",
-        },
-        "closed_prs": [],
-        "prs_not_closed": [],
     }
 
 

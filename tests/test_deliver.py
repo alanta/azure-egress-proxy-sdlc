@@ -9,10 +9,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 
 from sdlc import deliver, subject
-from sdlc.branch import commit_step, start
+from sdlc.branch import branch_name, commit_step
 from sdlc.dependabot import Response
-from sdlc.report import text
-from sdlc.subject import Revision, checkout
+from sdlc.subject import Revision, _git, checkout
 
 SUBJECT = "alanta/demo"
 ACCOUNT = "alanta-factory"
@@ -54,7 +53,7 @@ def fork_of(fork_path, default_branch="main"):
 
 
 def built(path, scanned, version="3.15"):
-    start(path, "docker-minor-patch", scanned)
+    _git("checkout", "--quiet", "-B", branch_name("docker-minor-patch"), scanned, cwd=path)
     (path / "Dockerfile").write_text(f"FROM python:{version}\n")
     commit_step(path, "Apply", {"kind": "applier"}, scanned, TARGETS, False, reasons=["batch"])
     return git(path, "rev-parse", "HEAD")
@@ -84,7 +83,7 @@ def test_a_push_puts_the_branch_on_the_fork(origin):
     scanned = git(repo, "rev-parse", "HEAD")
     with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
         head = built(path, scanned)
-        deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+        deliver.push_branch(path, fork_of(fork_path), "sdlc/docker-minor-patch", head, None, TOKEN)
     assert on_fork(fork_path) == head
     assert on_fork(fork_path, "main") == scanned
 
@@ -95,17 +94,17 @@ def test_a_push_replaces_only_the_head_it_read(origin):
     fork = fork_of(fork_path)
     with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
         first = built(path, scanned)
-        deliver.push(path, fork, "docker-minor-patch", first, None, TOKEN)
+        deliver.push_branch(path, fork, "sdlc/docker-minor-patch", first, None, TOKEN)
         second = built(path, scanned, "3.14")
         # The branch is there now, so a push that expects none is refused by the lease.
         with pytest.raises(
             deliver.DeliveryError, match=r"(?s)^git push failed: .*(stale info|rejected)"
         ):
-            deliver.push(path, fork, "docker-minor-patch", second, None, TOKEN)
+            deliver.push_branch(path, fork, "sdlc/docker-minor-patch", second, None, TOKEN)
         with pytest.raises(deliver.DeliveryError):
-            deliver.push(path, fork, "docker-minor-patch", second, "f" * 40, TOKEN)
+            deliver.push_branch(path, fork, "sdlc/docker-minor-patch", second, "f" * 40, TOKEN)
         assert on_fork(fork_path) == first
-        deliver.push(path, fork, "docker-minor-patch", second, first, TOKEN)
+        deliver.push_branch(path, fork, "sdlc/docker-minor-patch", second, first, TOKEN)
     assert on_fork(fork_path) == second
 
 
@@ -116,7 +115,7 @@ def test_the_token_is_in_no_argument_and_reaches_git_only_through_the_environmen
     scanned = git(repo, "rev-parse", "HEAD")
     with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
         head = built(path, scanned)
-        deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+        deliver.push_branch(path, fork_of(fork_path), "sdlc/docker-minor-patch", head, None, TOKEN)
         written = [p for p in path.rglob("*") if p.is_file()]
         assert all(TOKEN.encode() not in p.read_bytes() for p in written)
     pushes = [(args, env) for args, env in calls if "push" in args]
@@ -216,7 +215,9 @@ def test_the_push_ignores_the_checkouts_and_the_users_git_config(origin, monkeyp
         with monkeypatch.context() as patched:
             patched.setenv("HOME", str(home))
             patched.setenv("XDG_CONFIG_HOME", str(home))
-            deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+            deliver.push_branch(
+                path, fork_of(fork_path), "sdlc/docker-minor-patch", head, None, TOKEN
+            )
     assert on_fork(fork_path) == head
     assert git(elsewhere, "for-each-ref") == ""
     assert not ran.exists()
@@ -238,7 +239,9 @@ def test_the_guard_checks_the_url_git_says_it_will_use(origin, monkeypatch):
     with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
         head = built(path, scanned)
         with pytest.raises(deliver.PushRefused, match="subject"):
-            deliver.push(path, fork_of(fork_path), "docker-minor-patch", head, None, TOKEN)
+            deliver.push_branch(
+                path, fork_of(fork_path), "sdlc/docker-minor-patch", head, None, TOKEN
+            )
     assert not any("push" in args for args in ran)
     assert on_fork(fork_path) is None
 
@@ -249,10 +252,10 @@ def test_a_moved_branch_refuses_the_push_as_a_lease(origin):
     fork = fork_of(fork_path)
     with checkout(Revision(SUBJECT, "main", scanned), url=str(repo), history=True) as path:
         first = built(path, scanned)
-        deliver.push(path, fork, "docker-minor-patch", first, None, TOKEN)
+        deliver.push_branch(path, fork, "sdlc/docker-minor-patch", first, None, TOKEN)
         second = built(path, scanned, "3.14")
         with pytest.raises(deliver.LeaseRefused):
-            deliver.push(path, fork, "docker-minor-patch", second, None, TOKEN)
+            deliver.push_branch(path, fork, "sdlc/docker-minor-patch", second, None, TOKEN)
 
 
 HEAD = "a" * 40
@@ -321,7 +324,7 @@ def test_the_integration_branch_is_pushed_to_the_fork(origin):
 def test_a_refused_push_never_runs_git(origin, calls):
     fork = replace(fork_of(origin[1]), default_branch=None)
     with pytest.raises(deliver.PushRefused):
-        deliver.push(origin[0], fork, "docker-minor-patch", HEAD, None, TOKEN)
+        deliver.push_branch(origin[0], fork, "sdlc/docker-minor-patch", HEAD, None, TOKEN)
     assert calls == []
 
 
@@ -331,7 +334,9 @@ def test_a_failed_push_says_why_without_the_token(origin, monkeypatch):
 
     monkeypatch.setattr(deliver, "_git", failing)
     with pytest.raises(deliver.DeliveryError) as raised:
-        deliver.push(origin[0], fork_of(origin[1]), "docker-minor-patch", HEAD, None, TOKEN)
+        deliver.push_branch(
+            origin[0], fork_of(origin[1]), "sdlc/docker-minor-patch", HEAD, None, TOKEN
+        )
     assert TOKEN not in str(raised.value)
     assert "Authentication failed for ***" in str(raised.value)
 
@@ -719,72 +724,15 @@ def test_an_unreadable_user_gives_no_commit_identity():
         deliver.identity(deliver.fork_for(SUBJECT, ACCOUNT), TOKEN, send=github)
 
 
-def ensure(github, title="Update docker-minor-patch", body="body\n"):
+def open_from(github):
     fork = verified(github)
-    return deliver.ensure_pr(fork, "main", "docker-minor-patch", title, body, TOKEN, send=github)
-
-
-def test_a_unit_without_a_pr_gets_a_draft():
-    github = FakeGitHub()
-    pr, action = ensure(github)
-    assert action == "opened"
-    assert pr == {"number": 1, "url": "https://github.com/alanta/demo/pull/1"}
-    [(method, url, payload)] = github.writes()
-    assert (method, url) == ("POST", f"{API}/repos/{SUBJECT}/pulls")
-    assert payload == {
-        "title": "Update docker-minor-patch",
-        "body": "body\n",
-        "head": "alanta-factory:sdlc/docker-minor-patch",
-        "base": "main",
-        "draft": True,
-    }
-
-
-def test_an_unchanged_pr_is_left_alone_and_never_duplicated():
-    github = FakeGitHub()
-    ensure(github)
-    pr, action = ensure(github)
-    assert (pr["number"], action) == (1, "unchanged")
-    assert len(github.writes()) == 1
-    assert list(github.prs) == [1]
-
-
-def test_github_line_endings_dont_count_as_a_change():
-    github = FakeGitHub()
-    github.add(4, "sdlc/docker-minor-patch", title="Update docker-minor-patch", body="a\r\nb")
-    assert ensure(github, body="a\nb\n") == (
-        {"number": 4, "url": "https://github.com/alanta/demo/pull/4"},
-        "unchanged",
-    )
-
-
-def test_a_changed_pr_gets_only_its_title_and_body_updated():
-    github = FakeGitHub()
-    ensure(github)
-    pr, action = ensure(github, title="[needs review] Update docker-minor-patch", body="new\n")
-    assert (pr["number"], action) == (1, "updated")
-    method, url, payload = github.writes()[-1]
-    assert (method, url) == ("PATCH", f"{API}/repos/{SUBJECT}/pulls/1")
-    # Never its state or draft mark: delivery doesn't reopen or un-draft a PR.
-    assert payload == {"title": "[needs review] Update docker-minor-patch", "body": "new\n"}
-    assert list(github.prs) == [1]
-
-
-def test_a_closed_pr_is_never_reopened():
-    github = FakeGitHub()
-    github.add(3, "sdlc/docker-minor-patch", state="closed")
-    pr, action = ensure(github)
-    assert (pr["number"], action) == (4, "opened")
-    assert github.prs[3]["state"] == "closed"
-    assert all(method == "POST" for method, _, _ in github.writes())
+    return deliver.open_pr_from(fork, "main", "sdlc/docker-minor-patch", TOKEN, send=github)
 
 
 def test_someone_elses_pr_from_a_branch_of_the_same_name_isnt_the_units():
     github = FakeGitHub()
     github.add(2, "sdlc/docker-minor-patch", owner="someone")
-    pr, action = ensure(github)
-    assert action == "opened" and pr["number"] == 3
-    assert github.prs[2]["title"] == "t"
+    assert open_from(github) is None
 
 
 def test_a_pr_into_another_base_branch_isnt_the_units():
@@ -795,9 +743,7 @@ def test_a_pr_into_another_base_branch_isnt_the_units():
     pr = github.prs[2]
     assert not deliver._from(pr, verified(github), "sdlc/docker-minor-patch", "main")
     assert deliver._from(pr, verified(github), "sdlc/docker-minor-patch", "release")
-    found, action = ensure(github)
-    assert action == "opened" and found["number"] == 3
-    assert github.prs[2]["title"] == "t"
+    assert open_from(github) is None
 
 
 def test_two_open_prs_from_the_units_branch_fail_rather_than_pick_one():
@@ -805,42 +751,8 @@ def test_two_open_prs_from_the_units_branch_fail_rather_than_pick_one():
     github.add(5, "sdlc/docker-minor-patch")
     github.add(6, "sdlc/docker-minor-patch")
     with pytest.raises(deliver.DeliveryError, match=r"more than one open PR .*#5, #6"):
-        ensure(github)
+        open_from(github)
     assert github.writes() == []
-
-
-def test_a_pr_github_didnt_open_as_a_draft_is_a_failure_that_names_it():
-    github = FakeGitHub(draft=False)
-    with pytest.raises(deliver.DeliveryError, match="not as a draft") as raised:
-        ensure(github)
-    assert raised.value.pr == {"number": 1, "url": "https://github.com/alanta/demo/pull/1"}
-
-
-def test_a_refused_pr_says_what_github_said():
-    github = FakeGitHub()
-    github.fail["POST"] = Response(
-        422,
-        {},
-        json.dumps(
-            {"message": "Validation Failed", "errors": [{"message": "No commits between"}]}
-        ).encode(),
-    )
-    with pytest.raises(deliver.DeliveryError) as raised:
-        ensure(github)
-    assert str(raised.value) == (
-        "GitHub answered 422 to POST /repos/alanta/demo/pulls: Validation Failed; No commits "
-        "between."
-    )
-    assert raised.value.pr is None
-
-
-def test_a_failed_update_still_names_the_pr():
-    github = FakeGitHub()
-    ensure(github)
-    github.fail["PATCH"] = Response(403, {}, b'{"message": "Forbidden"}')
-    with pytest.raises(deliver.DeliveryError, match="403") as raised:
-        ensure(github, body="other\n")
-    assert raised.value.pr["number"] == 1
 
 
 def test_an_unreachable_api_is_a_failure():
@@ -848,211 +760,11 @@ def test_an_unreachable_api_is_a_failure():
         raise OSError("connection refused")
 
     with pytest.raises(deliver.DeliveryError, match="couldn't be reached"):
-        deliver.ensure_pr(
-            deliver.fork_for(SUBJECT, ACCOUNT), "main", "x", "t", "b", TOKEN, send=unreachable
+        deliver.open_pr_from(
+            deliver.fork_for(SUBJECT, ACCOUNT), "main", "sdlc/x", TOKEN, send=unreachable
         )
 
 
 def test_send_only_calls_githubs_api():
     with pytest.raises(deliver.DeliveryError, match="isn't in GitHub's API"):
         deliver.send("POST", "https://example.com/repos/x/y/pulls", TOKEN, {})
-
-
-# The PR's title and body, from a prepare record's unit and the scan record.
-
-DEP = "dockerfile:Dockerfile:python"
-EVIL = "<img src=x onerror=alert(1)> [x](http://evil.example) @someone **bold**"
-
-
-def scan_record(advisory=EVIL):
-    selected = {
-        "name": "security-docker-python",
-        "reasons": ["security"],
-        "subject": {"ecosystem": "docker", "name": "python"},
-        "breaking": False,
-        "targets": [
-            {
-                "dependency": DEP,
-                "current": "3.12",
-                "version": "3.15",
-                "update_type": "minor",
-                "age_days": "unknown",
-            }
-        ],
-        "evidence": {
-            "advisories": [
-                {
-                    "advisory": advisory,
-                    "dependency": DEP,
-                    "fixed_version": "3.15",
-                    "reachability": "unknown",
-                    "source": "osv-scanner",
-                }
-            ]
-        },
-    }
-    record = {
-        "subject": {"repository": SUBJECT, "ref": "main", "commit": "c" * 40},
-        "inventory": [
-            {
-                "id": DEP,
-                "ecosystem": "docker",
-                "name": "python",
-                "current": "3.12",
-                "location": {"file": "Dockerfile", "line": 1},
-            }
-        ],
-        "candidates": [],
-        "gaps": [],
-    }
-    return record, selected
-
-
-def prepared(needs_review=False, agent=False):
-    steps = [{"kind": "applier", "this_run": True, "changed_files": ["Dockerfile"]}]
-    if agent:
-        steps.append(
-            {
-                "kind": "agent",
-                "this_run": True,
-                "role": "repair",
-                "model": "claude-sonnet-5-5",
-                "image": "sdlc-agent@sha256:" + "0" * 64,
-                "claude_code_version": "2.0.0",
-                "prompt_sha256": "1" * 64,
-                "result": {"turns": 3, "cost_usd": 0.1, "session_id": "s"},
-                "changed_files": ["Dockerfile"],
-            }
-        )
-    return {
-        "name": "security-docker-python",
-        "breaking": False,
-        "targets": [{"dependency": DEP, "current": "3.12", "version": "3.15"}],
-        "outcome": "",
-        "steps": steps,
-        "check": {
-            "result": "passed",
-            "compared": [DEP],
-            "failures": [],
-            "changed_paths": ["Dockerfile"],
-            "transitive_changes": [],
-            "needs_review": needs_review,
-            "review_paths": ["Dockerfile"] if needs_review else [],
-            "directive_raises": [],
-        },
-    }
-
-
-@pytest.mark.parametrize(
-    ("needs_review", "agent", "marked"),
-    [(False, False, False), (True, False, True), (False, True, True), (True, True, True)],
-)
-def test_the_title_carries_the_review_mark_where_it_applies(needs_review, agent, marked):
-    unit = prepared(needs_review, agent)
-    title = deliver.title(unit)
-    assert title.startswith("[needs review] ") == marked
-    assert title.endswith("Update security-docker-python")
-    record, selected = scan_record()
-    body = deliver.body(unit, selected, record)
-    assert ("**Needs review:**" in body) == marked
-    if needs_review:
-        assert "it changes Dockerfile" in body
-    if agent:
-        assert "the agent made part of it" in body
-        assert "The agent made changes: yes" in body
-    else:
-        assert "The agent made changes: no" in body
-
-
-def test_a_go_directive_raise_marks_the_title_and_says_why_in_the_body():
-    unit = prepared()
-    unit["check"].update(
-        needs_review=True,
-        directive_raises=[
-            {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
-        ],
-    )
-    assert deliver.title(unit).startswith("[needs review] ")
-    record, selected = scan_record()
-    body = deliver.body(unit, selected, record)
-    assert (
-        "**Needs review:** Go's tooling raised go in proxy/go.mod from 1.25.14 to 1.26.0, so CI, "
-        "the Dockerfiles' Go images and developers' machines need that Go." in body
-    )
-    assert "Go directive raised: go in proxy/go.mod from 1.25.14 to 1.26.0" in body
-    assert body == deliver.body(unit, selected, record)
-
-
-def test_a_redundant_toolchain_removal_is_said_in_the_body():
-    unit = prepared()
-    unit["check"].update(
-        needs_review=True,
-        directive_raises=[
-            {"file": "go.mod", "directive": "go", "from": "1.21.0", "to": "1.24.0"},
-            {"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None},
-        ],
-    )
-    record, selected = scan_record()
-    body = deliver.body(unit, selected, record)
-    assert (
-        "Go's tooling raised go in go.mod from 1.21.0 to 1.24.0, removed `toolchain go1.22.3` "
-        "from go.mod (redundant after raising go to 1.24.0), so CI" in body
-    )
-    assert "None" not in body
-
-
-def test_the_body_holds_the_reason_evidence_targets_and_check():
-    record, selected = scan_record("GHSA-xxxx-yyyy-zzzz")
-    body = deliver.body(prepared(), selected, record)
-    for part in (
-        "**Reason:** security",
-        "GHSA-xxxx-yyyy-zzzz",
-        "3.15",
-        "Check: passed; compared dockerfile:Dockerfile:python",
-        "changed paths: Dockerfile",
-        f"scan of alanta/demo at {'c' * 40}",
-    ):
-        assert part in body, part
-
-
-def test_upstream_text_in_the_body_is_escaped():
-    record, selected = scan_record()
-    body = deliver.body(prepared(), selected, record)
-    assert text(EVIL) in body
-    for raw in ("<img", " @someone", "**bold**"):
-        assert raw not in body
-    # A link is shown as code, so it doesn't link.
-    assert body.count("](http") == body.count("`[x](http://evil.example)`") == 1
-
-
-def test_a_body_over_githubs_limit_is_cut_at_a_line_with_a_note():
-    record, selected = scan_record()
-    selected["evidence"]["advisories"] *= 2000
-    body = deliver.body(prepared(), selected, record)
-    assert len(body) <= deliver.BODY_LIMIT
-    assert body.endswith(deliver.CUT_NOTE + "\n")
-    assert body.removesuffix(deliver.CUT_NOTE + "\n").endswith("\n\n")
-
-
-def test_a_body_under_the_limit_is_left_whole():
-    assert deliver.cut("a\nb\n") == "a\nb\n"
-    assert deliver.cut("x" * 10 + "\n", limit=200) == "x" * 10 + "\n"
-
-
-def test_the_body_reads_the_same_on_every_scan_date():
-    bodies = []
-    for scanned_at, age in (("2026-12-04T09:00:00+00:00", 3), ("2026-12-05T09:00:00+00:00", 4)):
-        record, selected = scan_record()
-        record |= {"scanned_at": scanned_at, "selection": {"date": scanned_at[:10]}}
-        selected["targets"][0] |= {"released_at": "2026-12-01T08:00:00Z", "age_days": age}
-        bodies.append(deliver.body(prepared(), selected, record).encode())
-    assert bodies[0] == bodies[1]
-    assert b"| Released |" in bodies[0] and b"2026-12-01" in bodies[0]
-    assert b"days old" not in bodies[0] and b"Release age" not in bodies[0]
-
-
-def test_the_body_mentions_no_one_and_links_no_issue():
-    record, selected = scan_record("(@octocat) x,@y a/b#1 GHSA-1")
-    body = deliver.body(prepared(), selected, record)
-    assert "@&#8203;octocat" in body and "@&#8203;y" in body and "a/b#&#8203;1" in body
-    assert not re.search(r"(?<![A-Za-z0-9_])@(?!&#8203;)", body)
