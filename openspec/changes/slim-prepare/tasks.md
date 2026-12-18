@@ -12,8 +12,8 @@
 
 ## 4. Orientation and #85
 
-- [ ] 4.1 Add `docs/code-map.md` (modules by pipeline stage, "for X, read Y"), link it from `AGENTS.md`, and name the archived integrated-release design where the code cites "decision N". Verify: every module the map names exists.
-- [ ] 4.2 Keep the tail of a failed image build's output in `SandboxError`, and put the tests that build images behind an `image` pytest marker that CI runs in its own step. Verify: a test shows the tail kept, `uv run pytest -m "not image"` skips them, and CI runs them.
+- [x] 4.1 Add `docs/code-map.md` (modules by pipeline stage, "for X, read Y"), link it from `AGENTS.md`, and name the archived integrated-release design where the code cites "decision N". Verify: every module the map names exists.
+- [x] 4.2 Keep the tail of a failed image build's output in `SandboxError`, and put the tests that build images behind an `image` pytest marker that CI runs in its own step. Verify: a test shows the tail kept, `uv run pytest -m "not image"` skips them, and CI runs them.
 
 ## 5. Scratch run
 

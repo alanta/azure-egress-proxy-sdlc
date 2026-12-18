@@ -4,7 +4,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 
 ## Scan: `sdlc scan`
 
-- `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit).
+- `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit a prepare run makes).
 - `renovate`, `native`, `osv`, `govulncheck`, `dependabot`, `lifecycle`, `coverage`, `consistency` — the sources an inventory and its candidates come from.
 - `policy` — the subject's update policy. `selection` — which units to prepare, why and to which versions; `pseudo`, `gover`, `gomodver`, `scope` help it.
 - `record`, `report`, `outputs` — the scan record, its report and the run directory.
@@ -14,6 +14,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it.
 - `prepare/run` — `Run`, what a run works with (fork, tokens, budget, identity), and `_State`, the integration as it is built.
 - `prepare/reasons` — outcomes, reasons and limits.
+- `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
 - `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
@@ -31,12 +32,12 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - What may be pushed, and where: `deliver.guard`, `fork_guard`.
 - Why the integration isn't releasable: `prepare/fork.py` (`releasable`).
 - Spending and the agent's budget: `prepare/run.py` (`Run.spend`, `counted_runner`) and `prepare/reasons.py`.
-- A field of the prepare record: `schemas/prepare-record.v2.json`, then `prepare/records.py` and `prepare_record_v2.py`.
+- A field of the prepare record: `src/sdlc/schemas/prepare-record.v2.json`, then `prepare/records.py` and `prepare_record_v2.py`.
 
 ## Design citations
 
-A citation such as "(integrated-release, design decision 8)" refers to `openspec/changes/archive/<date>-integrated-release/design.md`. A bare "decision N" in `prepare/` and `search.py` is integrated-release's: [design.md](../openspec/changes/archive/2026-12-18-integrated-release/design.md). The earlier per-unit design is [end-to-end-update](../openspec/changes/archive/2026-12-13-end-to-end-update/design.md).
+A citation such as "(integrated-release, design decision 8)" refers to `openspec/changes/archive/<date>-integrated-release/design.md`. A bare "decision N" in `prepare/` and `search.py` is integrated-release's: [design.md](../openspec/changes/archive/2026-12-18-integrated-release/design.md). "The maintainer's decision N" is item N under "Decisions the maintainer took" in the same design. The earlier per-unit design is [end-to-end-update](../openspec/changes/archive/2026-12-13-end-to-end-update/design.md).
 
-## Not yet reached by a real run
+## Not reached by a real run so far
 
-Carrying a group (`prepare/carry.py`), the integration repair (`prepare/integration_repair.py`) and the search (`search.py`) are specified and tested on fakes, but no run of the subject has reached them yet.
+Carrying a group (`prepare/carry.py`), the integration repair (`prepare/integration_repair.py`) and the search (`search.py`) are specified and tested on fakes, but none of the 29 prepare runs with a version 2 record up to 2026-12-18 reached them.

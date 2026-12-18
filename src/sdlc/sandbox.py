@@ -832,7 +832,11 @@ def _remove(container: str) -> list[str]:
 
 def _tail(output: str, lines: int = TAIL_LINES) -> str:
     """The last lines of a command's output that say something, each cut to 500 characters."""
-    said = [line[-500:] for line in output.splitlines() if line.strip()]
+    said = [
+        line[-500:]
+        for line in output.splitlines()
+        if line.strip() and not line.startswith("Emulate Docker CLI")
+    ]
     return "\n".join(said[-lines:]) if said else "no output"
 
 

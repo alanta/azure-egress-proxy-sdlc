@@ -60,11 +60,12 @@ and an error nothing here expected is recorded for its unit, by its type only, a
 on with the next unit, on the state without it.
 
 "Decision N" in this package and in `sdlc.search` is design decision N of
-`openspec/changes/archive/2026-12-18-integrated-release/design.md`. The stages live in their
-own modules: `unit` (one unit), `carry` (keep or carry a found group), `fork` (push, CI, dry
-run, releasable), `integration_repair`, `sdlc.search` (the search) and `records` (the record);
-`run` holds what a run works with, and `reasons` its outcomes and reasons. docs/code-map.md
-maps the rest.
+`openspec/changes/archive/2026-12-18-integrated-release/design.md`, and "the maintainer's
+decision N" item N of its "Decisions the maintainer took". The stages live in their own
+modules: `unit` (one unit), `carry` (keep or carry a found group), `fork` (push, CI, dry run,
+releasable), `integration_repair`, `sdlc.search` (the search) and `records` (the record);
+`run` holds what a run works with, `reasons` its outcomes and reasons, and `relocate` where an
+inventory line moved to. docs/code-map.md maps the rest.
 """
 
 from collections.abc import Callable
