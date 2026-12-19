@@ -43,7 +43,7 @@ GitHub Actions SHALL run on the fork only under the guard: a fork owned by a use
 
 ### Requirement: Close PRs whose unit is gone
 
-On each run whose integration isn't releasable, the system SHALL close the open release PR, with a comment giving the reason, when none of the units on its head is still selected. A batch unit SHALL NOT count as gone while the batch window is closed. When the units on its head can't be read, the PR SHALL be left open, and the record SHALL say why. The open PRs of the units' branches from before the integration SHALL be left as they are, and the record SHALL say they weren't closed.
+On each run whose integration isn't releasable, the system SHALL close the open release PR, with a comment giving the reason, when none of the units on its head is still selected. A batch unit SHALL NOT count as gone while the batch window is closed. When the units on its head can't be read, the PR SHALL be left open, and the record SHALL say why. The open PRs of the units' branches from before the integration SHALL be left as they are.
 
 #### Scenario: The fix was merged another way
 
