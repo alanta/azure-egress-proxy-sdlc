@@ -38,8 +38,11 @@ def build_config(worktrees: list[Path]) -> dict:
 
 
 def main() -> int:
-    out = subprocess.run(  # noqa: S607
-        ["git", "worktree", "list", "--porcelain"], check=True, capture_output=True, text=True
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     worktrees = parse_worktrees(out)
     target = worktrees[0] / "pyrightconfig.json"
