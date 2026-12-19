@@ -3,6 +3,8 @@ writing it, validated, with its report."""
 
 import json
 import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,21 +14,30 @@ from sdlc import (
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
 from sdlc.prepare_record import validate_prepare_record
-from sdlc.prepare_report import render
+from sdlc.prepare_report import pass_name, render
 from sdlc.report import count as counted
 
 
 def spending(run: Run) -> dict[str, Any]:
-    """The record's spending: the run's limits and what its agent steps cost."""
-    spent: dict[str, Any] = {
-        "cap_usd": run.cap_usd,
+    """The record's spending: the pass's limits and what its agent steps cost. A run makes one
+    pass, which has the run's cap; a pass of a followed run has what the run's earlier passes
+    left of it, nothing once their cost is unknown, since no step starts then."""
+    before = run.this_pass.spent_before
+    cap = 0.0 if before is None else max(0.0, run.cap_usd - before)
+    if before is None:
+        spent: float | None = 0.0
+    else:
+        spent = None if run.spent is None else run.spent - before
+    found: dict[str, Any] = {
+        # Unrounded, as `Run.budget` takes it, so each step's budget holds against it.
+        "cap_usd": cap,
         "step_usd": run.step_usd,
         "minimum_usd": MINIMUM_USD,
-        "spent_usd": None if run.spent is None else round(run.spent, 6),
+        "spent_usd": None if spent is None else round(spent, 6),
     }
-    if run.spent is None:
-        spent["reason"] = "the cost of an agent step couldn't be read"
-    return spent
+    if spent is None:
+        found["reason"] = "the cost of an agent step couldn't be read"
+    return found
 
 
 def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict[str, Any]]:
@@ -148,25 +159,25 @@ def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:
     return source
 
 
-def write(prepared: dict[str, Any], record_path: Path) -> bool:
-    """Validate the prepare record and write it, with its report, next to the scan's record at
-    `record_path`, saying where on standard output; or say why not on standard error, keeping
-    an invalid record as prepare.invalid.json for whoever looks into it. Whether it was
-    written."""
+def write(prepared: dict[str, Any], record_path: Path, name: str = "prepare") -> bool:
+    """Validate the prepare record and write it as `<name>.json`, with its report as
+    `<name>.md`, next to the scan's record at `record_path`, saying where on standard output;
+    or say why not on standard error, keeping an invalid record as `<name>.invalid.json` for
+    whoever looks into it. Whether it was written."""
     problems = validate_prepare_record(prepared, RECORD_VERSION)
     if problems:
         print("error: the prepare record fails its schema:", file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
-        kept = record_path.with_name("prepare.invalid.json")
+        kept = record_path.with_name(f"{name}.invalid.json")
         try:
             kept.write_text(json.dumps(prepared, indent=2) + "\n")
             print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
         except OSError as error:
             print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
         return False
-    json_path = record_path.with_name("prepare.json")
-    report_path = record_path.with_name("prepare.md")
+    json_path = record_path.with_name(f"{name}.json")
+    report_path = record_path.with_name(f"{name}.md")
     try:
         json_path.write_text(json.dumps(prepared, indent=2) + "\n")
         report_path.write_text(render(prepared))
@@ -176,3 +187,41 @@ def write(prepared: dict[str, Any], record_path: Path) -> bool:
     print(f"prepare record: {json_path}")
     print(f"prepare report: {report_path}")
     return True
+
+
+class NotWritten(Exception):
+    """A pass's record couldn't be written; `write` said why."""
+
+
+@dataclass
+class Records:
+    """Writes a run's prepare record next to the scan's record at `record_path`: a run's one,
+    or each pass's of a followed run as the pass ends (`pass_name`), the last again as the
+    run's."""
+
+    record_path: Path
+    units: list[dict[str, Any]]
+    date_source: str
+    # The last pass's record, once it was written.
+    last: dict[str, Any] | None = None
+
+    def __call__(
+        self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
+    ) -> None:
+        """Build a pass's record, and write it when the run follows. Raises NotWritten."""
+        prepared = record(
+            run,
+            list(self.units),
+            integration,
+            scan_path=self.record_path.name,
+            prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            date_source=self.date_source,
+            follow=follow,
+        )
+        if follow is not None and not write(prepared, self.record_path, pass_name(follow["pass"])):
+            raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
+        self.last = prepared
+
+    def finish(self) -> bool:
+        """Write the last pass's record as the run's. Whether it was written."""
+        return self.last is not None and write(self.last, self.record_path)

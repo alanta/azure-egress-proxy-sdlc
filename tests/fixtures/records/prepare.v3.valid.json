@@ -974,10 +974,12 @@
   ],
   "prs_not_closed": [],
   "follow": {
-    "passes": 4,
+    "pass": 4,
     "stop": "failed",
     "stage": "ci",
-    "seconds": 612.5
+    "seconds": 612.5,
+    "spent_usd": 3.2,
+    "cap_usd": 5
   },
   "status_issue": {
     "state": "updated",

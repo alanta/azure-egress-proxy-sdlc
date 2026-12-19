@@ -225,7 +225,7 @@ Each stage waits for GitHub. Without `--follow` that takes several runs: the fir
 - nothing waits and there is no release PR (`nothing_to_release`);
 - `--follow-timeout` passes with a stage still waiting (`time_limit`): run it again later to read it.
 
-It writes one record, from its last pass, whose `follow` says how many passes it made, why it stopped, the stage it stopped on, and how long it took.
+Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, as a run without `--follow` writes its one: that pass's units, agent steps and spending. The last is also `prepare.json` and `prepare.md`, whose report names the earlier passes' records. Each record's `follow` says which pass it is, what the next pass waits for or why the run stopped and on which stage, how long the run had taken, and what it had spent on the agent so far against its cap.
 
 **Declining.** Close the release PR without merging to decline its units for their targets: while the releasable tip holds the same units for the same targets, no new release PR is opened. Reopen it to take it back. The run closes a release PR itself, with a comment, only when the integration isn't releasable and none of its units is still selected (for instance because their updates reached `main` another way).
 
@@ -278,9 +278,11 @@ Beside the scan's record, in its run directory:
 ```
 prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.v3.json`
 prepare.md     the report, rendered from prepare.json
+prepare.pass-<n>.json, .md
+               with --follow, each pass's record and report; the last is also prepare.json
 ```
 
-Nothing is written when an error stops the run before the first unit is reached; a scan that selected no unit does write a record, with no units. When an error stops the run part-way, the units not reached are recorded as stopped.
+Nothing is written when an error stops the run before the first unit is reached; a scan that selected no unit does write a record, with no units. When an error stops the run part-way, the units not reached are recorded as stopped. When an error stops a followed run in a later pass, the earlier passes' records stay, and `prepare.json` isn't written.
 
 ## Reading `prepare.md`
 

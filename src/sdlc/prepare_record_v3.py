@@ -11,6 +11,7 @@ parts get their own only where they guard what the status issue and the need iss
 from typing import Any
 
 from sdlc import prepare_record_v2
+from sdlc.prepare_record_v2 import CENTS
 
 # The parts version 3 adds at the top of the record.
 NEW_PARTS = ("follow", "status_issue", "needs")
@@ -24,6 +25,7 @@ def consistency_problems(record: dict[str, Any]) -> list[str]:
     problems = prepare_record_v2.consistency_problems(as_v2(record))
     problems += _stage_problems(record["integration"]["releasable"]["stages"])
     problems += _need_problems(record.get("needs"))
+    problems += _pass_spending_problems(record)
     return problems
 
 
@@ -53,6 +55,27 @@ def _stage_problems(stages: list[dict[str, Any]]) -> list[str]:
     if names != list(STAGES[: len(names)]):
         return ["$.integration.releasable.stages: not the stages in the order they are checked"]
     return []
+
+
+def _pass_spending_problems(record: dict[str, Any]) -> list[str]:
+    """A pass of a followed run spends within the run: its cap is what the run's cap left, and
+    what it spent is in the run's spending so far; the first pass's are the run's."""
+    follow, spending = record.get("follow"), record["spending"]
+    if follow is None:
+        return []
+    problems = []
+    if spending["cap_usd"] > follow["cap_usd"] + CENTS:
+        problems.append("$.spending.cap_usd: more than the run's cap")
+    spent, so_far = spending["spent_usd"], follow["spent_usd"]
+    if spent is not None and so_far is not None and spent > so_far + CENTS:
+        problems.append("$.spending.spent_usd: more than the run spent so far")
+    if follow["pass"] == 1 and (
+        abs(spending["cap_usd"] - follow["cap_usd"]) > CENTS
+        or (spent is None) != (so_far is None)
+        or (spent is not None and abs(spent - so_far) > CENTS)
+    ):
+        problems.append("$.follow: the first pass's spending isn't the run's so far")
+    return problems
 
 
 def _need_problems(needs: dict[str, Any] | None) -> list[str]:

@@ -309,15 +309,17 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "passes",
-        "stop",
-        "seconds"
+        "pass",
+        "seconds",
+        "spent_usd",
+        "cap_usd"
       ],
-      "description": "How a followed run (--follow) went: present only when it followed.",
+      "description": "One pass of a followed run (--follow): present only when it followed. Each pass has its own record, prepare.pass-<pass>.json, and the last is also prepare.json.",
       "properties": {
-        "passes": {
+        "pass": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "The pass's number, from 1; the records of the earlier ones are prepare.pass-<n>.json."
         },
         "stop": {
           "enum": [
@@ -332,16 +334,47 @@
         },
         "stage": {
           "$ref": "#/$defs/stage/properties/stage",
-          "description": "The stage it stopped on."
+          "description": "The stage the run stopped on, or, without stop, the stage the next pass waits for."
         },
         "seconds": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Seconds from the first pass's start to the end of this one."
+        },
+        "spent_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "What the run had spent on the agent by the end of this pass, all passes together; null when a step's cost couldn't be read. This record's spending is this pass's own."
+        },
+        "cap_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The run's cap on agent spending, over all its passes."
         }
       },
       "allOf": [
         {
           "if": {
+            "not": {
+              "required": [
+                "stop"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "stop"
+            ],
             "properties": {
               "stop": {
                 "enum": [
@@ -360,6 +393,9 @@
         },
         {
           "if": {
+            "required": [
+              "stop"
+            ],
             "properties": {
               "stop": {
                 "const": "release_pr"
@@ -379,6 +415,9 @@
         },
         {
           "if": {
+            "required": [
+              "stop"
+            ],
             "properties": {
               "stop": {
                 "enum": [
@@ -3820,12 +3859,12 @@
         "minimum_usd",
         "spent_usd"
       ],
-      "description": "The run's agent spending and its limits.",
+      "description": "The agent spending of the run, or of this pass of a followed run, and its limits.",
       "properties": {
         "cap_usd": {
           "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "--agent-cap-usd."
+          "minimum": 0,
+          "description": "--agent-cap-usd; for a pass of a followed run, what its earlier passes left of the run's cap, 0 once their cost is unknown."
         },
         "step_usd": {
           "type": "number",
@@ -3843,7 +3882,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "The sum of the cost of this run's agent steps; null when a step's cost couldn't be read."
+          "description": "The sum of the cost of this run's (or this pass's) agent steps; null when a step's cost couldn't be read."
         },
         "reason": {
           "type": "string",

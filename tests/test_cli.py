@@ -1015,7 +1015,10 @@ def test_prepare_with_follow_records_how_it_went(prepare_tokens, monkeypatch, tm
     # GitHub isn't reached in these tests, so the release PR fails: it stops after one pass.
     assert prepared["release_pr"]["action"] == "failed"
     followed = prepared["follow"]
-    assert (followed["passes"], followed["stop"], followed["stage"]) == (1, "failed", "release_ci")
+    assert (followed["pass"], followed["stop"], followed["stage"]) == (1, "failed", "release_ci")
+    # Each pass keeps its own record, and the last is also prepare.json.
+    assert json.loads((directory / "prepare.pass-1.json").read_text()) == prepared
+    assert (directory / "prepare.pass-1.md").read_text() == (directory / "prepare.md").read_text()
 
 
 def test_a_followed_prepare_stopped_by_an_unexpected_error_fails(
@@ -1032,6 +1035,20 @@ def test_a_followed_prepare_stopped_by_an_unexpected_error_fails(
     prepared = json.loads((directory / "prepare.json").read_text())
     assert prepared["follow"]["stop"] == "unexpected"
     assert "an unexpected error stopped" in capsys.readouterr().err
+
+
+def test_a_followed_pass_whose_record_fails_stops_the_run(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc.prepare import records
+
+    monkeypatch.setattr(records, "validate_prepare_record", lambda *args: ["$.units: wrong"])
+    assert main(["prepare", "--repo", "alanta/demo", "--follow", *DEFER_AGENT]) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    assert (directory / "prepare.pass-1.invalid.json").exists()
+    assert not (directory / "prepare.json").exists()
+    err = capsys.readouterr().err
+    assert "pass 1's prepare record couldn't be written; no prepare record written" in err
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "1.5", "soon"])

@@ -24,7 +24,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
-- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it), and its report. `prepare_record` — what every version shares (the diff policy, CI states, step order, `added_modules`, `agent_steps`) and `validate_prepare_record`, which picks the version's module. `prepare_record_v3` — the version a run writes: version 2's checks on the unchanged part, and its own on the new parts. `prepare_record_v1`, `prepare_record_v2` — frozen: they validate older records and import no newer version.
+- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.PassRecords` each pass's of a followed run), and its report. `prepare_record` — what every version shares (the diff policy, CI states, step order, `added_modules`, `agent_steps`) and `validate_prepare_record`, which picks the version's module. `prepare_record_v3` — the version a run writes: version 2's checks on the unchanged part, and its own on the new parts. `prepare_record_v1`, `prepare_record_v2` — frozen: they validate older records and import no newer version.
 
 ## For X, read Y
 

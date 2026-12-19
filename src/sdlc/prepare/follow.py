@@ -3,11 +3,13 @@ factory-visibility, design decision 1).
 
 A followed run makes the run's pass (`prepare_units`) again on the same checkout and scan
 record while a stage waits on GitHub, each pass with a new `Pass`, so it confirms the fork and
-its guard again; spending and the agent's limit count over the whole run, on `Run`. After each
+its guard again; the cap and the agent's limit count over the whole run, on `Run`. After each
 pass it decides from the stage states of the integration's releasability, the release PR's
 action and its CI on the subject (`decide`), never from their text, and either stops or sleeps
-`FOLLOW_INTERVAL` and makes another pass. The record is written once, from the last pass, with
-`follow`: the passes made, why it stopped, the stage it stopped on, and the seconds it took.
+`FOLLOW_INTERVAL` and makes another pass. Each pass's record is kept as the pass ends, as a
+run without --follow keeps its one record: its own units, agent steps and spending, and
+`follow`, the pass's number, the stage it waits for or why the run stopped and on which stage,
+the seconds so far, and the run's spending so far against its cap.
 The clock and the sleep are given, so a whole followed run can be tested without waiting.
 """
 
@@ -96,17 +98,18 @@ def follow(
     timeout: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    keep: Callable[[Run, dict[str, Any], dict[str, Any]], None],
     report: Callable[[str], None] = print,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> None:
     """Make passes until `decide` stops the run, CI that hasn't started passes `START_LIMIT`,
-    or `timeout` seconds pass. Returns the last pass's integration, with its units in
-    `entries`, and the record's `follow`."""
+    or `timeout` seconds pass, giving `keep` each pass's integration, with its units in
+    `entries`, and its record's `follow`."""
     started = clock()
     first_seen: dict[tuple[str, str | None], float] = {}
     passes = 0
     while True:
         passes += 1
-        run.this_pass = Pass()
+        run.this_pass = Pass(spent_before=run.spent)
         entries.clear()
         integration = prepare_units(checkout, run, report, entries)
         release_pr = run.this_pass.release_pr or {"action": "none"}
@@ -119,7 +122,12 @@ def follow(
                 stop = "unknown"
         if stop is None and now - started + FOLLOW_INTERVAL > timeout:
             stop = "time_limit"
+        found: dict[str, Any] = {"pass": passes, "seconds": round(now - started, 1)}
+        found |= {"stop": stop} if stop is not None else {}
+        found |= {"stage": stage} if stage is not None else {}
+        spent = None if run.spent is None else round(run.spent, 6)
+        found |= {"spent_usd": spent, "cap_usd": run.cap_usd}
+        keep(run, integration, found)
         if stop is not None:
-            found = {"passes": passes, "stop": stop, "seconds": round(now - started, 1)}
-            return integration, found | ({"stage": stage} if stage is not None else {})
+            return
         sleep(FOLLOW_INTERVAL)

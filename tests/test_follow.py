@@ -3,6 +3,9 @@ again on the same checkout until the release PR's CI on the subject is known, a 
 can't be read, or the time limit passes; over local repositories, the fake GitHub API and a
 fake clock."""
 
+import json
+from pathlib import Path
+
 import pytest
 from test_deliver import FORK, SUBJECT, FakeGitHub, git
 from test_fork_ci import (
@@ -14,16 +17,22 @@ from test_fork_ci import (
     opened_release,
     release,
 )
+from test_integration_repair import BUILD, failing_ci
+from test_prepare import agent_bump, on_fork, repair_fix, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
-from test_prepare import on_fork, run_whole, scan_of
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
+from test_prepare import wide_footprint as wide_footprint
 
-from sdlc import closed, integration_branch
+from sdlc import closed, integration_branch, prepare_report
 from sdlc.dependabot import Response
-from sdlc.prepare import follow as following
+from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
-from sdlc.prepare.run import Pass
+from sdlc.prepare.run import Pass, Run
+
+RECORDS = Path(__file__).parent / "fixtures" / "records"
+# What the fake agent reports a step cost.
+COST = 0.4321
 
 
 class Clock:
@@ -46,11 +55,15 @@ class Clock:
         self.then.get(self.passes, lambda: None)()
 
 
-def followed(repo, fork_path, github, verifier, clock, timeout=90 * 60, **kwargs):
+def followed(repo, fork_path, github, verifier, clock, timeout=90 * 60, scan=None, **kwargs):
     follow = {"timeout": timeout, "clock": clock, "sleep": clock.sleep}
-    return run_whole(
-        repo, fork_path, github, scan_of(repo), verifier=verifier, follow=follow, **kwargs
-    )
+    scan = scan or scan_of(repo)
+    return run_whole(repo, fork_path, github, scan, verifier=verifier, follow=follow, **kwargs)
+
+
+def follow_of(record):
+    """The record's follow, without the run's spending, which a test of its own checks."""
+    return {k: v for k, v in record["follow"].items() if k not in ("spent_usd", "cap_usd")}
 
 
 def tip_of(fork_path):
@@ -108,8 +121,8 @@ def test_one_followed_run_goes_from_the_push_to_the_release_prs_ci(
     assert record["release_pr"]["action"] == "kept"
     assert record["release_pr"]["ci"]["state"] == state
     assert record["release_pr"]["ci"].get("awaiting_approval", False) is approval
-    assert record["follow"] == {
-        "passes": 6,
+    assert follow_of(record) == {
+        "pass": 6,
         "stop": "release_pr",
         "stage": "release_ci",
         "seconds": 5 * FOLLOW_INTERVAL,
@@ -125,8 +138,8 @@ def test_a_kept_release_pr_whose_ci_is_known_stops_after_one_pass(repos, checked
     clock = Clock()
     record = followed(repo, fork_path, github, verifier, clock)
     assert record["release_pr"]["action"] == "kept"
-    assert record["follow"] == {
-        "passes": 1,
+    assert follow_of(record) == {
+        "pass": 1,
         "stop": "release_pr",
         "stage": "release_ci",
         "seconds": 0,
@@ -149,7 +162,7 @@ def test_ci_failed_on_the_fork_stops_it_on_that_stage(repos, checked, verifier):
     record = followed(repo, fork_path, github, verifier, Clock({1: fails}))
     assert record["integration"]["ci"]["state"] == "failed"
     assert record["follow"]["stop"] == "failed" and record["follow"]["stage"] == "ci"
-    assert record["follow"]["passes"] == 2
+    assert record["follow"]["pass"] == 2
 
 
 def test_an_unknown_dry_run_stops_it_on_that_stage(repos, checked, verifier):
@@ -165,8 +178,8 @@ def test_an_unknown_dry_run_stops_it_on_that_stage(repos, checked, verifier):
     clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path)), 2: built_nothing})
     record = followed(repo, fork_path, github, verifier, clock)
     assert record["integration"]["dry_run"]["state"] == "unknown"
-    assert record["follow"] == {
-        "passes": 3,
+    assert follow_of(record) == {
+        "pass": 3,
         "stop": "unknown",
         "stage": "dry_run",
         "seconds": 2 * FOLLOW_INTERVAL,
@@ -179,8 +192,8 @@ def test_ci_that_never_starts_on_the_fork_is_unknown_after_the_start_limit(
     repo, fork_path = repos
     record = followed(repo, fork_path, FakeGitHub(), verifier, Clock())
     assert record["integration"]["ci"]["check_runs"] == []
-    assert record["follow"] == {
-        "passes": START_LIMIT // FOLLOW_INTERVAL + 1,
+    assert follow_of(record) == {
+        "pass": START_LIMIT // FOLLOW_INTERVAL + 1,
         "stop": "unknown",
         "stage": "ci",
         "seconds": START_LIMIT,
@@ -201,8 +214,8 @@ def test_ci_that_never_starts_on_the_release_pr_is_unknown_after_the_start_limit
     record = followed(repo, fork_path, github, verifier, clock)
     assert record["release_pr"]["action"] == "kept"
     # The release PR opened in pass 3 at 240 seconds; its CI had START_LIMIT to start.
-    assert record["follow"] == {
-        "passes": 3 + START_LIMIT // FOLLOW_INTERVAL,
+    assert follow_of(record) == {
+        "pass": 3 + START_LIMIT // FOLLOW_INTERVAL,
         "stop": "unknown",
         "stage": "release_ci",
         "seconds": 2 * FOLLOW_INTERVAL + START_LIMIT,
@@ -220,8 +233,8 @@ def test_a_dispatched_dry_run_github_never_lists_is_unknown_after_the_start_limi
     assert len(github.dispatches) == 1
     assert record["integration"]["dry_run"]["state"] == "pending"
     # Dispatched in pass 2, at 120 seconds.
-    assert record["follow"] == {
-        "passes": 2 + START_LIMIT // FOLLOW_INTERVAL,
+    assert follow_of(record) == {
+        "pass": 2 + START_LIMIT // FOLLOW_INTERVAL,
         "stop": "unknown",
         "stage": "dry_run",
         "seconds": FOLLOW_INTERVAL + START_LIMIT,
@@ -239,8 +252,8 @@ def test_the_time_limit_stops_it_with_the_stage_still_pending(repos, checked, ve
     )
     record = followed(repo, fork_path, github, verifier, clock, timeout=5 * 60)
     assert record["integration"]["dry_run"]["state"] == "pending"
-    assert record["follow"] == {
-        "passes": 3,
+    assert follow_of(record) == {
+        "pass": 3,
         "stop": "time_limit",
         "stage": "dry_run",
         "seconds": 2 * FOLLOW_INTERVAL,
@@ -256,42 +269,92 @@ def test_an_unexpected_error_stops_it(repos, checked, verifier, monkeypatch):
     monkeypatch.setattr(closed, "respected", broken)
     runs = []
     record = followed(repo, fork_path, FakeGitHub(), verifier, Clock(), runs=runs)
-    assert record["follow"] == {"passes": 1, "stop": "unexpected", "seconds": 0}
+    assert follow_of(record) == {"pass": 1, "stop": "unexpected", "seconds": 0}
     assert runs[0].unexpected
 
 
-def test_spending_counts_over_the_whole_run(monkeypatch):
-    """A later pass's agent step gets only what is left of the run's cap: the run's spending
-    isn't a pass's."""
-    budgets = []
-    waiting = {"tip": "5" * 40, "releasable": {"value": False, "stages": []}}
+def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
+    """The agent builds the unit in pass 1 and pass 2 keeps it: each pass's record holds its
+    own agent steps and spending, and follow the run's (#91)."""
+    from test_agent import Fake
 
-    def prepare_units(checkout, run, report, entries):
-        budgets.append(run.budget())
-        run.spend(
-            {
-                "kind": "agent",
-                "claude_code_version": "2",
-                "image": "i",
-                "result": {"cost_usd": 4.0},
-            }
-        )
-        assert run.this_pass.release_pr is None  # each pass starts with a new Pass
-        run.this_pass.release_pr = {"action": "none"}
-        stages = [{"stage": "ci", "state": "pending"}] if len(budgets) == 1 else []
-        return waiting | {"releasable": {"value": False, "stages": stages}}
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(agent_bump)
+    passes = []
+    clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        clock,
+        timeout=3 * 60,
+        scan=scan_of(repo, breaking=True),
+        runner=fake,
+        passes=passes,
+    )
+    first, second = passes
+    assert len(fake.calls) == 1
+    [built] = first["units"][0]["steps"]
+    assert built["this_run"] and first["spending"]["spent_usd"] == COST
+    assert first["follow"] | {"seconds": 0} == {
+        "pass": 1,
+        "stage": "ci",
+        "seconds": 0,
+        "spent_usd": COST,
+        "cap_usd": 5.0,
+    }
+    [kept] = second["units"][0]["steps"]
+    assert not kept["this_run"] and second["spending"]["spent_usd"] == 0
+    assert second["spending"]["cap_usd"] == 5.0 - COST
+    assert second["follow"]["stop"] == "time_limit"
+    assert second["follow"]["spent_usd"] == COST
+    shown = prepare_report.render(second)
+    assert "pass 2, after 120 seconds: the run stopped: time_limit on dry_run" in shown
+    assert f"so far: ${COST:.2f} of its $5.00 cap" in shown
+    assert "- Pass 1: prepare.pass-1.json" in shown
 
-    monkeypatch.setattr(following, "prepare_units", prepare_units)
-    run = following.Run(
-        scan={}, policy=None, fork=None, base="main", machine_token="", read_token=""
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_a_later_pass_repairs_with_what_is_left_of_the_cap(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    fake = Fake(lambda w: (agent_bump if len(fake.calls) == 1 else repair_fix)(w))
+    passes = []
+
+    def fails():
+        failing_ci(github, repo, tip_of(fork_path), BUILD)
+
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        Clock({1: fails}),
+        timeout=3 * 60,
+        scan=scan_of(repo, breaking=True),
+        runner=fake,
+        cap=1.0,
+        passes=passes,
     )
-    clock = Clock()
-    _, found = following.follow(
-        None, run, [], timeout=3600, clock=clock, sleep=clock.sleep, report=print
-    )
-    assert budgets == [1.5, 1.0]
-    assert found == {"passes": 2, "stop": "nothing_to_release", "seconds": FOLLOW_INTERVAL}
-    assert isinstance(run.this_pass, Pass)
+    first, second = passes
+    assert len(fake.calls) == 2
+    assert first["units"][0]["steps"][0]["budget_usd"] == 1.0
+    repair = second["integration"]["repair"]
+    assert repair["state"] == "passed" and repair["step"]["this_run"]
+    # What pass 1 left of the run's cap: the repair's budget, and the pass's cap.
+    left = 1.0 - COST
+    assert repair["step"]["budget_usd"] == round(left, 2)
+    assert second["spending"] == {
+        "cap_usd": left,
+        "step_usd": 1.5,
+        "minimum_usd": 0.5,
+        "spent_usd": COST,
+    }
+    assert second["follow"]["spent_usd"] == round(2 * COST, 6)
 
 
 def integration(*stages, value=False, search=None, testing="pending"):
@@ -402,3 +465,33 @@ def ci_of(state, **fields):
 )
 def test_what_a_pass_leaves_decides_the_next(judged, release_pr, unexpected, decision):
     assert decide(judged, release_pr, unexpected) == decision
+
+
+@pytest.mark.parametrize(
+    ("before", "spent", "cap", "pass_spent"),
+    [
+        (0.0, 0.4, 5.0, 0.4),  # a run's one pass, or the first
+        (4.0, 4.4, 1.0, 0.4),
+        (5.2, 5.2, 0.0, 0.0),  # the earlier passes spent more than the cap
+        (None, None, 0.0, 0.0),  # their cost is unknown: no step starts
+        (1.0, None, 4.0, None),  # this pass's cost is unknown
+    ],
+)
+def test_a_passs_spending_is_its_own(before, spent, cap, pass_spent):
+    run = Run(scan={}, policy=None, fork=None, base="main", machine_token="", read_token="")
+    run.spent, run.this_pass = spent, Pass(spent_before=before)
+    found = records.spending(run)
+    assert found["cap_usd"] == pytest.approx(cap)
+    if pass_spent is None:
+        assert found["spent_usd"] is None and "reason" in found
+    else:
+        assert found["spent_usd"] == pytest.approx(pass_spent) and "reason" not in found
+
+
+def test_the_report_says_what_the_next_pass_waits_for():
+    record = json.loads((RECORDS / "prepare.v3.valid.json").read_text())
+    record["follow"] = {"pass": 2, "stage": "ci", "seconds": 120, "spent_usd": None, "cap_usd": 5}
+    shown = prepare_report.render(record)
+    assert "pass 2, after 120 seconds: the next pass waits for ci." in shown
+    assert "spending so far: unknown of its $5.00 cap" in shown
+    assert "- Pass 1: prepare.pass-1.json" in shown and "Pass 2:" not in shown

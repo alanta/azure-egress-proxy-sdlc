@@ -40,7 +40,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 610,
+    "size": 609,
     "why": "the commands and their options in one place; grew by --follow and --follow-timeout (factory-visibility), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
@@ -48,8 +48,8 @@
     "why": "one linear list of argument definitions, reads top to bottom; grew by --follow and --follow-timeout"
   },
   "src/sdlc/cli.py::prepare": {
-    "size": 82,
-    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare (or follow), write the record"
+    "size": 74,
+    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare or follow, write the record"
   },
   "src/sdlc/cli.py::run_scan": {
     "size": 157,
@@ -156,12 +156,12 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare_report.py": {
-    "size": 705,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 735,
+    "why": "the report of every record version; grew by the lines of a followed pass (factory-visibility)"
   },
   "src/sdlc/prepare_report.py::render_integration": {
-    "size": 75,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 76,
+    "why": "reads top to bottom as the report's sections; grew by the followed-pass line"
   },
   "src/sdlc/record.py::_consistency_problems": {
     "size": 89,

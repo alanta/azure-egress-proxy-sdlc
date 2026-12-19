@@ -35,24 +35,27 @@ Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is pub
 
 ### 1. `--follow` is an outer loop that runs the existing pass again
 
-`prepare/follow.py` holds `follow(checkout, run, clock, sleep)`. It calls `prepare_units` on the same checkout and scan record, reads the pass's stage states (decision 2) and the release PR's action, and decides:
+`prepare/follow.py` holds `follow(checkout, run, entries, timeout, clock, sleep, keep)`. It calls `prepare_units` on the same checkout and scan record, reads the pass's stage states (decision 2), the release PR's action and its CI on the subject, and decides (`decide`), in this order:
 
 | After a pass | Then |
 |---|---|
-| the release PR was opened, updated or kept, and its CI on the subject (`release_ci`) passed, failed or is unknown | stop: `release_pr`, with that CI state |
-| the release PR was opened, updated or kept, and its CI on the subject awaits the maintainer's approval | stop: `release_pr`, CI pending, awaiting approval (a need for the maintainer, decision 8) |
 | an unexpected error stopped a unit or the release PR (`run.unexpected`) | stop: `unexpected` |
+| the release PR couldn't be read, pushed or opened (`failed`) | stop: `failed` on `release_ci` |
+| the release PR was opened or updated, or kept holding the integration's tip, and its CI on the subject passed, failed, can't be read or awaits the maintainer's approval | stop: `release_pr` on `release_ci` (approval is a need for the maintainer, decision 8) |
+| the same, its CI pending or not started | wait for `release_ci` |
+| the fork's CI failed while a search for the culprit is under way | wait for `ci` on the prefix the search tests |
 | a stage is `failed` or `unknown` | stop: `failed` or `unknown`, naming the stage |
-| a stage, `release_ci` included, is `pending` or `not_started`, and the time limit isn't reached | sleep `FOLLOW_INTERVAL`, then another pass |
-| the same, at the time limit | stop: `time_limit`, the stage still pending |
-| no stage waits and no release PR (no unit to release) | stop: `nothing_to_release` |
+| a stage is `pending` or `not_started` | wait for it |
+| nothing waits (no unit, or a release declined; `release_ci` doesn't count without a release PR) | stop: `nothing_to_release` |
+
+A wait sleeps `FOLLOW_INTERVAL` and makes another pass, unless the time limit would pass first: then it stops with `time_limit` on the stage it waits for. A release PR kept on an older head while the integration moved on doesn't stop the run: the stages decide.
 
 - **The release PR's CI:** after the release PR is opened or updated, a pass keeps it and reads its CI on the subject (`_with_release_ci`, as today), so the run waits for that CI like any other stage and ends with it known: passed, failed, unknown, or pending at the time limit or while it awaits approval.
 - **Limits:** `--follow-timeout` in minutes, default 90, ends the run. `FOLLOW_INTERVAL` (120 seconds) and `START_LIMIT` (10 minutes) are constants. A pass reads the fork's settings, branches and CI, so 30 passes an hour stay well inside the read token's rate limit.
-- **`not_started`:** CI with no check runs yet on a tip, on the fork or on the release PR. Right after a push that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that tip; after that it is `unknown` and the run stops. Without `--follow` it is reported as today.
+- **`not_started`:** CI with no check runs yet on a tip, on the fork, on the release PR or on the search's prefix, or a dry run the run dispatched that GitHub doesn't list yet. Right after a push or a dispatch that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that commit; after that it is `unknown` and the run stops. A dry run dispatched in an earlier pass isn't dispatched again (`Run.dispatched`). Without `--follow` it is reported as today.
 - **What each pass does:** exactly what a run does today. A pass that finds the integration on the fork keeps its groups without building them again (91 groups were kept in the real runs so far), so a pass that only waits changes nothing and spends nothing. The guard is read again in each pass, as it is before each push.
-- **Spending and the agent limit count over the whole run** (decision 3): a repair in a later pass gets what is left of the run's cap.
-- **The record is written once,** at the end, from the last pass's units and integration, with `follow`: the number of passes, why it stopped, the stage it stopped on, and the seconds it took. The status issue and the need issues (decisions 7 and 8) are written once, after that.
+- **The cap and the agent limit count over the whole run** (decision 3): a repair in a later pass gets what is left of the run's cap.
+- **Each pass writes its own record,** as it ends, exactly as a run without `--follow` writes its one: its units, its own agent steps, and its own spending, whose cap is what the earlier passes left of the run's (none once their cost is unknown, since no step starts then). So every record holds version 2's checks unchanged, and no pass's evidence is lost when a later pass keeps a group or finds a unit already attempted. The records are `prepare.pass-<n>.json` and `.md` in the run directory, and the last is also `prepare.json` and `prepare.md`. Each has `follow`: the pass's number, the stage the next pass waits for or why the run stopped and on which stage, the seconds so far, and the run's spending so far against its cap, so a reader needn't add the passes up. The report shows the last pass as before, with a line per earlier pass naming its record. The status issue and the need issues (decisions 7 and 8) are written once, after the last pass.
 - **The clock and the sleep are injected,** so the tests run a whole followed run on the fake GitHub without waiting.
 
 **Alternative:** wait inside each stage (`_on_fork`, `_dry_run`, the release PR). That threads polling through three stages, each with its own time limit, and a stage that waits can't let the next pass build again when the fork moved. The outer loop is about a hundred lines and leaves the pass as it is (architecture review, proposal 4).
@@ -67,7 +70,7 @@ The text of `waits_for` is derived from `stages` and the record fields it reads 
 
 ### 3. `Run` separates the whole run from one pass
 
-What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_pass` and that `follow` replaces before each pass: `release_pr`, `_verified`, `_guard`, `_identity` and `_workflows`. What holds for the whole run stays on `Run`: the inputs, `given`, `spent`, `tools`, `unexpected` (an unexpected error in any pass fails the run), the caches keyed by commit or module (`_base_inventories`, `_go_mods`), and the progress reporter (decision 4). A run without `--follow` has one pass, so it behaves as today, and every existing test passes unchanged apart from where it reads a moved field.
+What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_pass` and that `follow` replaces before each pass: `release_pr`, `verified`, `guard`, `identity` and `workflows`, and `spent_before`, what the run had spent when the pass started, from which the pass's record takes its own spending and cap (decision 1). What holds for the whole run stays on `Run`: the inputs, `given`, `spent`, `tools`, `dispatched` (the tips whose dry run this run dispatched), `unexpected` (an unexpected error in any pass fails the run), the caches keyed by commit or module (`_base_inventories`, `_go_mods`), and the progress reporter (decision 4). A run without `--follow` has one pass, so it behaves as today, and every existing test passes unchanged apart from where it reads a moved field.
 
 ### 4. Progress is a line per step, on standard error and in `progress.log`
 

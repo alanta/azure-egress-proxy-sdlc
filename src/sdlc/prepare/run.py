@@ -46,7 +46,12 @@ from sdlc.subject import _git, github_url
 class Pass:
     """What one pass of a run reads from GitHub and does with the release PR (factory-visibility,
     design decision 3). A run makes one pass; a followed run makes several, each starting with a
-    new `Pass`, so that each confirms the fork and its guard again."""
+    new `Pass`, so that each confirms the fork and its guard again. Each pass has its own record
+    (`prepare.records`), whose spending is the pass's own."""
+
+    # What the run had spent on the agent when the pass started, None once a step's cost
+    # couldn't be read: what is left of the cap is the pass's cap.
+    spent_before: float | None = 0.0
 
     # What the pass did with the release PR, once the integration was judged.
     release_pr: dict[str, Any] | None = None

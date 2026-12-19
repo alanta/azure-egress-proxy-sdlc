@@ -30,7 +30,7 @@ from sdlc import (
 from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
 from sdlc.prepare.follow import FOLLOW_TIMEOUT, follow
-from sdlc.prepare.records import write as write_prepared
+from sdlc.prepare.records import Records
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
@@ -238,18 +238,18 @@ def prepare(
     record_path, record = scanned.record_path, scanned.record
     if scanned.code or record_path is None or record is None:
         return scanned.code or 1
-    units: list[dict] = []
+    records = Records(record_path, [], "scan" if on is None else "option")
     tokens = tuple(
         os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
     )
     try:
-        run, integration, followed = prepare_units(
+        run = prepare_units(
             repository,
             ref,
             record,
             scanned.policy,
             fork_account,
-            units,
+            records,
             agent_units,
             max_agent_units,
             trial_checks,
@@ -259,18 +259,10 @@ def prepare(
         message = deliver.redact(str(error), *tokens)
         # The units done may have pushed markers; the fork keeps them, and the next run reads
         # them. Without the integration's state there is no record that holds together.
-        print(f"error: {message}; no prepare record written", file=sys.stderr)
+        kept = "; the earlier passes' records are kept" if records.last is not None else ""
+        print(f"error: {message}; no prepare record written{kept}", file=sys.stderr)
         return 1
-    prepared = preparing.record(
-        run,
-        units,
-        integration,
-        scan_path=record_path.name,
-        prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
-        date_source="scan" if on is None else "option",
-        follow=followed,
-    )
-    if not write_prepared(prepared, record_path):
+    if not records.finish():
         return 1
     if run.unexpected:
         print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)
@@ -295,15 +287,15 @@ def prepare_units(
     record: dict,
     policy_text: str | None,
     fork_account: str,
-    entries: list[dict],
+    records: Records,
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
     trial_checks: verify_policy.VerifyPolicy | None = None,
     follow_minutes: int | None = None,
-) -> tuple[preparing.Run, dict, dict | None]:
+) -> preparing.Run:
     """Build the integration from the units the scan selected, adding each unit's entry to
-    `entries`, following it for `follow_minutes` when given; return the run, the record's
-    integration, and how the followed run went."""
+    `records.units` and giving each pass's integration to `records`, and return the run. With
+    `follow_minutes`, follow it that long."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -320,11 +312,18 @@ def prepare_units(
         # Strictly, from the scanned commit or the trial file, before anything is applied.
         run.verification_policy = trial_checks or verify_policy.load_at(path, revision.commit)
         if follow_minutes is None:
-            return run, preparing.prepare_units(path, run, entries=entries), None
-        integration, followed = follow(
-            path, run, entries, timeout=follow_minutes * 60, clock=time.monotonic, sleep=time.sleep
+            records(run, preparing.prepare_units(path, run, entries=records.units))
+            return run
+        follow(
+            path,
+            run,
+            records.units,
+            timeout=follow_minutes * 60,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            keep=records,
         )
-    return run, integration, followed
+    return run
 
 
 def run_scan(

@@ -56,7 +56,9 @@ def test_the_new_parts_other_than_the_stages_may_be_left_out(record):
         (lambda r: agent_step(r).update(tool_calls={"<b>x</b>": 1}), "tool_calls"),
         (lambda r: agent_step(r).update(tool_calls={"Bash": 0}), "tool_calls"),
         (lambda r: r["follow"].update(stop="gave_up"), "follow"),
-        (lambda r: r["follow"].update(passes=0), "follow"),
+        (lambda r: r["follow"].update({"pass": 0}), "follow"),
+        (lambda r: r["follow"].pop("spent_usd"), "follow"),
+        (lambda r: r["follow"].pop("stop") and r["follow"].pop("stage"), "follow"),
         (lambda r: r["follow"].pop("stage"), "follow"),
         (lambda r: r["follow"].update(stop="release_pr", stage="ci"), "follow"),
         (lambda r: r["follow"].update(stop="nothing_to_release"), "follow"),
@@ -151,3 +153,25 @@ def test_a_frozen_version_imports_no_newer_versions_module(module, newer):
         elif isinstance(node, ast.ImportFrom):
             imported |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
     assert not any(f"prepare_record_{n}" in name for name in imported for n in newer)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (
+            lambda r: r["spending"].update(cap_usd=r["follow"]["cap_usd"] + 1),
+            "$.spending.cap_usd: more than the run's cap",
+        ),
+        (
+            lambda r: r["follow"].update(spent_usd=r["spending"]["spent_usd"] - 0.1),
+            "$.spending.spent_usd: more than the run spent so far",
+        ),
+        (
+            lambda r: r["follow"].update({"pass": 1, "spent_usd": r["follow"]["spent_usd"] + 1}),
+            "$.follow: the first pass's spending isn't the run's so far",
+        ),
+    ],
+)
+def test_a_pass_spends_within_the_run(record, change, problem):
+    change(record)
+    assert validate(record) == [problem]

@@ -424,6 +424,35 @@ REPAIRS_V2 = {
 }
 
 
+def pass_name(number: int) -> str:
+    """The name of a followed run's record of one pass, in its run directory, without its
+    suffix (.json, .md)."""
+    return f"prepare.pass-{number}"
+
+
+def _followed(follow: dict[str, Any] | None) -> list[str]:
+    """Which pass of a followed run the record is, what came of it, the run's spending so far,
+    and a line per earlier pass naming its record."""
+    if follow is None:
+        return []
+    number = follow["pass"]
+    stage = f" on {follow['stage']}" if "stage" in follow else ""
+    then = (
+        f"the run stopped: {follow['stop']}{stage}"
+        if "stop" in follow
+        else f"the next pass waits for {follow['stage']}"
+    )
+    spent = "unknown" if follow["spent_usd"] is None else f"${follow['spent_usd']:.2f}"
+    lines = [
+        f"Followed run (--follow), pass {number}, after {follow['seconds']:.0f} seconds: {then}. "
+        f"The run's agent spending so far: {spent} of its ${follow['cap_usd']:.2f} cap; this "
+        "report's spending is this pass's.",
+        "",
+    ]
+    earlier = [f"- Pass {n}: {pass_name(n)}.json" for n in range(1, number)]
+    return lines + ([*earlier, ""] if earlier else [])
+
+
 def render_integration(record: dict[str, Any]) -> str:
     """The report of a run that builds the integration (prepare record version 2 or 3)."""
     units = record["units"]
@@ -442,6 +471,7 @@ def render_integration(record: dict[str, Any]) -> str:
         f"for {text(record['date']['value'])} ({record['date']['source']}). "
         f"Verification policy: {policy_said}.",
         "",
+        *_followed(record.get("follow")),
         "## Summary",
         "",
         f"{count(len(units), 'unit')} selected.",

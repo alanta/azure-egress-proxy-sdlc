@@ -271,9 +271,11 @@ def run_whole(
     runs=None,
     cap=None,
     follow=None,
+    passes=None,
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
-    `follow`, the arguments of `prepare.follow.follow`, a followed one."""
+    `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
+    pass's, each pass's record, which must validate, added to `passes`."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -304,20 +306,24 @@ def run_whole(
         runs.append(run)
     units: list[dict] = []
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
+    kept: list[dict] = []
+
+    def keep(run, integration, followed=None):
+        found = prepare.record(
+            run, units, integration, scan_path="record.json", prepared_at=AT, follow=followed
+        )
+        assert validate_prepare_record(found, prepare.RECORD_VERSION) == []
+        kept.append(copy.deepcopy(found))
+
     with checkout(revision, url=str(repo), history=True) as path:
-        followed = None
         if follow is None:
-            integration = prepare.prepare_units(path, run, report=lambda line: None, entries=units)
+            keep(run, prepare.prepare_units(path, run, report=lambda line: None, entries=units))
         else:
-            integration, followed = following.follow(
-                path, run, units, report=lambda line: None, **follow
-            )
-    record = prepare.record(
-        run, units, integration, scan_path="record.json", prepared_at=AT, follow=followed
-    )
+            following.follow(path, run, units, report=lambda line: None, keep=keep, **follow)
     assert sandboxed == []
-    assert validate_prepare_record(record, prepare.RECORD_VERSION) == []
-    return record
+    if passes is not None:
+        passes += kept
+    return kept[-1]
 
 
 def on_fork(fork_path, branch_name):

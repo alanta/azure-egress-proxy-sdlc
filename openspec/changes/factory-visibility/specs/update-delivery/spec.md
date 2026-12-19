@@ -2,7 +2,7 @@
 
 ### Requirement: Follow the integration through GitHub's stages in one run
 
-With `--follow`, a prepare SHALL run its pass again on the same checkout and scan record while a stage of the integration waits on GitHub, and SHALL stop when the release PR is opened, updated or kept and its CI on the subject has passed, failed, is unknown or awaits the maintainer's approval, when a stage has failed or is unknown, when an unexpected error stopped a unit or the release PR, when nothing waits and there is no release PR, or when its time limit, set by `--follow-timeout`, passes. It SHALL decide from the stage states of the integration's releasability (the unit, the push, the fork's CI, the release dry run and the release PR's CI, each passed, pending, not started, failed, unknown or not needed), never from their text. CI that hasn't started, on the fork or on the release PR, SHALL count as pending only for a set time after the pass that first saw it on that tip, and as unknown after that. Spending and the agent limit SHALL count over the whole run. Each pass SHALL confirm the fork's guard as a run does. The run SHALL write one record, from its last pass, saying how many passes it made, why it stopped and on which stage. Without `--follow`, a prepare SHALL make one pass, as before.
+With `--follow`, a prepare SHALL run its pass again on the same checkout and scan record while a stage of the integration waits on GitHub, and SHALL stop when the release PR is opened, updated or kept and its CI on the subject has passed, failed, is unknown or awaits the maintainer's approval, when a stage has failed or is unknown, when an unexpected error stopped a unit or the release PR, when nothing waits and there is no release PR, or when its time limit, set by `--follow-timeout`, passes. It SHALL decide from the stage states of the integration's releasability (the unit, the push, the fork's CI, the release dry run and the release PR's CI, each passed, pending, not started, failed, unknown or not needed), never from their text. CI that hasn't started, on the fork or on the release PR, SHALL count as pending only for a set time after the pass that first saw it on that tip, and as unknown after that. The spending cap and the agent limit SHALL count over the whole run. Each pass SHALL confirm the fork's guard as a run does. Each pass SHALL write its own record as a run without `--follow` does, with its own units, agent steps and spending, saying which pass it is, what the next pass waits for or why the run stopped and on which stage, and what the run has spent so far against its cap; the last pass's record SHALL also be the run's record. Without `--follow`, a prepare SHALL make one pass, as before.
 
 #### Scenario: From a push to the release PR
 
@@ -32,7 +32,7 @@ With `--follow`, a prepare SHALL run its pass again on the same checkout and sca
 #### Scenario: Spending in a later pass
 
 - **WHEN** the first pass spent $4 of the $5 cap on the agent, and a later pass needs an integration repair
-- **THEN** the repair gets at most what is left of the run's cap
+- **THEN** the repair gets at most what is left of the run's cap, the later pass's record holds the repair's step and cost, and the first pass's record holds the first pass's steps and cost
 
 #### Scenario: Without --follow
 
