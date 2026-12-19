@@ -114,19 +114,12 @@ def record(
         "tools": tools(run),
         "verification_policy": policy_source(run.verification_policy),
         "units": units,
-        "integration": _without_stages(integration),
+        "integration": integration,
         "release_pr": run.this_pass.release_pr
         or {"action": "none", "reason": "This run didn't get as far as the release PR."},
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
     }
-
-
-def _without_stages(integration: dict[str, Any]) -> dict[str, Any]:
-    """The integration as record v2 holds it: without the stage states, which it has no place
-    for."""
-    judged = integration["releasable"]
-    return integration | {"releasable": {k: v for k, v in judged.items() if k != "stages"}}
 
 
 def _fork_record(run: Run) -> dict[str, Any]:

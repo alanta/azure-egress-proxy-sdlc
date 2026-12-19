@@ -11,7 +11,6 @@ from sdlc import (
     footprint,
     integration_branch,
     marker,
-    prepare_record_v2,
 )
 from sdlc.branch import _ok, branch_name
 from sdlc.prepare.reasons import (
@@ -38,6 +37,7 @@ from sdlc.prepare.relocate import _diff
 from sdlc.prepare.run import Run, _detail, _entry, _start, _State, _targets
 from sdlc.prepare_record import (
     FAILED_ATTEMPTS,
+    added_modules,
 )
 from sdlc.subject import SubjectError, _git, commit_as
 
@@ -279,7 +279,7 @@ def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
         for r in checked.get("raised_targets", [])
     ]
     reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
-    modules = prepare_record_v2.added_modules(checked)
+    modules = added_modules(checked)
     if modules:
         reasons.append({"kind": "transitive_modules", "modules": modules})
     return integration_branch.canonical_review(reasons)

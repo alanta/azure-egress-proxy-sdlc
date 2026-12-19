@@ -10,8 +10,6 @@ left out for CI has the search that found it, and a releasable integration has a
 dry run on its tip.
 """
 
-import hashlib
-import re
 from typing import Any
 
 from sdlc.prepare_record import (
@@ -20,6 +18,8 @@ from sdlc.prepare_record import (
     _ci_problems,
     _raise_problems,
     _removal_problems,
+    added_modules,
+    agent_steps,
     is_guarded,
     is_review_path,
     step_problems,
@@ -476,35 +476,6 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
     return problems
 
 
-# The ecosystem of a transitive entry, by its id's prefix: a lock file's package, a go.sum
-# module, or a go.mod requirement.
-TRANSITIVE_ECOSYSTEMS = {"locked": "nuget", "gosum": "go", "gomod": "go"}
-
-
-# A module's name as the record may show it; any other is described by a digest of it, since
-# a lock file's package names may be the agent's text.
-SHOWN_MODULE = re.compile(r"[A-Za-z0-9._/@+~-]{1,200}")
-
-
-def added_modules(check: dict[str, Any]) -> list[str]:
-    """The modules a change adds transitively (the maintainer's decision 5): each transitive
-    entry the check accepts without a `from`, once per ecosystem and name, so a module in
-    go.mod and go.sum counts once, and a NuGet package once whatever its case; as
-    `ecosystem:name`, sorted. A name that isn't plainly one is described by a digest."""
-    found = set()
-    for moved in check.get("transitive_changes", []):
-        if moved["from"] is not None:
-            continue
-        prefix = moved["dependency"].split(":", 1)[0]
-        ecosystem = TRANSITIVE_ECOSYSTEMS.get(prefix, "other")
-        name = moved["name"].casefold() if ecosystem == "nuget" else moved["name"]
-        if not SHOWN_MODULE.fullmatch(name):
-            digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
-            name = f"(a name that isn't shown, {digest})"
-        found.add(f"{ecosystem}:{name}")
-    return sorted(found)
-
-
 def _raised_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
     """Each target the check found raised is a target of the unit, at its planned version,
     required by another of its targets at that target's version, and neither has a failure."""
@@ -860,18 +831,6 @@ def _release_problems(record: dict[str, Any]) -> list[str]:
         problems += _ci_problems(release["ci"], "$.release_pr.ci")
         problems += failed_check_problems(release["ci"], "$.release_pr.ci")
     return problems
-
-
-def agent_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
-    """This run's agent steps, in the order the run took them: the units' by position, then
-    the integration's repair."""
-    steps = [
-        s for u in record["units"] for s in u["steps"] if s["this_run"] and s["kind"] == "agent"
-    ]
-    step = record["integration"].get("repair", {}).get("step")
-    if step is not None and step["this_run"]:
-        steps.append(step)
-    return steps
 
 
 def _spending_problems(record: dict[str, Any]) -> list[str]:

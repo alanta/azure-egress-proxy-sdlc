@@ -23,7 +23,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
-- `prepare/records`, `prepare_record`, `prepare_record_v2`, `prepare_report` — the prepare record, its validators and its report.
+- `prepare/records`, `prepare_report` — the prepare record a run writes, and its report. `prepare_record` — what every version shares (the diff policy, CI states, step order, `added_modules`, `agent_steps`) and `validate_prepare_record`, which picks the version's module. `prepare_record_v3` — the version a run writes: version 2's checks on the unchanged part, and its own on the new parts. `prepare_record_v1`, `prepare_record_v2` — frozen: they validate older records and import no newer version.
 
 ## For X, read Y
 
@@ -32,7 +32,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - What may be pushed, and where: `deliver.guard`, `fork_guard`.
 - Why the integration isn't releasable, and the state of each stage: `prepare/fork.py` (`releasable`, `ci_stage`).
 - Spending and the agent's budget: `prepare/run.py` (`Run.spend`, `counted_runner`) and `prepare/reasons.py`.
-- A field of the prepare record: `src/sdlc/schemas/prepare-record.v2.json`, then `prepare/records.py` and `prepare_record_v2.py`.
+- A field of the prepare record: `src/sdlc/schemas/prepare-record.v3.json`, then `prepare/records.py`, `prepare_record_v3.py`, and for the part version 2 had, `prepare_record_v2.py`.
 
 ## Design citations
 

@@ -42,7 +42,7 @@ MAX_AGENT_UNITS = 2
 
 
 # The version of the prepare record a run writes: the integration's (integrated-release).
-RECORD_VERSION = "2"
+RECORD_VERSION = "3"
 
 
 # How many of the modules a change adds transitively an escalation's evidence names: each is

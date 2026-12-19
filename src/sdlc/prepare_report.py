@@ -77,7 +77,7 @@ ATTEMPTS_FAILED = {k: why for k, (_, why) in FAILED_ATTEMPTS.items()} | {
 
 
 def render(record: dict[str, Any]) -> str:
-    if record["schema_version"] == "2":
+    if record["schema_version"] != "1":  # version 3 adds nothing the report shows yet
         return render_integration(record)
     units = record["units"]
     lines = [
@@ -425,7 +425,7 @@ REPAIRS_V2 = {
 
 
 def render_integration(record: dict[str, Any]) -> str:
-    """The report of a run that builds the integration (prepare record version 2)."""
+    """The report of a run that builds the integration (prepare record version 2 or 3)."""
     units = record["units"]
     integration = record["integration"]
     policy = record["verification_policy"]

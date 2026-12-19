@@ -1802,7 +1802,7 @@ def test_the_same_record_gives_the_same_escalations_and_agent_text_raises_nothin
 
 
 def test_the_modules_evidence_is_bounded_and_names_only_plain_names():
-    from sdlc.prepare_record_v2 import added_modules
+    from sdlc.prepare_record import added_modules
 
     def moved(dependency, name):
         return {"dependency": dependency, "name": name, "file": "f", "from": None, "to": "1"}

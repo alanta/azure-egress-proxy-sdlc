@@ -949,8 +949,8 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert main(["prepare", "--repo", "alanta/demo", "--agent-unit", "another-unit"]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
-    assert prepared["schema_version"] == "2"
-    assert validate_prepare_record(prepared, "2") == []
+    assert prepared["schema_version"] == "3"
+    assert validate_prepare_record(prepared, "3") == []
     assert prepared["verification_policy"] == {"source": "none"}
     # Nothing joined: the integration is the scanned commit, and the fork has nothing to replace.
     integration = prepared["integration"]

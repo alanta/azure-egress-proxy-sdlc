@@ -1,0 +1,4007 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.v3.json",
+  "title": "Prepare record, version 3",
+  "description": "What one prepare run did: each selected unit's position and outcome, the integration branch on the fork with its CI, repair, search and dry run, whether it is releasable, the release PR, what needs the maintainer, the run's agent spending, how a followed run went, and the issues that tell the maintainer where things stand. It references the scan record rather than copying it. Every state is explicit: a result that couldn't be read is unknown, never passed or pending.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scan",
+    "subject",
+    "fork",
+    "prepared_at",
+    "date",
+    "tools",
+    "verification_policy",
+    "units",
+    "integration",
+    "release_pr",
+    "escalations",
+    "spending"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "3"
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "commit"
+      ],
+      "description": "The scan record the run worked from.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The scan record's file, relative to this record's directory."
+        },
+        "commit": {
+          "$ref": "#/$defs/commit",
+          "description": "The commit the scan described: the integration is built on it."
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository"
+      ],
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/repository"
+        }
+      }
+    },
+    "fork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "account",
+        "repository"
+      ],
+      "description": "The machine account and its fork of the subject, where branches are pushed.",
+      "properties": {
+        "account": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+$"
+        },
+        "repository": {
+          "$ref": "#/$defs/repository"
+        },
+        "commit_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "email"
+          ],
+          "description": "The author and committer of the commits the run made: the machine account's login and GitHub noreply address, as GitHub gave them for the machine token. Absent when they couldn't be read, and then nothing was pushed.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]{1,39}$"
+            },
+            "email": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*\\+[A-Za-z0-9-]{1,39}@users\\.noreply\\.github\\.com$"
+            }
+          }
+        }
+      }
+    },
+    "prepared_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "date": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "source"
+      ],
+      "description": "The date selection was made for.",
+      "properties": {
+        "value": {
+          "type": "string",
+          "format": "date"
+        },
+        "source": {
+          "enum": [
+            "scan",
+            "option"
+          ],
+          "description": "The scan's date, or --date."
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "description": "The sandbox's tools this run used, for its agent steps and verifications, each with the image that holds it, pinned by digest: Claude Code, Go, the .NET SDK and the python3 package in the agent image, and tinyproxy in the proxy image. Empty when the run started no sandbox.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version",
+          "image"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "@sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "verification_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "description": "Where the checks the subject declares for verification came from: the subject's .github/update-verify.json5 at the scanned commit, a trial file (--trial-verify), or none, when the subject declares none.",
+      "properties": {
+        "source": {
+          "enum": [
+            "subject",
+            "trial",
+            "none"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The policy's file: the subject's path, or the trial file as given."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "path"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    },
+    "units": {
+      "type": "array",
+      "description": "Every unit the scan selected, in its order.",
+      "items": {
+        "$ref": "#/$defs/unit"
+      }
+    },
+    "integration": {
+      "$ref": "#/$defs/integration"
+    },
+    "release_pr": {
+      "$ref": "#/$defs/release_pr"
+    },
+    "escalations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/escalation"
+      },
+      "description": "What needs the maintainer."
+    },
+    "spending": {
+      "$ref": "#/$defs/spending"
+    },
+    "closing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "Only in records of earlier runs, which always wrote it as not done: whether the run looked for the open PRs from the system's sdlc/<unit> branches, which the release PR replaces.",
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "not_done"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "state": {
+            "const": "not_done"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    },
+    "closed_prs": {
+      "type": "array",
+      "description": "Only in records of earlier runs, always empty: unit PRs closed this run.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "pr",
+          "reason"
+        ],
+        "properties": {
+          "unit": {
+            "$ref": "#/$defs/unit_name"
+          },
+          "pr": {
+            "$ref": "#/$defs/pr"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The reason given in the closing comment."
+          }
+        }
+      }
+    },
+    "prs_not_closed": {
+      "type": "array",
+      "description": "Only in records of earlier runs, always empty: unit PRs left open because closing them failed.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unit",
+          "pr",
+          "reason"
+        ],
+        "properties": {
+          "unit": {
+            "$ref": "#/$defs/unit_name"
+          },
+          "pr": {
+            "$ref": "#/$defs/pr"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why the PR was left open."
+          }
+        }
+      }
+    },
+    "follow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "passes",
+        "stop",
+        "seconds"
+      ],
+      "description": "How a followed run (--follow) went: present only when it followed.",
+      "properties": {
+        "passes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stop": {
+          "enum": [
+            "release_pr",
+            "unexpected",
+            "failed",
+            "unknown",
+            "time_limit",
+            "nothing_to_release"
+          ],
+          "description": "release_pr: the release PR was opened, updated or kept and its CI on the subject is known or awaits approval. unexpected: an unexpected error stopped a unit or the release PR. failed, unknown: a stage failed or couldn't be read. time_limit: --follow-timeout passed with a stage still waiting. nothing_to_release: nothing waits and there is no release PR."
+        },
+        "stage": {
+          "$ref": "#/$defs/stage/properties/stage",
+          "description": "The stage it stopped on."
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stop": {
+                "enum": [
+                  "failed",
+                  "unknown",
+                  "time_limit"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "stop": {
+                "const": "release_pr"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ],
+            "properties": {
+              "stage": {
+                "const": "release_ci"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "stop": {
+                "enum": [
+                  "unexpected",
+                  "nothing_to_release"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "stage"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status_issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "The status issue on the subject the machine account keeps current (factory-visibility, design decision 7).",
+      "properties": {
+        "state": {
+          "enum": [
+            "opened",
+            "updated",
+            "unchanged",
+            "left_closed",
+            "skipped",
+            "not_done",
+            "failed"
+          ]
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "opened",
+                  "updated",
+                  "unchanged",
+                  "left_closed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "issue"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "skipped",
+                  "not_done"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "issue"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "needs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "needs"
+      ],
+      "description": "The issues on the fork that tell the maintainer about each new need (factory-visibility, design decision 8).",
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "not_done",
+            "failed",
+            "skipped"
+          ]
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/need"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "skipped"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "needs": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "paths": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "url"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$"
+        }
+      }
+    },
+    "stopped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "detail"
+      ],
+      "description": "What stopped a unit that wasn't delivered.",
+      "properties": {
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "dependency": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The target that stopped it."
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "closed_pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "closed_by",
+        "targets"
+      ],
+      "description": "The most recent release PR, or unit PR from before the integration, that held the unit and was closed without being merged by someone other than the system, or of which that isn't known: the PR and the targets recorded on its head.",
+      "properties": {
+        "pr": {
+          "$ref": "#/$defs/pr",
+          "description": "The closed PR; absent when the unit's PRs couldn't all be listed."
+        },
+        "closed_by": {
+          "enum": [
+            "maintainer",
+            "unknown"
+          ],
+          "description": "Maintainer: someone other than the machine account closed it, as its last closed event says. Unknown: its events couldn't be read, name no one, or name the machine account without the system's closing comment on the PR, or the PRs couldn't all be listed."
+        },
+        "targets": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/targets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The targets the Sdlc-Targets trailer of the closed PR's head records, compared with the unit's; null when they couldn't be read."
+        }
+      }
+    },
+    "unit_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$",
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "\\.\\.|\\.lock$"
+          },
+          {
+            "enum": [
+              "integration",
+              "base",
+              "trial",
+              "release"
+            ]
+          }
+        ]
+      },
+      "description": "The selection's unit name; never `integration`, `base`, `trial` or `release`, the factory's own branches on the fork. `integration` also names the integration's repair."
+    },
+    "fork_pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "url"
+      ],
+      "description": "A PR inside the fork, from an sdlc/ branch into sdlc/base.",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$"
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ecosystem",
+        "directory"
+      ],
+      "description": "As in the scan's selection: a Go module's or a central package file's directory, `.` for the root.",
+      "properties": {
+        "ecosystem": {
+          "enum": [
+            "go",
+            "nuget"
+          ]
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?:\\.|(?!\\.\\.?(?:/|$))[^/]+(?:/(?!\\.\\.?(?:/|$))[^/]+)*)$"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dependency",
+        "current",
+        "version"
+      ],
+      "description": "As in the scan's selection: the inventory entry, its current version and the version it goes to.",
+      "properties": {
+        "dependency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pseudo_version": {
+          "const": true,
+          "description": "As in the scan's selection: the version is a Go pseudo-version. Present only when so."
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/target"
+      }
+    },
+    "step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "this_run",
+            "changed_files"
+          ],
+          "properties": {
+            "kind": {
+              "const": "applier"
+            },
+            "this_run": {
+              "type": "boolean",
+              "description": "Whether this run took the step; earlier steps are read from the Sdlc-Step trailers of the integration branch's commits."
+            },
+            "changed_files": {
+              "$ref": "#/$defs/paths"
+            },
+            "derived_targets": {
+              "$ref": "#/$defs/derived_targets",
+              "description": "The derived targets the applier moved in this step, as it worked them out from the declarations of the commit the change was built on. Only on a step this run took: a step read back from the branch's trailers doesn't list them, and its unit takes them from the trailers task 6.1 defines. The check doesn't take them from here: it works out its own. Absent when none moved.",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "this_run",
+            "role",
+            "model",
+            "image",
+            "claude_code_version",
+            "prompt_sha256",
+            "result",
+            "changed_files"
+          ],
+          "properties": {
+            "kind": {
+              "const": "agent"
+            },
+            "this_run": {
+              "type": "boolean",
+              "description": "Whether this run took the step; earlier steps are read from the Sdlc-Step trailers of the integration branch's commits."
+            },
+            "role": {
+              "enum": [
+                "apply",
+                "repair"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "image": {
+              "type": "string",
+              "pattern": "@sha256:[0-9a-f]{64}$",
+              "description": "The agent image, pinned by digest."
+            },
+            "claude_code_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "prompt_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The hash of the prompt exactly as the agent got it."
+            },
+            "result": {
+              "description": "From the agent's JSON result, or the error when there was none.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "turns",
+                    "cost_usd",
+                    "session_id"
+                  ],
+                  "properties": {
+                    "turns": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "cost_usd": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "session_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "description": "The session id the system gave the run, which the result confirmed."
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500,
+                      "description": "Why there is no usable JSON result, such as a crash, unparsable output or a result that fails its checks, in the system's own words: never the agent's text."
+                    }
+                  }
+                }
+              ]
+            },
+            "refused_hosts": {
+              "description": "What the sandbox's proxy refused the agent, read once the proxy had stopped: host names, or a placeholder for a refusal that names none. An empty list: the log was read and the proxy refused nothing. null: the proxy's log couldn't be read, so what it refused is unknown, never taken as nothing; such a unit doesn't join the integration. Only for a step this run took: the branch's trailers don't hold it, and neither does a PR body.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "maxItems": 200,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "changed_files": {
+              "$ref": "#/$defs/paths"
+            },
+            "failed": {
+              "enum": [
+                "agent_error",
+                "refused",
+                "check_failed",
+                "verify_failed"
+              ],
+              "description": "Set when this agent attempt failed: the agent stopped at its turns, its budget or its timeout (agent_error), what it left was refused (outside the footprint, a protected path, a workflow beyond the rule) or it changed nothing (refused), its change failed its check (check_failed), or its verification definitely failed (verify_failed). The system's own words, never the agent's."
+            },
+            "budget_usd": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "The budget the step was given (Claude Code's --max-budget-usd): the smaller of the step budget and what was left of the run's cap. Only for a step this run took."
+            },
+            "log": {
+              "type": "string",
+              "pattern": "^logs/(?!.*\\.\\.)[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}\\.log$",
+              "description": "The agent's readable console log, relative to the run directory. Never published: it holds the agent's text and the subject's output. Only for a step this run took."
+            },
+            "tool_calls": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxProperties": 200,
+              "description": "How many tool calls the agent made, by tool name; a name outside the pattern counts as other. It decides nothing. Only for a step this run took."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "this_run": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "budget_usd"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "budget_usd"
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "this_run": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "log"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "tool_calls"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "compared",
+        "failures",
+        "changed_paths",
+        "needs_review",
+        "review_paths",
+        "directive_raises",
+        "transitive_changes",
+        "derived_targets"
+      ],
+      "description": "The re-scan of the change compared with the commit it was built on, and the diff policy.",
+      "properties": {
+        "result": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "compared": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "The dependency ids it compared.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "target_not_reached",
+                  "derived_target_not_reached",
+                  "other_dependency_changed",
+                  "declaration_added",
+                  "lock_drift",
+                  "unknown"
+                ],
+                "description": "derived_target_not_reached: a declaration on the raised Go line isn't at its derived version. declaration_added: the change declares a dependency, image or action the commit it was built on doesn't. unknown: the check couldn't establish what the change did; the detail says why."
+              },
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "lock_drift"
+                    }
+                  }
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "dependency"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "file"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "target_not_reached",
+                        "derived_target_not_reached",
+                        "other_dependency_changed",
+                        "declaration_added"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "dependency"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "changed_paths": {
+          "$ref": "#/$defs/paths"
+        },
+        "transitive_changes": {
+          "type": "array",
+          "description": "Transitive entries the change moved, which the check accepts: packages a lock file resolves transitively, go.sum entries and indirect go.mod requirements. An entry that appeared has no from; one that went has no to.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dependency",
+              "name",
+              "file",
+              "from",
+              "to"
+            ],
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              }
+            },
+            "not": {
+              "properties": {
+                "from": {
+                  "type": "null"
+                },
+                "to": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        },
+        "needs_review": {
+          "type": "boolean",
+          "description": "Whether the change needs review: it changes a path the diff policy names, raises a go.mod version directive, or has a target Go's version selection raised."
+        },
+        "review_paths": {
+          "$ref": "#/$defs/paths",
+          "description": "The changed paths that made it need review."
+        },
+        "directive_raises": {
+          "type": "array",
+          "description": "Every go or toolchain directive of a go.mod that Go's tooling raised while applying the update, in Go's version order. A toolchain line that appeared has no from; one Go's tooling removed, because the go directive it raised in the same file reached it, has no to.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file",
+              "directive",
+              "from",
+              "to"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "directive": {
+                "enum": [
+                  "go",
+                  "toolchain"
+                ]
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "directive": {
+                      "const": "go"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "to": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "derived_targets": {
+          "$ref": "#/$defs/derived_targets",
+          "description": "The declarations of the Go toolchain that a go directive raise in this change moves to the new line, as the check worked them out from its own base inventory and the raises it accepted."
+        },
+        "raised_targets": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Present when the check accepted a Go module target that Go's version selection raised past its planned version (#78): a tagged release in the planned version's major, at or above every fix the target was selected for, and exactly what the go.mod of another Go module target of the unit, in the same go.mod and reached, requires at that target's version, read with Go's own tooling and verified against the checksum database.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dependency",
+              "planned",
+              "version",
+              "required_by"
+            ],
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "minLength": 1
+              },
+              "planned": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "required_by": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "dependency",
+                  "version"
+                ],
+                "properties": {
+                  "dependency": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "result": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "failures": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "failures": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "check_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "status",
+        "conclusion"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "app": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The slug of the app the check run is of, such as github-actions, when GitHub gave it. While CI awaits approval, a failed run of another app doesn't make the state failed; one of GitHub Actions, or without an app, does."
+        }
+      }
+    },
+    "failed_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "conclusion",
+        "base",
+        "readable"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conclusion": {
+          "enum": [
+            "failure",
+            "timed_out",
+            "cancelled",
+            "startup_failure"
+          ]
+        },
+        "base": {
+          "enum": [
+            "pre_existing",
+            "new",
+            "base_unknown"
+          ],
+          "description": "Compared with the latest run of the same name on the scanned commit's CI on the subject: failed there too (pre_existing), passed there (new), or anything else (base_unknown), as every check is when the base's CI couldn't be read."
+        },
+        "readable": {
+          "type": "boolean",
+          "description": "A check run of GitHub Actions, whose output the system can read."
+        }
+      }
+    },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "head",
+        "check_runs",
+        "failed_checks"
+      ],
+      "description": "The check runs of a commit, as read with the scan's read-only token, the latest run of each name counting.",
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "pending",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the state is unknown, that CI awaits approval, or that its workflow runs are still running."
+        },
+        "awaiting_approval": {
+          "const": true,
+          "description": "A check suite of the commit concluded action_required: GitHub holds its workflow runs until the maintainer approves them. Present only when so; the state is then pending, unless a run of GitHub Actions or of no known app failed, or a run says nothing about the change."
+        },
+        "workflows_running": {
+          "const": true,
+          "description": "A workflow run of the commit that isn't a dispatch, such as CI's, hadn't completed when its check runs were read, so jobs may still be to come: the state is pending, unless a run already failed. Present only when so."
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "check_runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check_run"
+          }
+        },
+        "failed_checks": {
+          "type": "array",
+          "description": "Each failed check, classified against the scanned commit's CI.",
+          "items": {
+            "$ref": "#/$defs/failed_check"
+          }
+        },
+        "base": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "description": "Whether the scanned commit's CI on the subject could be read to classify the failed checks.",
+          "properties": {
+            "state": {
+              "enum": [
+                "read",
+                "unknown"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          {
+            "required": [
+              "awaiting_approval"
+            ]
+          },
+          {
+            "required": [
+              "workflows_running"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "failed_checks": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "base"
+            ]
+          }
+        }
+      ]
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "command",
+        "directory",
+        "state",
+        "exit_code",
+        "duration_s"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "The argument list, run without a shell."
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where it ran, relative to the checkout's root; `.` for the root."
+        },
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "unknown"
+          ],
+          "description": "passed: exit 0; failed: another exit code; unknown: the container didn't run, the time limit was reached, or the runtime failed."
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "The end of a failed command's output: escape and control characters stripped, token values redacted. Never in a PR."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Why the command's state is unknown."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "exit_code": {
+                "const": 0
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "excerpt"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "reason"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "exit_code": {
+                "type": "integer",
+                "not": {
+                  "const": 0
+                }
+              }
+            },
+            "required": [
+              "excerpt"
+            ],
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "not": {
+              "required": [
+                "excerpt"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "image",
+        "commands",
+        "go",
+        "refused_hosts"
+      ],
+      "description": "The system's own build of the change, in a container without any credential, on a disposable copy of the whole tree.",
+      "properties": {
+        "result": {
+          "enum": [
+            "passed",
+            "failed",
+            "unknown"
+          ],
+          "description": "failed when a command failed; unknown when none failed but one is unknown, a module's Go release was refused, what the proxy refused couldn't be read, or verification couldn't run or plan its commands; passed otherwise."
+        },
+        "image": {
+          "description": "The sandbox image, pinned by digest. null: the sandbox didn't start, so no command ran and the verification is unknown, with its reason.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "@sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/command"
+          }
+        },
+        "go": {
+          "type": "array",
+          "description": "Per Go module verified, the `go version` it ran with, or, for a module that asked for a Go release the check didn't accept, why its commands didn't run, naming the release.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module"
+            ],
+            "properties": {
+              "module": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^go[0-9]"
+              },
+              "refused": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "Why no toolchain was set for the module, naming the release it asked for: nothing was fetched and its commands didn't run."
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "version"
+                ]
+              },
+              {
+                "required": [
+                  "refused"
+                ]
+              }
+            ]
+          }
+        },
+        "refused_hosts": {
+          "description": "What the sandbox's proxy refused during verification. An empty list: the log was read and the proxy refused nothing. null: its log couldn't be read, so what it refused is unknown, never taken as nothing, and the verification is unknown unless a command failed.",
+          "oneOf": [
+            {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Why verification couldn't run or establish a result, such as a container that didn't start, or a proxy log that couldn't be read."
+        }
+      }
+    },
+    "marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "outcome",
+        "repair"
+      ],
+      "description": "The empty marker commit on sdlc/<unit> that remembers why the unit was left out or held.",
+      "properties": {
+        "state": {
+          "enum": [
+            "pushed",
+            "not_pushed",
+            "failed",
+            "found"
+          ],
+          "description": "pushed: this run pushed the marker commit to sdlc/<unit>, on the scanned commit. not_pushed or failed: this run's marker wasn't pushed, and the detail says why; the next run attempts the unit again. found: an earlier run's marker for the same scanned commit, targets and reasons, which keeps the unit out."
+        },
+        "outcome": {
+          "enum": [
+            "apply_failed",
+            "check_failed",
+            "verify_failed",
+            "ci_failed",
+            "held"
+          ],
+          "description": "The outcome the marker remembers."
+        },
+        "repair": {
+          "type": "boolean",
+          "description": "Sdlc-Repair: whether a repair was spent."
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "For ci_failed: the checks the unit was blamed for."
+        },
+        "category": {
+          "enum": [
+            "supply_chain"
+          ],
+          "description": "For held: the escalation's category."
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_pushed",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "detail"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "detail"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "ci_failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "checks"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "checks"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "held"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "category"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "category"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "repair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "trigger"
+      ],
+      "description": "The unit's one repair, before it joins the integration.",
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_remembered",
+            "deferred",
+            "held",
+            "not_run"
+          ],
+          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, or the sandbox's proxy refused a host during it or its verification and the unit is held; the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is unknown. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
+        },
+        "trigger": {
+          "enum": [
+            "check",
+            "verification"
+          ],
+          "description": "What failed definitely before the repair."
+        },
+        "before": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "check"
+          ],
+          "description": "The check, and the verification when it ran, of the change before the repair.",
+          "properties": {
+            "check": {
+              "$ref": "#/$defs/check"
+            },
+            "verification": {
+              "$ref": "#/$defs/verification"
+            }
+          }
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "trigger": {
+                "const": "verification"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "before": {
+                "required": [
+                  "verification"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "detail"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "detail"
+            ]
+          }
+        }
+      ]
+    },
+    "review_reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "breaking",
+            "agent",
+            "directive_raise",
+            "pseudo_version",
+            "raised_target",
+            "path",
+            "transitive_modules"
+          ],
+          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, a Go module target that Go's version selection raised past its planned version, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dependency": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modules": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 220
+          },
+          "description": "For transitive_modules: each module the change adds transitively, once per ecosystem and name, as `ecosystem:name`, sorted."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For raised_target: the version Go's version selection raised the target to."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "path"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "path"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "path"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "pseudo_version",
+                  "raised_target"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "dependency"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "dependency"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "transitive_modules"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "modules"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "modules"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "raised_target"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "version"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "version"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "position",
+        "reasons",
+        "breaking",
+        "targets",
+        "scopes",
+        "outcome",
+        "steps"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/unit_name"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Its position in the selection's order."
+        },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "security",
+              "lifecycle",
+              "batch"
+            ]
+          }
+        },
+        "breaking": {
+          "type": "boolean"
+        },
+        "targets": {
+          "$ref": "#/$defs/targets"
+        },
+        "scopes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/scope"
+          }
+        },
+        "outcome": {
+          "enum": [
+            "integrated",
+            "apply_failed",
+            "check_failed",
+            "verify_failed",
+            "verify_unknown",
+            "refusals_unknown",
+            "ci_failed",
+            "no_applier_yet",
+            "already_attempted",
+            "deferred",
+            "held",
+            "closed_by_maintainer"
+          ],
+          "description": "integrated: its change is on the integration branch. apply_failed, check_failed, verify_failed: left out after its one repair, or a failure no repair may address. verify_unknown: its change passed its check, but its verification couldn't establish a result; left out of this run without a marker, so a later run tries again. refusals_unknown: the sandbox proxy's log couldn't be read after an agent step of this run, so whether the agent stayed within the allowlist is unknown; left out of this run without a marker or an escalation, so a later run tries again. ci_failed: the search found it breaks CI. no_applier_yet, already_attempted (an earlier marker for the same scanned commit, targets and reasons), deferred (not given to the agent this run), held (an escalation holds it) and closed_by_maintainer (its targets were declined) are left out without an attempt this run."
+        },
+        "joined": {
+          "enum": [
+            "kept",
+            "carried",
+            "built"
+          ],
+          "description": "For an integrated unit: kept from the fork's branch for the same scanned commit, carried onto a new one, or built this run."
+        },
+        "built_on": {
+          "$ref": "#/$defs/commit",
+          "description": "The commit its change was built on: the integration's state below it."
+        },
+        "stopped": {
+          "$ref": "#/$defs/stopped"
+        },
+        "steps": {
+          "type": "array",
+          "description": "Every step that built the unit's change, in order: earlier steps from the branch's trailers (this_run false), then this run's.",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check of the change as it stands, after any repair."
+        },
+        "verification": {
+          "$ref": "#/$defs/verification",
+          "description": "The verification of the change as it stands, after any repair."
+        },
+        "repair": {
+          "$ref": "#/$defs/repair"
+        },
+        "marker": {
+          "$ref": "#/$defs/marker"
+        },
+        "review": {
+          "type": "array",
+          "description": "Each reason the unit's change needs review, which the release PR lists.",
+          "items": {
+            "$ref": "#/$defs/review_reason"
+          }
+        },
+        "derived_targets": {
+          "$ref": "#/$defs/derived_targets",
+          "description": "For a kept unit, which isn't checked again: the derived targets its trailers hold, from the check of the run that built it. Absent when there are none."
+        },
+        "closed_pr": {
+          "$ref": "#/$defs/closed_pr"
+        }
+      },
+      "allOf": [
+        {
+          "description": "Only a kept unit takes its derived targets from its trailers; any other unit's are its check's.",
+          "if": {
+            "required": [
+              "derived_targets"
+            ]
+          },
+          "then": {
+            "required": [
+              "joined"
+            ],
+            "properties": {
+              "joined": {
+                "const": "kept"
+              },
+              "derived_targets": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "integrated"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "joined",
+              "built_on",
+              "review"
+            ],
+            "not": {
+              "required": [
+                "stopped"
+              ]
+            }
+          },
+          "else": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "joined"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "stopped"
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "review"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "description": "A change carried or built this run passed its check and its verification.",
+          "if": {
+            "properties": {
+              "joined": {
+                "enum": [
+                  "carried",
+                  "built"
+                ]
+              }
+            },
+            "required": [
+              "joined"
+            ]
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              },
+              "verification": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "check_failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "built_on"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "failed"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "verification"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "verify_failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification",
+              "built_on"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              },
+              "verification": {
+                "properties": {
+                  "result": {
+                    "const": "failed"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "Unknown is reported as unknown: a verification without a result leaves the unit out of this run, without a marker, and never as verify_failed.",
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "verify_unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification",
+              "built_on"
+            ],
+            "properties": {
+              "check": {
+                "properties": {
+                  "result": {
+                    "const": "passed"
+                  }
+                }
+              },
+              "verification": {
+                "properties": {
+                  "result": {
+                    "const": "unknown"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "marker"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Unknown is reported as unknown: what the sandbox's proxy refused the agent couldn't be read, so the unit is left out of this run, without a marker, and says why. The record checks name the agent step.",
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "refusals_unknown"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "marker"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "ci_failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "marker"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "apply_failed",
+                  "no_applier_yet",
+                  "already_attempted",
+                  "closed_by_maintainer"
+                ]
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "check"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "verification"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "no_applier_yet"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stopped": {
+                "required": [
+                  "dependency"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "already_attempted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "marker"
+            ],
+            "properties": {
+              "marker": {
+                "properties": {
+                  "state": {
+                    "const": "found"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "closed_by_maintainer"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "closed_pr"
+            ],
+            "properties": {
+              "steps": {
+                "maxItems": 0
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "marker"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "repair"
+                  ]
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "closed_pr"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "top",
+        "commits",
+        "repair"
+      ],
+      "properties": {
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/unit_name"
+            },
+            {
+              "const": "integration"
+            }
+          ],
+          "description": "Sdlc-Unit of the group's commits; `integration` for the integration's repair."
+        },
+        "top": {
+          "$ref": "#/$defs/commit",
+          "description": "The group's top commit: the prefix with every unit up to this one."
+        },
+        "commits": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repair": {
+          "type": "boolean",
+          "description": "Whether the group holds a repair step."
+        }
+      }
+    },
+    "push": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "pushed",
+            "not_needed",
+            "failed",
+            "refused",
+            "not_attempted",
+            "left"
+          ],
+          "description": "pushed: the branch on the fork was replaced. not_needed: the fork already had it. failed: the push failed (the error says why). refused: the fork's branch moved after this run read it. not_attempted: nothing may be pushed this run, such as when the fork's guard isn't met. left: the fork's branch is left as it is although this run's differs, and the reason says why: nothing joined the integration, or the fork's branch holds the group of a unit this run left out for a reason that may pass, which the next run keeps or carries."
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "left"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "failed",
+                  "refused"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "problems"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "unknown"
+          ],
+          "description": "Whether the fork's settings meet the guard: the fork a user's, only ci.yml and release.yml active, actions pinned to a full commit SHA where Actions is enabled, a read-only default workflow token, Actions unable to create or approve PRs, no Actions or Dependabot secrets, variables or environments, and the machine token's expected scopes; before the integration is pushed, also none of its tip's other workflow files left to run. Unknown when a setting couldn't be read."
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "setting",
+              "detail"
+            ],
+            "properties": {
+              "setting": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              }
+            }
+          }
+        },
+        "rechecked": {
+          "const": true,
+          "description": "The problems were found when the guard was checked again, right before the integration was pushed. It was met when the run started, so what the run pushed before then, its markers, was pushed with the guard met."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "problems": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "problems": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "rechecked"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "failed",
+                  "unknown"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "fork_pr_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "opened",
+            "unchanged",
+            "failed",
+            "not_attempted"
+          ]
+        },
+        "pr": {
+          "$ref": "#/$defs/fork_pr"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "opened",
+                  "unchanged"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pr"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "integration_repair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "The integration's one repair after a CI failure: a group of its own, named integration.",
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_remembered",
+            "deferred",
+            "held",
+            "not_run"
+          ],
+          "description": "passed: its checked and verified result is on the branch. failed: it failed and left nothing on the branch. not_remembered: it may have failed for a transient reason. deferred, held, not_run: no repair ran, as for a unit's."
+        },
+        "failed_checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The readable checks, not pre-existing, whose output this run's repair got. Absent only for a repair kept or carried from an earlier run, which answered that run's CI."
+        },
+        "joined": {
+          "enum": [
+            "kept",
+            "carried",
+            "built"
+          ],
+          "description": "For a repair on the branch: kept from the branch found for the same scanned commit, carried onto a new scanned commit with every unit below it, or built this run."
+        },
+        "step": {
+          "$ref": "#/$defs/step"
+        },
+        "check": {
+          "$ref": "#/$defs/check"
+        },
+        "verification": {
+          "$ref": "#/$defs/verification"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "passed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "joined",
+              "step"
+            ],
+            "not": {
+              "required": [
+                "detail"
+              ]
+            }
+          },
+          "else": {
+            "allOf": [
+              {
+                "required": [
+                  "detail"
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "joined"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "description": "A repair built or carried this run was checked and verified; a kept one isn't checked or verified again.",
+          "if": {
+            "required": [
+              "joined"
+            ],
+            "properties": {
+              "joined": {
+                "enum": [
+                  "built",
+                  "carried"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check",
+              "verification"
+            ]
+          }
+        },
+        {
+          "description": "A repair this run answered CI with names the checks whose output it got.",
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "step"
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "step": {
+                    "properties": {
+                      "this_run": {
+                        "const": true
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "failed_checks"
+            ]
+          }
+        }
+      ]
+    },
+    "prefix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "commit",
+        "result"
+      ],
+      "properties": {
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/unit_name"
+            },
+            {
+              "const": "integration"
+            }
+          ],
+          "description": "The unit at the prefix's top."
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "result": {
+          "enum": [
+            "passes",
+            "fails",
+            "pending",
+            "unknown",
+            "untested"
+          ],
+          "description": "Against the failing checks: fails when one failed on the prefix's commit, passes when each passed or was skipped."
+        }
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "failing_checks",
+        "prefixes"
+      ],
+      "description": "The search for the first prefix of the branch that fails the failing checks.",
+      "properties": {
+        "state": {
+          "enum": [
+            "testing",
+            "pending",
+            "found",
+            "unknown"
+          ],
+          "description": "testing: this run moved sdlc/trial to the prefix it tests. pending: the prefix under test is still running. found: the culprit is known. unknown: a prefix's CI, or sdlc/trial, couldn't be read, or sdlc/trial couldn't be moved."
+        },
+        "failing_checks": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "prefixes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/prefix"
+          },
+          "description": "Each prefix from the bottom."
+        },
+        "testing": {
+          "$ref": "#/$defs/prefix",
+          "description": "The prefix under test on sdlc/trial."
+        },
+        "trial_pr": {
+          "$ref": "#/$defs/fork_pr_state"
+        },
+        "culprit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/unit_name"
+            },
+            {
+              "const": "integration"
+            }
+          ],
+          "description": "The unit at the top of the first failing prefix, or the integration repair when every unit prefix passes."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Why the search's state is unknown."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "found"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "culprit"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "culprit"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "testing",
+                  "pending"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "testing"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "dry_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "dispatched",
+        "outputs"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "passed",
+            "failed",
+            "pending",
+            "unknown",
+            "not_started"
+          ],
+          "description": "The latest workflow_dispatch run of release.yml as a snapshot on the integration's tip; not_started while CI hasn't passed on it."
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "dispatched": {
+          "type": "boolean",
+          "description": "Whether this run dispatched it."
+        },
+        "run": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$"
+        },
+        "outputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "binaries",
+              "images"
+            ]
+          },
+          "description": "What the dry run built."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "not_started"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "dispatched": {
+                "const": false
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "run"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "head"
+                  ]
+                }
+              }
+            ]
+          },
+          "else": {
+            "required": [
+              "head"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "run"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown",
+                  "not_started"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "releasable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "waits_for",
+        "stages"
+      ],
+      "properties": {
+        "value": {
+          "type": "boolean"
+        },
+        "waits_for": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "description": "When it isn't releasable: what it waits for, or what blocks it."
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stage"
+          },
+          "minItems": 1,
+          "maxItems": 5,
+          "description": "Each condition checked, in order; none after a missing unit or a tip that isn't on the fork."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "value": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "waits_for": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "waits_for": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "integration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "scanned",
+        "found",
+        "tip",
+        "groups",
+        "guard",
+        "push",
+        "dry_run",
+        "releasable"
+      ],
+      "description": "The integration branch on the fork, its CI and dry run, and whether it is releasable.",
+      "properties": {
+        "branch": {
+          "const": "sdlc/integration"
+        },
+        "scanned": {
+          "$ref": "#/$defs/commit",
+          "description": "The scanned commit the branch is built on."
+        },
+        "found": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "absent",
+                "same_scan",
+                "moved",
+                "unreadable",
+                "unknown"
+              ],
+              "description": "How the run found sdlc/integration on the fork: absent, on the same scanned commit, on an earlier one (main moved), unreadable as groups of the system's units, or not read."
+            },
+            "tip": {
+              "$ref": "#/$defs/commit"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "same_scan",
+                      "moved",
+                      "unreadable"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "tip"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "unreadable",
+                      "unknown"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "reason"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "reason"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "tip": {
+          "$ref": "#/$defs/commit",
+          "description": "The branch's tip after this run: the scanned commit when nothing joined."
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          },
+          "description": "From the scanned commit up."
+        },
+        "guard": {
+          "$ref": "#/$defs/guard"
+        },
+        "base_branch": {
+          "$ref": "#/$defs/push",
+          "description": "sdlc/base, kept at the scanned commit."
+        },
+        "push": {
+          "$ref": "#/$defs/push",
+          "description": "sdlc/integration."
+        },
+        "fork_pr": {
+          "$ref": "#/$defs/fork_pr_state",
+          "description": "The PR inside the fork from sdlc/integration into sdlc/base."
+        },
+        "ci": {
+          "$ref": "#/$defs/ci",
+          "description": "The subject's CI on the tip, on the fork."
+        },
+        "repair": {
+          "$ref": "#/$defs/integration_repair"
+        },
+        "search": {
+          "$ref": "#/$defs/search"
+        },
+        "dry_run": {
+          "$ref": "#/$defs/dry_run"
+        },
+        "releasable": {
+          "$ref": "#/$defs/releasable"
+        }
+      }
+    },
+    "release_pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "opened",
+            "updated",
+            "kept",
+            "closed",
+            "none",
+            "failed"
+          ],
+          "description": "opened or updated: sdlc/release was moved to the releasable tip, and the PR opened or its title and body rewritten. kept: the open PR was left as it is. closed: no unit it holds is still selected and nothing replaces it. none: there is no release PR. failed: the push or the PR failed; the error says why."
+        },
+        "pr": {
+          "$ref": "#/$defs/pr"
+        },
+        "head": {
+          "$ref": "#/$defs/commit",
+          "description": "The commit on sdlc/release."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "ci": {
+          "$ref": "#/$defs/ci",
+          "description": "The open release PR's CI on the subject, on its head, read with the read-only token, each failed check classified against the scanned commit's CI. Absent when the PR was closed or none is open."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "opened",
+                  "updated"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pr",
+              "head"
+            ],
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "kept"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pr",
+              "reason"
+            ],
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "closed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pr",
+              "reason"
+            ],
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "pr"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "error"
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "ci"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "escalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "concerns",
+        "reason",
+        "evidence",
+        "holds"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "supply_chain",
+            "permissions",
+            "review",
+            "spending"
+          ]
+        },
+        "concerns": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "unit"
+              ],
+              "properties": {
+                "unit": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/unit_name"
+                    },
+                    {
+                      "const": "integration"
+                    }
+                  ],
+                  "description": "A unit, or `integration` for the integration's repair held for spending."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "setting"
+              ],
+              "properties": {
+                "setting": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "description": "Facts the system's code observed, never agent or upstream text."
+        },
+        "holds": {
+          "enum": [
+            "unit",
+            "pushes",
+            "nothing"
+          ],
+          "description": "unit: the unit is held out of the integration. pushes: nothing is pushed this run. nothing: listed on the release PR."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "enum": [
+                  "supply_chain",
+                  "spending"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "concerns": {
+                "required": [
+                  "unit"
+                ]
+              },
+              "holds": {
+                "const": "unit"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "review"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "concerns": {
+                "required": [
+                  "unit"
+                ],
+                "properties": {
+                  "unit": {
+                    "not": {
+                      "const": "integration"
+                    }
+                  }
+                }
+              },
+              "holds": {
+                "const": "nothing"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "supply_chain"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "concerns": {
+                "properties": {
+                  "unit": {
+                    "not": {
+                      "const": "integration"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "permissions"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "concerns": {
+                "required": [
+                  "setting"
+                ]
+              },
+              "holds": {
+                "const": "pushes"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "spending": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cap_usd",
+        "step_usd",
+        "minimum_usd",
+        "spent_usd"
+      ],
+      "description": "The run's agent spending and its limits.",
+      "properties": {
+        "cap_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "--agent-cap-usd."
+        },
+        "step_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "--agent-step-usd."
+        },
+        "minimum_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The least that must be left for an agent step to start."
+        },
+        "spent_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The sum of the cost of this run's agent steps; null when a step's cost couldn't be read."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "spent_usd": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "derived_targets": {
+      "type": "array",
+      "description": "Declarations of the Go toolchain that a go directive raise moves to the new line (integrated-release, design decision 5), each with the raise it follows.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dependency",
+          "current",
+          "version",
+          "raise"
+        ],
+        "properties": {
+          "dependency": {
+            "type": "string",
+            "minLength": 1
+          },
+          "current": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "raise": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file",
+              "from",
+              "to"
+            ],
+            "description": "The go directive raise it follows.",
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "state"
+      ],
+      "description": "One condition of releasability as the run judged it, which a followed run decides from (factory-visibility, design decision 2).",
+      "properties": {
+        "stage": {
+          "enum": [
+            "unit",
+            "push",
+            "ci",
+            "dry_run",
+            "release_ci"
+          ],
+          "description": "unit: a unit on the integration. push: its tip on the fork. ci: the fork's CI on the tip. dry_run: the release dry run on the tip. release_ci: the release PR's CI on the subject, on the tip."
+        },
+        "state": {
+          "enum": [
+            "passed",
+            "pending",
+            "not_started",
+            "failed",
+            "unknown",
+            "not_needed"
+          ],
+          "description": "not_started: CI with no check runs yet on the tip. not_needed: a push the fork didn't need, or no unit to release."
+        },
+        "awaiting_approval": {
+          "const": true,
+          "description": "GitHub holds the CI's workflow runs until the maintainer approves them. Present only when so."
+        }
+      }
+    },
+    "need": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "category",
+        "issue",
+        "action"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "sha256 of the need's category and what it concerns, enumerated fields only."
+        },
+        "category": {
+          "enum": [
+            "supply_chain",
+            "permissions",
+            "review",
+            "spending",
+            "approval"
+          ],
+          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval."
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "enum": [
+            "opened",
+            "open",
+            "closed_by_maintainer",
+            "closed"
+          ],
+          "description": "opened: this run opened its issue. open: it was open already. closed_by_maintainer: the maintainer closed it; it isn't opened again. closed: the need is gone and the factory closed its issue."
+        }
+      }
+    }
+  }
+}

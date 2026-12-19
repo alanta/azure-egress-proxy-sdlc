@@ -135,12 +135,12 @@
     "size": 113,
     "why": "existing before the budget; not yet reviewed"
   },
-  "src/sdlc/prepare_record.py::_unit_problems": {
+  "src/sdlc/prepare_record_v1.py::_unit_problems": {
     "size": 74,
-    "why": "existing before the budget; not yet reviewed"
+    "why": "version 1's validator, moved unchanged from prepare_record.py; version 1 is frozen"
   },
   "src/sdlc/prepare_record_v2.py": {
-    "size": 910,
+    "size": 869,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare_record_v2.py::_integration_problems": {
