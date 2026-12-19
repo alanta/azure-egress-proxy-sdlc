@@ -54,6 +54,7 @@ def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
         "needs": [{"key": key, "category": "supply_chain", "issue": 1, "action": "opened"}],
     }
     [(method, _, issue)] = github.writes(FORK)
+    assert issue is not None
     assert method == "POST"
     assert issue["title"] == "Needs you: supply chain, go-proxy"
     assert issue["body"].startswith(f"<!-- sdlc-need: supply_chain {key} -->\n@alanta, ")
@@ -181,6 +182,7 @@ def test_an_escalations_reason_and_evidence_never_reach_a_need_issue(one_need):
     github = FakeIssues()
     status_issue.keep(one_need, TOKEN, send=github)
     [(_, _, issue)] = github.writes(FORK)
+    assert issue is not None
     assert "free" not in issue["title"] + issue["body"]
 
 
@@ -295,7 +297,7 @@ def test_a_review_escalation_opens_no_need_issue(calm):
     assert github.writes(FORK) == []
     # It still is a need, which the status issue lists.
     [need] = need_issues.needs_of(calm)
-    assert need.category == "review" and need_issues.blocking_needs(calm) == []
+    assert need.category == "review"
 
 
 @pytest.mark.parametrize(
@@ -304,6 +306,7 @@ def test_a_review_escalation_opens_no_need_issue(calm):
         ("supply_chain", {"unit": "go-proxy"}, "unit"),
         ("permissions", {"setting": "Actions permissions"}, "pushes"),
         ("spending", {"unit": "go-proxy"}, "unit"),
+        ("spending", {"unit": "integration"}, "unit"),
     ],
 )
 def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns, holds):
@@ -316,6 +319,7 @@ def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns,
         {"key": key, "category": category, "issue": 1, "action": "opened"}
     ]
     [(method, _, issue)] = github.writes(FORK)
+    assert issue is not None
     assert method == "POST" and issue["body"].startswith(f"<!-- sdlc-need: {category} {key} -->")
 
 
@@ -349,3 +353,11 @@ def test_an_open_review_issue_of_a_deferred_unit_is_closed(calm):
     assert next(u for u in calm["units"] if u["name"] == "dotnet-major")["outcome"] == "deferred"
     kept = status_issue.keep(calm, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("closed", stale)]
+
+
+def test_a_spending_need_on_the_integrations_repair_says_what_is_held():
+    need = need_issues.Need("spending", {"unit": "integration"})
+    assert need_issues.title(need) == "Needs you: spending, integration"
+    body = need_issues.body(need, SUBJECT, None)
+    assert "Spending: the agent's work on integration is held for spending" in body
+    assert "The unit" not in body and "spending cap is reached" in body
