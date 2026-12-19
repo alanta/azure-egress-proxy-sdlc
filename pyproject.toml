@@ -40,3 +40,6 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "image: runs containers, building or pulling their images; CI runs these in a step of their own",
+]

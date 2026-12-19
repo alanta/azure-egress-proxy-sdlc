@@ -50,9 +50,9 @@ def consistency_problems(record: dict[str, Any]) -> list[str]:
         problems.append("$.fork.repository: not owned by the machine account")
     problems += _pr_problems(record)
 
-    if record["closing"]["state"] == "not_done":
+    if record.get("closing", {}).get("state") == "not_done":
         for section in PR_SECTIONS_V2:
-            if record[section]:
+            if record.get(section):
                 problems.append(f"$.{section}: PRs are listed, yet closing says it wasn't done")
 
     units = record["units"]
@@ -66,7 +66,7 @@ def consistency_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{path}.position: {unit['position']}, but it is unit {i + 1} in order")
         problems += _unit_problems(unit, path, record)
     for section in PR_SECTIONS_V2:
-        for i, entry in enumerate(record[section]):
+        for i, entry in enumerate(record.get(section, [])):
             if entry["unit"] in names:
                 problems.append(
                     f"$.{section}[{i}].unit: {entry['unit']!r} is a selected unit, handled there"
@@ -118,7 +118,7 @@ def _pr_problems(record: dict[str, Any]) -> list[str]:
     for section in PR_SECTIONS_V2:
         prs += [
             (f"$.{section}[{i}].pr", entry["pr"], subject)
-            for i, entry in enumerate(record[section])
+            for i, entry in enumerate(record.get(section, []))
         ]
     if "pr" in record["release_pr"]:
         prs.append(("$.release_pr.pr", record["release_pr"]["pr"], subject))

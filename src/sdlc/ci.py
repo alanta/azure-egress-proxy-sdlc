@@ -1,9 +1,8 @@
-"""Read the CI results of the PRs the system manages, with the scan's read-only token.
+"""Read the CI of a commit on the subject or the fork, with a read-only token.
 
-A managed PR is an open PR on the subject whose head is `<fork account>:sdlc/<unit>`. Its CI
-state comes from the check runs of the commit the caller gives, the unit's change, derived by
-the same rules the prepare record checks (`prepare_record._ci_state`). The commit's check suites
-say whether CI awaits approval: GitHub holds a first-time contributor's workflow runs until the
+The CI state comes from the check runs of the commit the caller gives, derived by the same
+rules the prepare record checks (`prepare_record._ci_state`). The commit's check suites say
+whether CI awaits approval: GitHub holds a first-time contributor's workflow runs until the
 maintainer approves them, and the commit's GitHub Actions suite then concludes
 `action_required`, with no check runs; another app's suite doesn't count. That makes the state
 pending, saying so, whatever another app's runs concluded. A read that fails, for any reason, is
@@ -25,7 +24,6 @@ from sdlc.prepare_record import ACTIONS_APP, AWAITING, _ci_state
 PERMISSION = "Checks: read"
 PULLS_PERMISSION = "Pull requests: read"
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_PREFIX = "sdlc/"
 AWAITING_APPROVAL = (
     "CI awaits approval: GitHub holds the subject's workflow runs for this commit until the "
     'maintainer approves them ("Approve and run" on the PR).'
@@ -39,6 +37,8 @@ NOTHING_SAID = (
     "The check runs show no success: each was neutral or skipped, or concluded in a way that "
     "says nothing about the change (such as stale)."
 )
+
+UNREADABLE_WITHOUT = "No token in SDLC_GITHUB_TOKEN; reading check runs needs one."
 
 Get = Callable[[str, str], Response]
 
@@ -77,61 +77,6 @@ def _pages(
         next_url = next_page(response.headers.get("link"))
 
 
-def managed_prs(
-    repository: str, fork_owner: str, token: str | None, *, get: Get = http_get
-) -> list[dict[str, Any]]:
-    """The open PRs from `<fork_owner>:sdlc/<unit>`: number, url, unit branch, head SHA and
-    base branch.
-
-    Raises Unavailable when the PRs can't be read."""
-    if not token:
-        raise Unavailable("No token in SDLC_GITHUB_TOKEN; reading PRs needs one.")
-    url = f"{API}/repos/{repository}/pulls?state=open&per_page=100"
-    found: dict[int, dict[str, Any]] = {}
-    for pr in _pages(get, url, token, "pull requests", PULLS_PERMISSION, None):
-        head = pr.get("head") if isinstance(pr, dict) else None
-        repo = head.get("repo") if isinstance(head, dict) else None
-        owner = (repo.get("owner") or {}).get("login") if isinstance(repo, dict) else None
-        ref, sha, number = (
-            (head or {}).get("ref"),
-            (head or {}).get("sha"),
-            pr.get("number") if isinstance(pr, dict) else None,
-        )
-        base = pr.get("base") if isinstance(pr, dict) else None
-        into = base.get("ref") if isinstance(base, dict) else None
-        if (
-            not isinstance(owner, str)
-            or owner.casefold() != fork_owner.casefold()
-            or not isinstance(ref, str)
-            or not ref.startswith(_PREFIX)
-            or len(ref) == len(_PREFIX)
-        ):
-            continue  # someone else's PR, not one of ours
-        if not (
-            isinstance(sha, str)
-            and _COMMIT.match(sha)
-            and isinstance(number, int)
-            and not isinstance(number, bool)
-            and isinstance(pr.get("html_url"), str)
-            and isinstance(into, str)
-            and into
-        ):
-            raise Unavailable(f"GitHub's answer for the PR from {owner}:{ref} is malformed.")
-        found[number] = {
-            "number": number,
-            "url": pr["html_url"],
-            "branch": ref,
-            "head": sha,
-            "base": into,
-        }
-    return sorted(found.values(), key=lambda p: p["number"])
-
-
-def read_ci(repository: str, head: str, token: str | None, *, get: Get = http_get) -> dict:
-    """The record's `ci` object for a head commit; unknown, with the reason, if unreadable."""
-    return read(repository, head, token, get=get)[0]
-
-
 def read(
     repository: str,
     head: str,
@@ -155,6 +100,8 @@ def read(
     known. Without it, runs of the same name from different suites are all kept. `running`
     says a workflow run of the commit hasn't completed, so jobs may still be to come: CI is
     then pending unless a run failed, and the record says so (`workflows_running`)."""
+    if not token:
+        return _unknown(head, [], f"The check runs couldn't be read: {UNREADABLE_WITHOUT}"), []
     try:
         found = _read_runs(repository, head, token, get)
     except Unavailable as error:
@@ -241,7 +188,7 @@ def _awaiting_approval(repository: str, head: str, token: str, get: Get) -> bool
 
 def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[dict[str, Any]]:
     if not token:
-        raise Unavailable("No token in SDLC_GITHUB_TOKEN; reading check runs needs one.")
+        raise Unavailable(UNREADABLE_WITHOUT)
     if not _COMMIT.match(head):
         raise Unavailable(f"{head!r} isn't a commit SHA.")
     sha = urllib.parse.quote(head)

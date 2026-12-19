@@ -1447,7 +1447,13 @@ def runtime_works() -> bool:
     return subprocess.run([runtime, "info"], capture_output=True, check=False).returncode == 0
 
 
-containers = pytest.mark.skipif(not runtime_works(), reason="no container runtime available")
+_runtime = pytest.mark.skipif(not runtime_works(), reason="no container runtime available")
+
+
+def containers(test):
+    """A test that runs containers, building or pulling their images: `-m image` selects it."""
+    return pytest.mark.image(_runtime(test))
+
 
 GOLANG = "dockerfile:proxy/Dockerfile:docker.io/library/golang"
 CI_GO = "github-actions:.github/workflows/ci.yml:go"

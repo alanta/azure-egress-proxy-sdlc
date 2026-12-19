@@ -29,7 +29,15 @@ jobs:
           uv run ruff check
           uv run ruff format --check
       - name: Test
-        run: uv run pytest
+        run: uv run pytest -m "not image"
+      - name: Test with container images
+        # These build or pull images, from archives that can fail for a moment: the failed
+        # ones run once more, and a cause that stays fails the step.
+        run: |
+          if ! uv run pytest -m image; then
+            echo "::warning::Some image tests passed only when run again."
+            uv run pytest -m image --last-failed
+          fi
 
   specs:
     name: Validate OpenSpec

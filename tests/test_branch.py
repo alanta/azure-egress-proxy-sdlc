@@ -12,16 +12,14 @@ from sdlc.branch import (
     Unreadable,
     branch_name,
     canonical_targets,
-    commit_marker,
     commit_step,
-    decide,
+    fork_head,
     message,
     parse,
-    read,
-    start,
+    read_pr_head,
 )
 from sdlc.prepare_record import validate_prepare_record
-from sdlc.subject import Revision, checkout
+from sdlc.subject import Revision, SubjectError, _git, checkout
 
 TARGETS = [
     {"dependency": "go.mod:golang.org/x/net", "current": "v0.30.0", "version": "v0.31.0"},
@@ -83,56 +81,33 @@ def build_and_push(origin, unit, targets=TARGETS, repair=False):
     return scanned, step
 
 
-def read_and_decide(origin, unit, targets=TARGETS):
+def start(path, unit, at):
+    """Check out the unit's branch, created afresh at a commit, with the system's own git."""
+    _git("checkout", "--quiet", "--force", "-B", branch_name(unit), at, cwd=path)
+    _git("clean", "--quiet", "-ffdx", cwd=path)
+
+
+def read(path, origin, unit):
+    """Read the unit's branch on the "fork" as a closed PR's head is read."""
+    tip = git(origin, "rev-parse", f"refs/heads/{branch_name(unit)}")
+    git(origin, "update-ref", "refs/pull/1/head", tip)
+    return read_pr_head(path, str(origin), 1, tip)
+
+
+def read_back(origin, unit):
     scanned = head(origin)
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        existing = read(path, str(origin), unit)
-        return existing, decide(existing, scanned, targets, ["batch"])
+        return read(path, origin, unit)
 
 
 def test_unchanged_main_and_targets_skip_the_rebuild(origin):
     scanned, step = build_and_push(origin, "batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert not decision.rebuild
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Found)
     assert existing.base == scanned
     assert existing.repair is False
     assert existing.steps == [step | {"this_run": False}]
     assert step == {"kind": "applier", "changed_files": ["go.mod"], "this_run": True}
-
-
-def test_moved_main_rebuilds(origin):
-    build_and_push(origin, "batch-go")
-    (origin / "README.md").write_text("moved\n")
-    git(origin, "add", ".")
-    git(origin, "commit", "--quiet", "-m", "moved")
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert isinstance(existing, Found)
-    assert decision.rebuild
-    assert "built on" in decision.reason
-
-
-def test_changed_targets_rebuild(origin):
-    build_and_push(origin, "batch-go")
-    other = [TARGETS[0] | {"version": "v0.32.0"}, TARGETS[1]]
-    _, decision = read_and_decide(origin, "batch-go", other)
-    assert decision.rebuild
-    assert "other targets" in decision.reason
-    _, fewer = read_and_decide(origin, "batch-go", TARGETS[:1])
-    assert fewer.rebuild
-
-
-def test_targets_compare_whatever_their_order_and_extra_fields(origin):
-    build_and_push(origin, "batch-go")
-    reordered = [{k: v for k, v in TARGETS[1].items() if k != "age_days"}, TARGETS[0]]
-    _, decision = read_and_decide(origin, "batch-go", reordered)
-    assert not decision.rebuild
-
-
-def test_missing_branch_rebuilds(origin):
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert existing is None
-    assert decision.rebuild
 
 
 def test_garbled_trailers_rebuild(origin):
@@ -142,9 +117,8 @@ def test_garbled_trailers_rebuild(origin):
         (path / "go.mod").write_text("changed\n")
         git(path, "commit", "--quiet", "-am", f"x\n\nSdlc-Base: {scanned}\nSdlc-Targets: [{{")
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
-    assert decision.rebuild
 
 
 def test_a_branch_whose_earlier_step_is_garbled_rebuilds(origin):
@@ -156,31 +130,22 @@ def test_a_branch_whose_earlier_step_is_garbled_rebuilds(origin):
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
         commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
-    assert decision.rebuild
 
 
 def test_a_repair_is_read_back_after_the_apply(origin):
     scanned, _ = build_and_push(origin, "batch-go")
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        existing = read(path, str(origin), "batch-go")
+        existing = read(path, origin, "batch-go")
         start(path, "batch-go", existing.commit)
         (path / "fix.txt").write_text("fixed\n")
         commit_step(path, "Repair", REPAIR, scanned, TARGETS, True, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert not decision.rebuild
+    existing = read_back(origin, "batch-go")
     assert existing.repair is True
     assert [s["changed_files"] for s in existing.steps] == [["go.mod"], ["fix.txt"]]
     assert existing.steps[1] == REPAIR | {"changed_files": ["fix.txt"], "this_run": False}
-
-
-def test_an_unreachable_fork_is_an_error_not_a_missing_branch(origin, tmp_path):
-    scanned = head(origin)
-    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        with pytest.raises(BranchError):
-            read(path, str(tmp_path / "no-such-fork"), "batch-go")
 
 
 def test_steps_commit_with_the_system_identity(origin):
@@ -258,27 +223,16 @@ def test_a_branch_without_reasons_is_unreadable(origin):
         return "\n".join(line for line in text.split("\n") if not line.startswith("Sdlc-Reasons"))
 
     forge(origin, [legacy])
-    existing, decision = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "Sdlc-Reasons" in existing.why
-    assert decision.rebuild
 
 
 def test_reasons_differing_between_commits_are_unreadable(origin):
     forge(origin, [step_message(APPLY), step_message(REPAIR, TARGETS, True, reasons=["security"])])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "other reasons" in existing.why
-
-
-def test_other_reasons_rebuild(origin):
-    build_and_push(origin, "batch-go")
-    scanned = head(origin)
-    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        existing = read(path, str(origin), "batch-go")
-    assert existing.reasons == ["batch"]
-    assert decide(existing, scanned, TARGETS, ["batch"]).rebuild is False
-    assert decide(existing, scanned, TARGETS, ["security"]).rebuild is True
 
 
 def test_upstream_text_cannot_add_a_trailer():
@@ -338,22 +292,21 @@ def step_message(step, targets=TARGETS, repair=False, base=None, reasons=("batch
 def test_targets_differing_between_commits_are_unreadable(origin):
     other = TARGETS[:1]
     forge(origin, [step_message(APPLY, other), step_message(REPAIR, TARGETS, True)])
-    existing, decision = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "other targets" in existing.why
-    assert decision.rebuild
 
 
 def test_a_repair_flag_without_a_repair_step_is_unreadable(origin):
     forge(origin, [step_message(APPLY, repair=True)])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "Sdlc-Repair" in existing.why
 
 
 def test_a_repair_step_without_the_repair_flag_is_unreadable(origin):
     forge(origin, [step_message(APPLY), step_message(REPAIR, repair=False)])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
 
 
@@ -367,7 +320,7 @@ def test_a_repair_step_without_the_repair_flag_is_unreadable(origin):
 )
 def test_steps_that_break_the_records_rules_are_unreadable(origin, steps, why):
     forge(origin, [step_message(step, repair=repair) for step, repair in steps])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert why in existing.why
 
@@ -379,10 +332,9 @@ def test_a_base_that_isnt_an_ancestor_is_unreadable(origin):
     git(origin, "commit", "--quiet", "-m", "moved")
     # Built on the first commit, but claiming the scanned one: decide alone would keep it.
     forge(origin, [step_message(APPLY)], start_at=first)
-    existing, decision = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "ancestor" in existing.why
-    assert decision.rebuild
 
 
 def test_a_merge_commit_is_unreadable(origin):
@@ -399,14 +351,14 @@ def test_a_merge_commit_is_unreadable(origin):
         text = message("merge", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "merge", "--quiet", "--no-ff", "--cleanup=verbatim", "-m", text, "side")
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "merge" in existing.why
 
 
 def test_a_forged_step_trailer_is_unreadable(origin):
     forge(origin, [step_message({"kind": "agent", "role": "apply"})])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "doesn't hold a step" in existing.why
 
@@ -417,26 +369,17 @@ def test_changed_files_come_from_the_commit_not_the_trailer(origin):
         return text.replace('{"kind":"applier"}', '{"changed_files":["go.mod"],"kind":"applier"}')
 
     forge(origin, [claims])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     forge(origin, [step_message(APPLY)])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert existing.steps[0]["changed_files"] == ["f0.txt"]
-
-
-def test_a_branch_that_only_ends_in_the_name_is_not_the_units(origin):
-    build_and_push(origin, "batch-go")
-    git(origin, "branch", "-m", "sdlc/batch-go", "other/sdlc/batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert existing is None
-    assert decision.rebuild
 
 
 def test_a_record_built_from_the_branch_validates(origin):
     scanned, _ = build_and_push(origin, "batch-go")
     unit_targets = [{k: t[k] for k in ("dependency", "current", "version")} for t in TARGETS]
-    existing, decision = read_and_decide(origin, "batch-go", unit_targets)
-    assert not decision.rebuild
+    existing = read_back(origin, "batch-go")
     assert existing.targets != unit_targets  # canonical order, not the unit's
     record = json.loads(PREPARE.read_text())
     record["scan"]["commit"] = scanned
@@ -516,40 +459,18 @@ def test_git_runs_no_fsmonitor_or_hook_the_checkouts_config_names(origin, tmp_pa
         start(path, "batch-go", scanned)
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
         commit_step(path, "Apply", APPLY, scanned, TARGETS, False, reasons=["batch"])
-        read(path, str(origin), "batch-go")
+        _git("push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go", cwd=path)
+        read(path, origin, "batch-go")
     assert not ran.exists()
 
 
 FAILED_APPLY = REPAIR | {"role": "apply", "failed": "check_failed"}
 
 
-def push_marker(origin, unit="batch-go", step=FAILED_APPLY):
-    scanned = head(origin)
-    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        start(path, unit, scanned)
-        (path / "left-behind.txt").write_text("an unchecked change\n")
-        marker = commit_marker(path, "Record", step, scanned, TARGETS, False, reasons=["batch"])
-        git(path, "push", "--quiet", "--force", str(origin), f"HEAD:refs/heads/sdlc/{unit}")
-    return scanned, marker
-
-
-def test_a_marker_is_an_empty_commit_read_back_as_the_failed_attempt(origin):
-    scanned, marker = push_marker(origin)
-    assert git(origin, "rev-parse", f"{marker}^") == scanned
-    assert git(origin, "rev-parse", f"{marker}^{{tree}}") == git(
-        origin, "rev-parse", f"{scanned}^{{tree}}"
-    )
-    trailer = git(origin, "log", "-1", "--format=%B", marker).splitlines()[-1]
-    assert trailer == "Sdlc-Step: " + json.dumps(
-        FAILED_APPLY, sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    )
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert isinstance(existing, Found) and not decision.rebuild
-    assert existing.failed == "check_failed"
-    assert existing.steps == [FAILED_APPLY | {"this_run": False, "changed_files": []}]
-    # GitHub starts no CI for it; a failed apply's marker has no change below it but the base.
-    assert git(origin, "log", "-1", "--format=%s", marker) == "Record [skip ci]"
-    assert existing.commit == marker and existing.change == scanned
+def commit_marker(path, step, scanned, repair):
+    """An empty commit on HEAD recording a failed attempt, as earlier runs wrote them."""
+    text = message("Record [skip ci]", step, scanned, TARGETS, repair, reasons=["batch"])
+    git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
 
 
 def test_a_marker_without_skip_ci_as_earlier_runs_wrote_is_read_back(origin):
@@ -561,31 +482,22 @@ def test_a_marker_without_skip_ci_as_earlier_runs_wrote_is_read_back(origin):
         )
         git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert isinstance(existing, Found) and not decision.rebuild
+    existing = read_back(origin, "batch-go")
+    assert isinstance(existing, Found)
     assert existing.failed == "check_failed" and existing.change == scanned
 
 
 def test_a_branch_without_a_marker_is_its_own_change(origin):
     build_and_push(origin, "batch-go")
     tip = git(origin, "rev-parse", "sdlc/batch-go")
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Found) and existing.change == existing.commit == tip
-
-
-def test_a_marker_needs_a_failed_attempt(origin):
-    scanned = head(origin)
-    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
-        start(path, "batch-go", scanned)
-        for step in (REPAIR | {"role": "apply"}, APPLY, FAILED_APPLY | {"failed": "maybe"}):
-            with pytest.raises(BranchError):
-                commit_marker(path, "Record", step, scanned, TARGETS, False, reasons=["batch"])
 
 
 def test_a_marker_that_changes_files_is_unreadable(origin):
     forge(origin, [step_message(FAILED_APPLY)])
-    existing, decision = read_and_decide(origin, "batch-go")
-    assert isinstance(existing, Unreadable) and decision.rebuild
+    existing = read_back(origin, "batch-go")
+    assert isinstance(existing, Unreadable)
     assert "is a marker, yet it changes files" in existing.why
 
 
@@ -593,11 +505,11 @@ def test_a_marker_before_another_step_is_unreadable(origin):
     scanned = head(origin)
     with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
         start(path, "batch-go", scanned)
-        commit_marker(path, "Record", FAILED_APPLY, scanned, TARGETS, False, reasons=["batch"])
+        commit_marker(path, FAILED_APPLY, scanned, False)
         (path / "go.mod").write_text("require golang.org/x/net v0.31.0\n")
         commit_step(path, "Repair", REPAIR, scanned, TARGETS, True, reasons=["batch"])
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "not the branch's last" in existing.why
 
@@ -609,7 +521,7 @@ def test_an_empty_step_that_isnt_a_marker_is_unreadable(origin):
         text = message("s", APPLY, scanned, TARGETS, False, reasons=["batch"])
         git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "changes nothing, yet it isn't a marker" in existing.why
 
@@ -623,9 +535,9 @@ def test_a_failed_repair_marker_sits_on_the_change_it_tried_to_repair(origin):
         git(path, "fetch", "--quiet", str(origin), "sdlc/batch-go")
         start(path, "batch-go", "FETCH_HEAD")
         failed = REPAIR | {"failed": "agent_error"}
-        commit_marker(path, "Record", failed, scanned, TARGETS, True, reasons=["batch"])
+        commit_marker(path, failed, scanned, True)
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Found) and existing.repair and existing.failed == "agent_error"
     assert [s.get("role", "apply") for s in existing.steps] == ["apply", "repair"]
     # The PR's change, whose CI is read, is the delivered one below the marker.
@@ -638,7 +550,7 @@ def test_a_step_trailer_not_in_canonical_form_is_unreadable(origin):
         return text.replace('Sdlc-Step: {"kind":"applier"}', 'Sdlc-Step: {"kind": "applier"}')
 
     forge(origin, [spaced])
-    existing, _ = read_and_decide(origin, "batch-go")
+    existing = read_back(origin, "batch-go")
     assert isinstance(existing, Unreadable)
     assert "Sdlc-Step isn't in canonical form" in existing.why
 
@@ -656,7 +568,7 @@ def repair_marker_on_delivered(origin, *, repair=True, repaired_first=False):
         text = message("Record", failed, scanned, TARGETS, repair, reasons=["batch"])
         git(path, "commit", "--quiet", "--allow-empty", "--cleanup=verbatim", "-m", text)
         git(path, "push", "--quiet", str(origin), "HEAD:refs/heads/sdlc/batch-go")
-    return read_and_decide(origin, "batch-go")[0]
+    return read_back(origin, "batch-go")
 
 
 def test_a_failed_repair_marker_without_the_repair_flag_is_unreadable(origin):
@@ -672,3 +584,11 @@ def test_a_failed_repair_marker_after_a_repair_is_unreadable(origin):
 def test_a_failed_repair_marker_as_written_is_read_back(origin):
     existing = repair_marker_on_delivered(origin)
     assert isinstance(existing, Found) and existing.repair and existing.failed == "refused"
+
+
+def test_an_unreachable_fork_is_an_error_not_a_missing_branch(origin, tmp_path):
+    scanned = head(origin)
+    with checkout(Revision("alanta/demo", "main", scanned), url=str(origin)) as path:
+        assert fork_head(path, str(origin), "sdlc/batch-go") is None
+        with pytest.raises(SubjectError):
+            fork_head(path, str(tmp_path / "no-such-fork"), "sdlc/batch-go")

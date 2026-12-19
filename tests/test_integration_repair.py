@@ -384,7 +384,7 @@ def test_an_unexpected_error_in_the_repair_is_recorded_and_fails_the_run(
     def broken(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(prepare, "_stamp_repair", broken)
+    monkeypatch.setattr(prepare.integration_repair, "_stamp_repair", broken)
     runs = []
     fake = Fake(repair_fix)
     record = run_whole(

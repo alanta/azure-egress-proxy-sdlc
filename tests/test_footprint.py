@@ -2,6 +2,7 @@
 copy of the subject at 064aa09."""
 
 import copy
+import hashlib
 import json
 import re
 import shutil
@@ -1318,7 +1319,7 @@ def test_the_counted_runner_passes_the_settings_on():
 
 @pytest.mark.parametrize("name", ["apply", "repair"])
 def test_the_prompts_hash_changed_with_its_template(name):
-    assert agent.template_sha256(name) != EARLIER_TEMPLATES[name]
+    assert hashlib.sha256(agent.template(name).encode()).hexdigest() != EARLIER_TEMPLATES[name]
     text = agent.template(name)
     for words in ("verification_commands", "may_change", "protected", "go_toolchain", "comment"):
         assert words in text

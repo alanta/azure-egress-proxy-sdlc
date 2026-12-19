@@ -780,10 +780,15 @@ def runtime_works() -> bool:
     return subprocess.run([runtime, "info"], capture_output=True, check=False).returncode == 0
 
 
-live = pytest.mark.skipif(
+_live = pytest.mark.skipif(
     not runtime_works() or not os.environ.get("SDLC_CLAUDE_TOKEN", "").strip(),
     reason="needs a container runtime and SDLC_CLAUDE_TOKEN",
 )
+
+
+def live(test):
+    """A test that runs the agent's sandbox, building its images: `-m image` selects it."""
+    return pytest.mark.image(_live(test))
 
 
 @pytest.fixture(scope="module")
@@ -960,3 +965,22 @@ def test_the_agent_cant_push(box, run, repository):
     assert codes["url"] != "0"
     assert "github.com:443" in box.refused()
     assert git(repository, "remote") == "origin\n"
+
+
+def test_a_failed_build_keeps_its_tail_for_the_traceback_and_its_last_line_for_the_record(
+    monkeypatch,
+):
+    said = "\n".join(f"step {i}" for i in range(50)) + "\nE: Unable to fetch some archives\n"
+
+    def runtime(argv, **kwargs):
+        if argv[1] == "image":
+            return subprocess.CompletedProcess(argv, 1, "", "no such image")
+        return subprocess.CompletedProcess(argv, 100, "", said)
+
+    monkeypatch.setattr(sandbox.subprocess, "run", runtime)
+    with pytest.raises(SandboxError) as raised:
+        sandbox.ensure_image("podman", "agent")
+    assert str(raised.value) == "couldn't build the agent image: E: Unable to fetch some archives"
+    [note] = raised.value.__notes__
+    assert note.endswith("step 49\nE: Unable to fetch some archives")
+    assert len(note.splitlines()) == 1 + sandbox.TAIL_LINES

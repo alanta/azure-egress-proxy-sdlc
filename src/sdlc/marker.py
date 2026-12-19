@@ -23,7 +23,7 @@ from sdlc import branch
 from sdlc.branch import _json, _line, _message, _ok
 from sdlc.integration_branch import UNIT, _valid
 from sdlc.prepare_record import TARGET_FIELDS, canonical_targets
-from sdlc.subject import COMMIT, SubjectError, _git
+from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
 MARKER = "Sdlc-Marker"
 KEYS = (UNIT, branch.BASE, branch.TARGETS, branch.REASONS, branch.REPAIR, MARKER)
@@ -219,15 +219,12 @@ def commit(
         text = message(unit, base, targets, reasons, repair, outcome, checks, category)
     except (ValueError, TypeError) as error:
         raise MarkerError(f"not a marker: {error}") from error
-    name, email = identity
     try:
         _git("checkout", "--quiet", "--force", "-B", branch.branch_name(unit), base, cwd=checkout)
         _git("clean", "--quiet", "-ffdx", cwd=checkout)
-        _git(
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
+        commit_as(
+            checkout,
+            identity,
             "commit",
             "--quiet",
             "--no-verify",
@@ -235,13 +232,6 @@ def commit(
             "--cleanup=verbatim",
             "-m",
             text,
-            cwd=checkout,
-            env={
-                "GIT_AUTHOR_NAME": name,
-                "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name,
-                "GIT_COMMITTER_EMAIL": email,
-            },
         )
         made = _git("rev-parse", "HEAD", cwd=checkout).strip()
         same = _ok(checkout, "diff", "--quiet", base, made)

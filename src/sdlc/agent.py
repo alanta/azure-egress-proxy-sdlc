@@ -220,10 +220,6 @@ def template(name: str) -> str:
     return files("sdlc").joinpath(f"prompts/{name}.md").read_text()
 
 
-def template_sha256(name: str) -> str:
-    return hashlib.sha256(template(name).encode()).hexdigest()
-
-
 class PromptError(ValueError):
     """The unit can't be given to the agent as it is."""
 

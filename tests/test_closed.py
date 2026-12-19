@@ -22,7 +22,7 @@ from test_prepare import repos as repos  # a fixture, used by name
 from sdlc import apply, branch, closed, deliver
 from sdlc.dependabot import Response
 from sdlc.prepare_report import render
-from sdlc.subject import Revision, checkout
+from sdlc.subject import Revision, _git, checkout
 
 MAINTAINER = "alanta"
 BRANCH = f"sdlc/{UNIT}"
@@ -35,7 +35,7 @@ def unit_pr(repo, fork_path, github, scan=None, number=None):
     [unit] = scan["selection"]["units"]
     base = scan["subject"]["commit"]
     with checkout(Revision(SUBJECT, "main", base), url=str(repo), history=True) as path:
-        branch.start(path, unit["name"], base)
+        _git("checkout", "--quiet", "-B", branch.branch_name(unit["name"]), base, cwd=path)
         applied = apply.apply_unit(path, unit, scan["inventory"], base, toolchains=[])
         assert isinstance(applied, apply.Applied)
         git(path, "push", "--quiet", "--force", str(fork_path), f"HEAD:refs/heads/{BRANCH}")

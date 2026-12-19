@@ -137,9 +137,15 @@ HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?(?::[0-9]{{1,5}})?")
 # A plain HTTP request target: a URL, reduced to its host and port.
 URL = re.compile(r"(?i)http://([^/@?#\s]+)(?:[/?#]|$)")
 
+# How much of a failed build's output its traceback shows: enough for apt's `E:` lines.
+TAIL_LINES = 30
+
 
 class SandboxError(Exception):
-    """The sandbox couldn't be built, started, used or taken down."""
+    """The sandbox couldn't be built, started, used or taken down. `output` is what the failed
+    command said, when one did."""
+
+    output: str = ""
 
 
 class Lingering(SandboxError):
@@ -302,7 +308,15 @@ def ensure_image(runtime: str, name: str) -> Image:
     tag = image_tag(name)
     found = _call(runtime, "image", "inspect", "--format", "{{.Id}}", tag, check=False)
     if found.returncode != 0:
-        _call(runtime, "build", "--tag", tag, str(build_dir(name)), what=f"build the {name} image")
+        build = ("build", "--tag", tag, str(build_dir(name)))
+        try:
+            _call(runtime, *build, what=f"build the {name} image")
+        except SandboxError as error:
+            # The message keeps the last line, as records show it; the traceback, as CI's log
+            # shows it, gets the build's tail, where apt's `E:` lines are.
+            if error.output:
+                error.add_note(f"The build's output ended with:\n{_tail(error.output)}")
+            raise
         found = _call(runtime, "image", "inspect", "--format", "{{.Id}}", tag)
     image_id = found.stdout.strip().removeprefix("sha256:")
     if not re.fullmatch(r"[0-9a-f]{64}", image_id):
@@ -717,7 +731,9 @@ def _call(
         raise SandboxError(f"the container runtime couldn't start: {error}") from error
     if check and result.returncode != 0:
         doing = what or f"{runtime} {' '.join(args[:2])}"
-        raise SandboxError(f"couldn't {doing}: {_last_line(result.stderr or result.stdout)}")
+        failed = SandboxError(f"couldn't {doing}: {_last_line(result.stderr or result.stdout)}")
+        failed.output = result.stderr or result.stdout
+        raise failed
     return result
 
 
@@ -812,6 +828,16 @@ def _remove(container: str) -> list[str]:
     """Remove a container, with its anonymous volumes: the home directory holds the agent's
     caches. Docker and podman both take `--volumes`."""
     return ["rm", "--force", "--volumes", container]
+
+
+def _tail(output: str, lines: int = TAIL_LINES) -> str:
+    """The last lines of a command's output that say something, each cut to 500 characters."""
+    said = [
+        line[-500:]
+        for line in output.splitlines()
+        if line.strip() and not line.startswith("Emulate Docker CLI")
+    ]
+    return "\n".join(said[-lines:]) if said else "no output"
 
 
 def _last_line(output: str) -> str:
