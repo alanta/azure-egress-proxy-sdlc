@@ -3,6 +3,7 @@ again on the same checkout until the release PR's CI on the subject is known, a 
 can't be read, or the time limit passes; over local repositories, the fake GitHub API and a
 fake clock."""
 
+import io
 import json
 from pathlib import Path
 
@@ -23,12 +24,14 @@ from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
+from test_progress import at_noon, steps
 
 from sdlc import closed, integration_branch, prepare_report
 from sdlc.dependabot import Response
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
 from sdlc.prepare.run import Pass, Run
+from sdlc.progress import Progress
 
 RECORDS = Path(__file__).parent / "fixtures" / "records"
 # What the fake agent reports a step cost.
@@ -495,3 +498,24 @@ def test_the_report_says_what_the_next_pass_waits_for():
     assert "pass 2, after 120 seconds: the next pass waits for ci." in shown
     assert "spending so far: unknown of its $5.00 cap" in shown
     assert "- Pass 1: prepare.pass-1.json" in shown and "Pass 2:" not in shown
+
+
+def test_a_followed_run_reports_each_pass_its_waits_and_its_stop(repos, checked, verifier):
+    repo, fork_path = repos
+    stream = io.StringIO()
+    clock = Clock()
+    progress = Progress((), None, stream, at_noon)
+    followed(repo, fork_path, FakeGitHub(), verifier, clock, timeout=2 * 60, progress=progress)
+    said = steps(stream)
+    assert said[0] == "pass 1"
+    assert said[said.index("pass 2") - 1] == "waiting 120s for ci (not_started); pass 2"
+    # The second pass keeps the unit's group: nothing is built or pushed again.
+    assert said[said.index("pass 2") :] == [
+        "pass 2",
+        "confirming the fork and its guard",
+        "docker-minor-patch: deciding from the branch",
+        "docker-minor-patch: integrated",
+        "reading CI on the fork",
+        "reading the release PR and its CI on the subject",
+        "stopped: time_limit on ci",
+    ]

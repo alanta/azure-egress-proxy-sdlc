@@ -31,6 +31,7 @@ from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
 from sdlc.prepare.follow import FOLLOW_TIMEOUT, follow
 from sdlc.prepare.records import Records
+from sdlc.progress import Progress
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
@@ -295,7 +296,8 @@ def prepare_units(
 ) -> preparing.Run:
     """Build the integration from the units the scan selected, adding each unit's entry to
     `records.units` and giving each pass's integration to `records`, and return the run. With
-    `follow_minutes`, follow it that long."""
+    `follow_minutes`, follow it that long. Each step is reported on standard error and in the
+    run directory's `progress.log`."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -307,6 +309,7 @@ def prepare_units(
         agent_units=agent_units,
         max_agent_units=max_agent_units,
     )
+    run.progress = Progress.of_run(records.record_path.parent, run.tokens())
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
         # Strictly, from the scanned commit or the trial file, before anything is applied.

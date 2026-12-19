@@ -11,6 +11,7 @@ from sdlc import (
     footprint,
     integration_branch,
     marker,
+    progress,
 )
 from sdlc.branch import _ok, branch_name
 from sdlc.prepare.reasons import (
@@ -161,6 +162,7 @@ def _repair(
         "diff": _diff(checkout, built_on),
     }
     budget = run.budget()
+    run.progress(f"agent repairing {progress.goal(unit['targets'])}", name)
     made = agent.repair_unit(
         checkout,
         unit,
@@ -322,6 +324,7 @@ def _check(
     the integration's repair, which has no targets. A unit's check may accept a Go module
     target that Go's version selection raised past its planned version, with the fixed versions
     of the unit's advisories (check.raised_targets)."""
+    run.progress("checking", integration_branch.NAME if unit is None else unit["name"])
     extra: dict[str, Any] = {"integration": True} if integration else {}
     if unit is not None:
         extra["go_selection"] = go_selection(run, unit)
@@ -349,6 +352,7 @@ def _verify(
     """The system's own verification of the checkout's HEAD. The Go releases it may set are
     those of the commit the change was built on, the raises the check accepted and the
     unit's targets on go.mod's `go` and `toolchain` lines."""
+    run.progress("verifying", unit.get("name", integration_branch.NAME))
     raises = [
         *checked["directive_raises"],
         *agent.directive_targets(checkout, built_on, unit["targets"], inventory),

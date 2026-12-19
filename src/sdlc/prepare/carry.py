@@ -62,6 +62,7 @@ def _carry(
     unit out, and a host the proxy refused holds it, as for a change built this run."""
     built_on = state.built_on
     targets = _targets(unit)
+    run.progress("carrying its group onto the state so far", unit["name"])
     _start(checkout, built_on)
     olds = [integration_branch.parse(_message(checkout, c)) for c in group.commits]
     steps: list[dict[str, Any]] = []

@@ -250,12 +250,39 @@ Resolve an item outside the factory: change the subject or its policy, this repo
 
 ### What the terminal shows
 
-The scan's output first (its record and report paths, and a summary). Then one line per unit, `<unit>: <outcome>`, as each is done, and last the two paths:
+Standard output has the run's result. The scan's output first (its record and report paths, and a summary). Then, when the run ends, one line per unit, `<unit>: <outcome>`, and the two paths:
 
 ```
 prepare record: runs/<owner>/<name>/<commit>/<UTC time>/prepare.json
 prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
 ```
+
+A followed run prints these once, for its last pass.
+
+Standard error shows what the run is doing, a line per step as it starts, with the time in UTC and the unit when there is one:
+
+```
+12:04:31Z confirming the fork and its guard
+12:04:33Z lifecycle-go-1.25: deciding from the branch
+12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5
+12:09:52Z lifecycle-go-1.25: checking
+12:09:55Z lifecycle-go-1.25: verifying
+12:11:20Z lifecycle-go-1.25: integrated
+12:11:22Z pushing sdlc/integration
+12:11:24Z reading CI on the fork
+12:11:25Z reading the release PR and its CI on the subject
+12:11:26Z waiting 120s for ci (pending); pass 2
+```
+
+The applier's lines say `applying`, a repair's `agent repairing`; a unit with several targets is named by their count and the first two. With `--follow`, each pass starts with `pass <n>`, each wait says what it waits for and which pass comes next, and the last line says why the run stopped and on which stage (`stopped: release_pr on release_ci`). Each pass's record paths are among these lines.
+
+The same lines go to `progress.log` in the run directory as they are printed, so a run can be followed from another terminal:
+
+```bash
+tail -f "$(ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1)/progress.log"
+```
+
+Every line has each token's value replaced by `[redacted]`, and escape sequences and control and format characters removed, since names and versions come from upstream; a line is cut at 300 characters.
 
 The run directory is `<out>/<owner>/<name>/<commit>/<UTC time>/`, with the time as `YYYYMMDDTHHMMSSZ`. To find the newest run of the subject:
 
@@ -280,6 +307,7 @@ prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.v3.j
 prepare.md     the report, rendered from prepare.json
 prepare.pass-<n>.json, .md
                with --follow, each pass's record and report; the last is also prepare.json
+progress.log   each step as it started, the lines standard error showed
 ```
 
 Nothing is written when an error stops the run before the first unit is reached; a scan that selected no unit does write a record, with no units. When an error stops the run part-way, the units not reached are recorded as stopped. When an error stops a followed run in a later pass, the earlier passes' records stay, and `prepare.json` isn't written.

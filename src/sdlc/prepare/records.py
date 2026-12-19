@@ -3,6 +3,7 @@ writing it, validated, with its report."""
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -159,11 +160,16 @@ def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:
     return source
 
 
-def write(prepared: dict[str, Any], record_path: Path, name: str = "prepare") -> bool:
+def write(
+    prepared: dict[str, Any],
+    record_path: Path,
+    name: str = "prepare",
+    say: Callable[[str], None] = print,
+) -> bool:
     """Validate the prepare record and write it as `<name>.json`, with its report as
-    `<name>.md`, next to the scan's record at `record_path`, saying where on standard output;
-    or say why not on standard error, keeping an invalid record as `<name>.invalid.json` for
-    whoever looks into it. Whether it was written."""
+    `<name>.md`, next to the scan's record at `record_path`, saying where with `say`, standard
+    output by default; or say why not on standard error, keeping an invalid record as
+    `<name>.invalid.json` for whoever looks into it. Whether it was written."""
     problems = validate_prepare_record(prepared, RECORD_VERSION)
     if problems:
         print("error: the prepare record fails its schema:", file=sys.stderr)
@@ -184,8 +190,8 @@ def write(prepared: dict[str, Any], record_path: Path, name: str = "prepare") ->
     except OSError as error:
         print(f"error: {error}; no prepare record written", file=sys.stderr)
         return False
-    print(f"prepare record: {json_path}")
-    print(f"prepare report: {report_path}")
+    say(f"prepare record: {json_path}")
+    say(f"prepare report: {report_path}")
     return True
 
 
@@ -196,8 +202,9 @@ class NotWritten(Exception):
 @dataclass
 class Records:
     """Writes a run's prepare record next to the scan's record at `record_path`: a run's one,
-    or each pass's of a followed run as the pass ends (`pass_name`), the last again as the
-    run's."""
+    or each pass's of a followed run as the pass ends (`pass_name`), saying where in the run's
+    progress, and the last again as the run's. Standard output gets the run's result once: each
+    unit's outcome, and where the run's record is."""
 
     record_path: Path
     units: list[dict[str, Any]]
@@ -218,10 +225,16 @@ class Records:
             date_source=self.date_source,
             follow=follow,
         )
-        if follow is not None and not write(prepared, self.record_path, pass_name(follow["pass"])):
+        name = pass_name(follow["pass"]) if follow is not None else None
+        if name is not None and not write(prepared, self.record_path, name, run.progress):
             raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
 
     def finish(self) -> bool:
-        """Write the last pass's record as the run's. Whether it was written."""
-        return self.last is not None and write(self.last, self.record_path)
+        """Print each unit's outcome, `<unit>: <outcome>`, and write the last pass's record as
+        the run's. Whether it was written."""
+        if self.last is None:
+            return False
+        for unit in self.last["units"]:
+            print(f"{unit['name']}: {unit['outcome']}")
+        return write(self.last, self.record_path)

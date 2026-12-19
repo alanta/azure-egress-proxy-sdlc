@@ -39,6 +39,7 @@ from sdlc.prepare_record import (
     TARGET_FIELDS,
     canonical_targets,
 )
+from sdlc.progress import Progress
 from sdlc.subject import _git, github_url
 
 
@@ -106,6 +107,8 @@ class Run:
     unexpected: list[str] = field(default_factory=list)
     # What the current pass has read; a followed run starts each pass with a new one.
     this_pass: Pass = field(default_factory=Pass)
+    # Where each step is reported as it starts; nowhere by default.
+    progress: Progress = field(default_factory=Progress)
     # The inventory of each commit changes are built on, by commit, made once.
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
     # Each go.mod read for the check, by module and version, read once.
@@ -288,6 +291,7 @@ class Run:
         if not self.may_push():
             raise deliver.PushRefused("the fork's guard isn't met")
         fork = self.verified_fork()
+        self.progress(f"pushing {branch}")
         deliver.push_branch(checkout, fork, branch, head, lease, self.machine_token)
 
     def open_fork_pr(self, ref: str, *, renew: bool = False) -> tuple[dict[str, Any], str]:
@@ -307,6 +311,7 @@ class Run:
         the guard is met. Raises DeliveryError, and PushRefused when the guard isn't met."""
         if not self.may_push():
             raise deliver.PushRefused("the fork's guard isn't met")
+        self.progress("dispatching the release dry run")
         deliver.dispatch(
             self.verified_fork(),
             RELEASE_WORKFLOW,

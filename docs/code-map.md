@@ -13,7 +13,8 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 
 - `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it.
 - `prepare/follow` — `--follow`: the pass made again while a stage waits on GitHub, and `decide`, whether to stop after a pass.
-- `prepare/run` — `Run`, what a run works with (fork, tokens, budget), `Pass`, what one pass of it reads (the fork, its guard, the identity, the release PR), and `_State`, the integration as it is built.
+- `progress` — the run's progress lines on standard error and in `progress.log` (`Progress`, a field of `Run`), and `safe`, which every line shown or kept passes: tokens redacted, escapes and control characters removed.
+- `prepare/run` — `Run`, what a run works with (fork, tokens, budget, progress), `Pass`, what one pass of it reads (the fork, its guard, the identity, the release PR), and `_State`, the integration as it is built.
 - `prepare/reasons` — outcomes, reasons and limits.
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.

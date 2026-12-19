@@ -243,6 +243,7 @@ def _repair_integration(
         "diff": _diff(checkout, scanned),
     }
     budget = run.budget()
+    run.progress("agent repairing the integration's failed CI", integration_branch.NAME)
     made = agent.repair_integration(
         checkout,
         [e["name"] for e in joined],

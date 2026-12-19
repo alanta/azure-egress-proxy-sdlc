@@ -292,6 +292,7 @@ def _on_fork(
         # The tip's CI ran against another base: it runs again, and the next run judges it.
         return {"fork_pr": _fork_pr(run, renew=True), "dry_run": _not_started(BASE_MOVED)}, []
     found: dict[str, Any] = {"fork_pr": _fork_pr(run)}
+    run.progress("reading CI on the fork")
     read, check_runs, runs = fork_ci.read_ci(run.fork.repository, tip, run.read_token, get=run.get)
     found["ci"] = _classified(run, read)
     found["dry_run"] = _dry_run(checkout, run, tip, found["ci"], runs)

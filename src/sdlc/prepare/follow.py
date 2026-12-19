@@ -99,19 +99,20 @@ def follow(
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     keep: Callable[[Run, dict[str, Any], dict[str, Any]], None],
-    report: Callable[[str], None] = print,
 ) -> None:
     """Make passes until `decide` stops the run, CI that hasn't started passes `START_LIMIT`,
     or `timeout` seconds pass, giving `keep` each pass's integration, with its units in
-    `entries`, and its record's `follow`."""
+    `entries`, and its record's `follow`. Each pass, each wait and the stop are reported
+    (`Run.progress`)."""
     started = clock()
     first_seen: dict[tuple[str, str | None], float] = {}
     passes = 0
     while True:
         passes += 1
+        run.progress(f"pass {passes}")
         run.this_pass = Pass(spent_before=run.spent)
         entries.clear()
-        integration = prepare_units(checkout, run, report, entries)
+        integration = prepare_units(checkout, run, entries)
         release_pr = run.this_pass.release_pr or {"action": "none"}
         decision = decide(integration, release_pr, bool(run.unexpected))
         now = clock()
@@ -129,5 +130,8 @@ def follow(
         found |= {"spent_usd": spent, "cap_usd": run.cap_usd}
         keep(run, integration, found)
         if stop is not None:
+            run.progress(f"stopped: {stop}" + (f" on {stage}" if stage is not None else ""))
             return
+        waits = f"{stage} ({decision.state})"
+        run.progress(f"waiting {FOLLOW_INTERVAL}s for {waits}; pass {passes + 1}")
         sleep(FOLLOW_INTERVAL)

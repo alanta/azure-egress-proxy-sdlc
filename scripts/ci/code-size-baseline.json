@@ -40,8 +40,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 609,
-    "why": "the commands and their options in one place; grew by --follow and --follow-timeout (factory-visibility), while the prepare record's writing moved to prepare/records.py"
+    "size": 612,
+    "why": "the commands and their options in one place; grew by --follow and --follow-timeout and the run's progress reporter (factory-visibility), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
     "size": 102,
@@ -116,24 +116,24 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare/__init__.py::prepare_unit": {
-    "size": 119,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 122,
+    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare/__init__.py::prepare_units": {
     "size": 87,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare/carry.py::_carry": {
-    "size": 90,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 91,
+    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare/integration_repair.py::_repair_integration": {
-    "size": 107,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 108,
+    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare/unit.py::_repair": {
-    "size": 113,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 114,
+    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare_record_v1.py::_unit_problems": {
     "size": 74,

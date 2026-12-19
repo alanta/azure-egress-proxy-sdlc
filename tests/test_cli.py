@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1215,3 +1216,27 @@ def test_an_error_the_run_didnt_expect_writes_no_record(prepare_tokens, monkeypa
     assert "no prepare record written" in err
     assert "secret-" not in err
     assert not list(Path.cwd().rglob("prepare.json"))
+
+
+@pytest.mark.parametrize("follow", [(), ("--follow",)])
+def test_prepare_keeps_its_standard_output_and_reports_progress_on_standard_error(
+    prepare_tokens, tmp_path, capsys, follow
+):
+    assert main(["prepare", "--repo", "alanta/demo", *follow, *DEFER_AGENT]) == 0
+    out, err = capsys.readouterr()
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    [unit] = prepared["units"]
+    relative = directory.relative_to(tmp_path)
+    # The scan's lines, then each unit's outcome and the run's record, once, however many
+    # passes it made.
+    assert out.split("\n", out.count("\n") - 3)[-1] == (
+        f"{unit['name']}: {unit['outcome']}\n"
+        f"prepare record: {relative / 'prepare.json'}\n"
+        f"prepare report: {relative / 'prepare.md'}\n"
+    )
+    progress = (directory / "progress.log").read_text().splitlines()
+    assert progress and all(re.fullmatch(r"\d\d:\d\d:\d\dZ .+", line) for line in progress)
+    assert [line for line in err.splitlines() if line in progress] == progress
+    assert any(line.endswith(f"Z {unit['name']}: {unit['outcome']}") for line in progress)
+    assert "secret-" not in err + out + "\n".join(progress)

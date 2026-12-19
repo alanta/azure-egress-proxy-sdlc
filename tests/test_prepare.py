@@ -272,10 +272,12 @@ def run_whole(
     cap=None,
     follow=None,
     passes=None,
+    progress=None,
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
     `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
-    pass's, each pass's record, which must validate, added to `passes`."""
+    pass's, each pass's record, which must validate, added to `passes`. `progress` is the run's
+    reporter."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -301,6 +303,7 @@ def run_whole(
         agent_runner=runner,
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
         **({"cap_usd": cap} if cap is not None else {}),
+        **({"progress": progress} if progress is not None else {}),
     )
     if runs is not None:
         runs.append(run)
@@ -317,9 +320,9 @@ def run_whole(
 
     with checkout(revision, url=str(repo), history=True) as path:
         if follow is None:
-            keep(run, prepare.prepare_units(path, run, report=lambda line: None, entries=units))
+            keep(run, prepare.prepare_units(path, run, entries=units))
         else:
-            following.follow(path, run, units, report=lambda line: None, keep=keep, **follow)
+            following.follow(path, run, units, keep=keep, **follow)
     assert sandboxed == []
     if passes is not None:
         passes += kept
