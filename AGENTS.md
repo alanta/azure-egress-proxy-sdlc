@@ -47,6 +47,7 @@ uv sync
 uv run pytest                    # all; -m "not image" leaves out the tests that run containers
 uv run ruff check && uv run ruff format --check
 uv run sdlc scan --help
+python3 scripts/dev/pyright-worktrees.py   # after creating or removing a worktree, so Pyright resolves each worktree's own code
 python3 scripts/ci/check-code-size.py   # size budget against scripts/ci/code-size-baseline.json
 ```
 
