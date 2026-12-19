@@ -47,6 +47,7 @@ uv sync
 uv run pytest                    # all; -m "not image" leaves out the tests that run containers
 uv run ruff check && uv run ruff format --check
 uv run sdlc scan --help
+python3 scripts/ci/check-code-size.py   # size budget against scripts/ci/code-size-baseline.json
 ```
 
 Where things live in `src/sdlc`: [docs/code-map.md](docs/code-map.md). How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
