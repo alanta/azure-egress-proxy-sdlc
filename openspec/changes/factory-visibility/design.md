@@ -48,7 +48,7 @@ Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is pub
 | no stage waits and no release PR (no unit to release) | stop: `nothing_to_release` |
 
 - **The release PR's CI:** after the release PR is opened or updated, a pass keeps it and reads its CI on the subject (`_with_release_ci`, as today), so the run waits for that CI like any other stage and ends with it known: passed, failed, unknown, or pending at the time limit or while it awaits approval.
-- **Limits:** `--follow-timeout` in minutes, default 90, ends the run. `FOLLOW_INTERVAL` (120 seconds) and `START_LIMIT` (10 minutes) are constants. A pass reads the fork's settings, branches and CI, so about 45 passes an hour stays well inside the read token's rate limit.
+- **Limits:** `--follow-timeout` in minutes, default 90, ends the run. `FOLLOW_INTERVAL` (120 seconds) and `START_LIMIT` (10 minutes) are constants. A pass reads the fork's settings, branches and CI, so 30 passes an hour stay well inside the read token's rate limit.
 - **`not_started`:** CI with no check runs yet on a tip, on the fork or on the release PR. Right after a push that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that tip; after that it is `unknown` and the run stops. Without `--follow` it is reported as today.
 - **What each pass does:** exactly what a run does today. A pass that finds the integration on the fork keeps its groups without building them again (91 groups were kept in the real runs so far), so a pass that only waits changes nothing and spends nothing. The guard is read again in each pass, as it is before each push.
 - **Spending and the agent limit count over the whole run** (decision 3): a repair in a later pass gets what is left of the run's cap.
@@ -157,7 +157,7 @@ Each new module goes into `docs/code-map.md` in the task that adds it:
 
 ## Risks / Trade-offs
 
-- [A followed run re-reads the fork every two minutes] → Each pass reads what one run reads today; at 45 passes an hour that stays inside GitHub's limit. The interval is a constant to change once a run shows the cost.
+- [A followed run re-reads the fork every two minutes] → Each pass reads what one run reads today; at 30 passes an hour that stays inside GitHub's limit. The interval is a constant to change once a run shows the cost.
 - [A pass that builds again spends again] → Spending counts over the whole run, and the cap of $5 holds across passes. A pass only builds again when the fork's branch doesn't hold what it needs.
 - [A stage stuck pending keeps the run alive] → `FOLLOW_LIMIT` ends it as a run ends today, with the stage pending; `START_LIMIT` turns CI that never starts into `unknown`.
 - [Stream output changes how the result is read] → The result is still the strict, session-checked JSON of today, taken only from the stream's last line. Tests feed streams with no result, a fake result mid-stream, an oversized line and a timeout.

@@ -40,16 +40,16 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 602,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 610,
+    "why": "the commands and their options in one place; grew by --follow and --follow-timeout (factory-visibility), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
-    "size": 88,
-    "why": "one linear list of argument definitions, reads top to bottom"
+    "size": 102,
+    "why": "one linear list of argument definitions, reads top to bottom; grew by --follow and --follow-timeout"
   },
   "src/sdlc/cli.py::prepare": {
-    "size": 100,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 82,
+    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare (or follow), write the record"
   },
   "src/sdlc/cli.py::run_scan": {
     "size": 157,

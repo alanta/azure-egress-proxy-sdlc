@@ -1,5 +1,8 @@
-"""The prepare record of a run: units, integration, escalations, spending and tools."""
+"""The prepare record of a run: units, integration, escalations, spending and tools; and
+writing it, validated, with its report."""
 
+import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +11,8 @@ from sdlc import (
 )
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
+from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_report import render
 from sdlc.report import count as counted
 
 
@@ -100,11 +105,13 @@ def record(
     scan_path: str,
     prepared_at: str,
     date_source: str = "scan",
+    follow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The prepare record of a run that built `integration` from `units`. `date_source` says
-    whether selection was made for the scan's date or for `--date`."""
+    whether selection was made for the scan's date or for `--date`; `follow` is how a followed
+    run went."""
     scan = run.scan
-    return {
+    prepared = {
         "schema_version": RECORD_VERSION,
         "scan": {"path": scan_path, "commit": scan["subject"]["commit"]},
         "subject": {"repository": run.fork.subject},
@@ -120,6 +127,7 @@ def record(
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
     }
+    return prepared | ({"follow": follow} if follow is not None else {})
 
 
 def _fork_record(run: Run) -> dict[str, Any]:
@@ -138,3 +146,33 @@ def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:
     if source.get("source") == "trial" and Path(source["path"]).is_absolute():
         source["path"] = Path(source["path"]).name
     return source
+
+
+def write(prepared: dict[str, Any], record_path: Path) -> bool:
+    """Validate the prepare record and write it, with its report, next to the scan's record at
+    `record_path`, saying where on standard output; or say why not on standard error, keeping
+    an invalid record as prepare.invalid.json for whoever looks into it. Whether it was
+    written."""
+    problems = validate_prepare_record(prepared, RECORD_VERSION)
+    if problems:
+        print("error: the prepare record fails its schema:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        kept = record_path.with_name("prepare.invalid.json")
+        try:
+            kept.write_text(json.dumps(prepared, indent=2) + "\n")
+            print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
+        except OSError as error:
+            print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
+        return False
+    json_path = record_path.with_name("prepare.json")
+    report_path = record_path.with_name("prepare.md")
+    try:
+        json_path.write_text(json.dumps(prepared, indent=2) + "\n")
+        report_path.write_text(render(prepared))
+    except OSError as error:
+        print(f"error: {error}; no prepare record written", file=sys.stderr)
+        return False
+    print(f"prepare record: {json_path}")
+    print(f"prepare report: {report_path}")
+    return True

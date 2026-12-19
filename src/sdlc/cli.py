@@ -1,10 +1,10 @@
 """Command-line entry point: `sdlc <command>`."""
 
 import argparse
-import json
 import os
 import re
 import sys
+import time
 import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -29,9 +29,8 @@ from sdlc import (
 )
 from sdlc import prepare as preparing
 from sdlc.prepare import MAX_AGENT_UNITS
-from sdlc.prepare import RECORD_VERSION as PREPARE_SCHEMA_VERSION
-from sdlc.prepare_record import validate_prepare_record
-from sdlc.prepare_report import render as render_prepare
+from sdlc.prepare.follow import FOLLOW_TIMEOUT, follow
+from sdlc.prepare.records import write as write_prepared
 from sdlc.record import SCHEMA_VERSION, assembled_problems
 from sdlc.report import count
 from sdlc.subject import Revision, SubjectError, checkout, resolve
@@ -130,12 +129,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Select as on this date instead of the scan's, such as inside a batch window on a "
         "scratch repository (default: the scan's date). The record names the date used.",
     )
+    prepare.add_argument(
+        "--follow",
+        action="store_true",
+        help="Wait on each stage GitHub runs (the fork's CI, the release dry run, the release "
+        "PR's CI) and carry on, until the release PR's CI on the subject is known, a stage "
+        "fails or can't be read, or --follow-timeout passes.",
+    )
+    prepare.add_argument(
+        "--follow-timeout",
+        type=_minutes,
+        default=FOLLOW_TIMEOUT,
+        metavar="MINUTES",
+        help=f"How long --follow waits in all (default: {FOLLOW_TIMEOUT}); ignored without it.",
+    )
     return parser
 
 
 def _count(value: str) -> int:
     if not value.isdigit():
         raise argparse.ArgumentTypeError(f"{value!r} isn't a count of units")
+    return int(value)
+
+
+def _minutes(value: str) -> int:
+    if not value.isdigit() or int(value) == 0:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number of minutes")
     return int(value)
 
 
@@ -164,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             args.max_agent_units,
             args.trial_verify,
             args.date,
+            args.follow_timeout if args.follow else None,
         )
     return 2
 
@@ -184,6 +204,7 @@ def prepare(
     max_agent_units: int = MAX_AGENT_UNITS,
     trial_verify: Path | None = None,
     on: date | None = None,
+    follow_minutes: int | None = None,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -222,7 +243,7 @@ def prepare(
         os.environ[name].strip() for name in (MACHINE_TOKEN_ENV, READ_TOKEN_ENV, CLAUDE_TOKEN_ENV)
     )
     try:
-        run, integration = prepare_units(
+        run, integration, followed = prepare_units(
             repository,
             ref,
             record,
@@ -232,6 +253,7 @@ def prepare(
             agent_units,
             max_agent_units,
             trial_checks,
+            follow_minutes,
         )
     except Exception as error:
         message = deliver.redact(str(error), *tokens)
@@ -246,30 +268,10 @@ def prepare(
         scan_path=record_path.name,
         prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
         date_source="scan" if on is None else "option",
+        follow=followed,
     )
-    problems = validate_prepare_record(prepared, PREPARE_SCHEMA_VERSION)
-    if problems:
-        print("error: the prepare record fails its schema:", file=sys.stderr)
-        for problem in problems:
-            print(f"  {problem}", file=sys.stderr)
-        # What was pushed is kept for whoever looks into it.
-        kept = record_path.with_name("prepare.invalid.json")
-        try:
-            kept.write_text(json.dumps(prepared, indent=2) + "\n")
-            print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
-        except OSError as error:
-            print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
+    if not write_prepared(prepared, record_path):
         return 1
-    json_path = record_path.with_name("prepare.json")
-    report_path = record_path.with_name("prepare.md")
-    try:
-        json_path.write_text(json.dumps(prepared, indent=2) + "\n")
-        report_path.write_text(render_prepare(prepared))
-    except OSError as error:
-        print(f"error: {error}; no prepare record written", file=sys.stderr)
-        return 1
-    print(f"prepare record: {json_path}")
-    print(f"prepare report: {report_path}")
     if run.unexpected:
         print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)
         return 1
@@ -297,9 +299,11 @@ def prepare_units(
     agent_units: frozenset[str] | None = None,
     max_agent_units: int = MAX_AGENT_UNITS,
     trial_checks: verify_policy.VerifyPolicy | None = None,
-) -> tuple[preparing.Run, dict]:
+    follow_minutes: int | None = None,
+) -> tuple[preparing.Run, dict, dict | None]:
     """Build the integration from the units the scan selected, adding each unit's entry to
-    `entries`; return the run and the record's integration."""
+    `entries`, following it for `follow_minutes` when given; return the run, the record's
+    integration, and how the followed run went."""
     run = preparing.Run(
         scan=record,
         policy=policy_text,
@@ -315,8 +319,12 @@ def prepare_units(
     with checkout(revision, history=True) as path:
         # Strictly, from the scanned commit or the trial file, before anything is applied.
         run.verification_policy = trial_checks or verify_policy.load_at(path, revision.commit)
-        integration = preparing.prepare_units(path, run, entries=entries)
-    return run, integration
+        if follow_minutes is None:
+            return run, preparing.prepare_units(path, run, entries=entries), None
+        integration, followed = follow(
+            path, run, entries, timeout=follow_minutes * 60, clock=time.monotonic, sleep=time.sleep
+        )
+    return run, integration, followed
 
 
 def run_scan(

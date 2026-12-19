@@ -158,6 +158,14 @@ def guard_unknown(integration):
             "pending",
         ),
         (
+            lambda i: i.update(
+                dry_run={"state": "pending", "head": TIP, "dispatched": True, "outputs": []}
+            ),
+            ["The release dry run on the integration's tip to pass: it is pending"],
+            "dry_run",
+            "not_started",
+        ),
+        (
             lambda i: i["dry_run"].update(state="not_started", outputs=[], reason="CI pends"),
             ["The release dry run on the integration's tip to pass: it is not started: CI pends"],
             "dry_run",

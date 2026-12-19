@@ -94,6 +94,9 @@ class Run:
     spent: float | None = 0.0
     # The tools of the images this run used, by name and image.
     tools: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    # The tips this run dispatched the dry run on, in any pass: GitHub may not list the
+    # dispatched run yet when the next pass reads it.
+    dispatched: set[str] = field(default_factory=set)
     # The units an error nothing here expected stopped, in any pass, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
     # What the current pass has read; a followed run starts each pass with a new one.

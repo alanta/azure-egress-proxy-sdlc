@@ -29,6 +29,7 @@ from sdlc import (
     verify,
 )
 from sdlc.dependabot import Response
+from sdlc.prepare import follow as following
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
@@ -269,8 +270,10 @@ def run_whole(
     max_agents=None,
     runs=None,
     cap=None,
+    follow=None,
 ):
-    """A whole run, as `sdlc prepare` makes it, and its record, which must validate."""
+    """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
+    `follow`, the arguments of `prepare.follow.follow`, a followed one."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -302,8 +305,16 @@ def run_whole(
     units: list[dict] = []
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
     with checkout(revision, url=str(repo), history=True) as path:
-        integration = prepare.prepare_units(path, run, report=lambda line: None, entries=units)
-    record = prepare.record(run, units, integration, scan_path="record.json", prepared_at=AT)
+        followed = None
+        if follow is None:
+            integration = prepare.prepare_units(path, run, report=lambda line: None, entries=units)
+        else:
+            integration, followed = following.follow(
+                path, run, units, report=lambda line: None, **follow
+            )
+    record = prepare.record(
+        run, units, integration, scan_path="record.json", prepared_at=AT, follow=followed
+    )
     assert sandboxed == []
     assert validate_prepare_record(record, prepare.RECORD_VERSION) == []
     return record

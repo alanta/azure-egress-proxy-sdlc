@@ -978,6 +978,68 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert "alanta/demo" in report and "deferred" in report
 
 
+def test_prepare_without_follow_makes_one_pass(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import cli
+
+    passes = []
+    real = cli.preparing.prepare_units
+
+    def prepare_units(path, run, entries):
+        passes.append(run)
+        return real(path, run, entries=entries)
+
+    monkeypatch.setattr(cli.preparing, "prepare_units", prepare_units)
+    monkeypatch.setattr(cli, "follow", lambda *args, **kwargs: pytest.fail("it followed"))
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
+    assert len(passes) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    assert "follow" not in json.loads((directory / "prepare.json").read_text())
+
+
+def test_prepare_with_follow_records_how_it_went(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import cli
+
+    given = []
+    real = cli.follow
+
+    def follow(*args, **kwargs):
+        given.append(kwargs["timeout"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "follow", follow)
+    argv = ["prepare", "--repo", "alanta/demo", "--follow", "--follow-timeout", "30"]
+    assert main([*argv, *DEFER_AGENT]) == 0
+    assert given == [30 * 60]
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    # GitHub isn't reached in these tests, so the release PR fails: it stops after one pass.
+    assert prepared["release_pr"]["action"] == "failed"
+    followed = prepared["follow"]
+    assert (followed["passes"], followed["stop"], followed["stage"]) == (1, "failed", "release_ci")
+
+
+def test_a_followed_prepare_stopped_by_an_unexpected_error_fails(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc import closed
+
+    def broken(*args):
+        raise RuntimeError("nothing expected this")
+
+    monkeypatch.setattr(closed, "respected", broken)
+    assert main(["prepare", "--repo", "alanta/demo", "--follow", *DEFER_AGENT]) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert prepared["follow"]["stop"] == "unexpected"
+    assert "an unexpected error stopped" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "soon"])
+def test_prepare_refuses_a_follow_timeout_that_isnt_minutes(prepare_tokens, value):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--follow", "--follow-timeout", value])
+
+
 def test_prepare_selects_for_the_date_it_is_given(prepare_tokens, tmp_path):
     argv = ["prepare", "--repo", "alanta/demo", "--date", "2027-01-04", *DEFER_AGENT]
     assert main(argv) == 0

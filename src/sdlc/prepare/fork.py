@@ -48,11 +48,11 @@ from sdlc.prepare_record import (
 )
 from sdlc.subject import SubjectError
 
-# The stages `releasable` checks, in order, are `unit`, `push`, `ci` (the fork's), `dry_run` and
-# `release_ci` (the release PR's CI on the subject); each is `passed`, `pending`, `not_started`
-# (CI with no check runs yet on a tip), `failed`, `unknown` or `not_needed` (a push the fork
-# didn't need, or no unit to release at all). A followed run decides from them
-# (factory-visibility, design decision 2).
+# The stages `releasable` checks, in order, are `unit`, `push`, `ci` (the fork's), `dry_run`
+# and `release_ci` (the release PR's CI on the subject); each is `passed`, `pending`,
+# `not_started` (CI with no check runs yet on a tip, or a dispatched dry run GitHub doesn't
+# list yet), `failed`, `unknown` or `not_needed` (a push the fork didn't need, or no unit to
+# release at all). A followed run decides from them (factory-visibility, design decision 2).
 #
 # A stage's state by the record's state of what it checks; a state not listed is the default.
 # A push not attempted is unknown while the guard is, since whether it may push isn't known.
@@ -155,7 +155,10 @@ def _fork_ci_stage(integration: dict[str, Any]) -> _Judged:
 
 
 def _dry_run_stage(dry: dict[str, Any], tip: str) -> _Judged:
-    """The release dry run on the tip: passed only on the tip, having built something."""
+    """The release dry run on the tip: passed only on the tip, having built something; not
+    started while GitHub lists no run of the one this run dispatched."""
+    if dry["state"] == "pending" and dry["dispatched"] and "run" not in dry:
+        return _stage("dry_run", "not_started", [WAITS_DRY_RUN.format(state="pending")])
     if dry["state"] != "passed":
         said = dry["state"].replace("_", " ")
         if dry.get("reason"):
@@ -380,7 +383,10 @@ def _dry_run(
     else, once CI passed, dispatched now, once, as a snapshot without a tag, after the fork's
     branch is read again to be the tip."""
     unknown = {"state": "unknown", "head": tip, "dispatched": False, "outputs": []}
+    pending = {"state": "pending", "head": tip, "dispatched": True, "outputs": []}
     found = fork_ci.release_run(runs, integration_branch.BRANCH)
+    if found is None and tip in run.dispatched:
+        return pending  # an earlier pass dispatched it; GitHub doesn't list it yet
     if found is None:
         if ci_record["state"] != "passed":
             return _not_started(CI_NOT_PASSED.format(state=ci_record["state"]))
@@ -393,7 +399,8 @@ def _dry_run(
             run.dispatch_dry_run()
         except deliver.DeliveryError as error:
             return unknown | {"reason": _detail(DRY_RUN_UNDISPATCHED.format(error=error), run)}
-        return {"state": "pending", "head": tip, "dispatched": True, "outputs": []}
+        run.dispatched.add(tip)
+        return pending
     state = fork_ci.state_of(found)
     dry = {"state": state, "head": tip, "dispatched": False, "run": found.url, "outputs": []}
     if state == "unknown":

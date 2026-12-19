@@ -328,7 +328,7 @@
             "time_limit",
             "nothing_to_release"
           ],
-          "description": "release_pr: the release PR was opened, updated or kept and its CI on the subject is known or awaits approval. unexpected: an unexpected error stopped a unit or the release PR. failed, unknown: a stage failed or couldn't be read. time_limit: --follow-timeout passed with a stage still waiting. nothing_to_release: nothing waits and there is no release PR."
+          "description": "release_pr: the release PR was opened, updated or kept and its CI on the subject is known or awaits approval. unexpected: an unexpected error stopped a unit or the release PR. failed, unknown: a stage failed or couldn't be read; a release PR that couldn't be read, pushed or opened fails on release_ci. time_limit: --follow-timeout passed with a stage still waiting. nothing_to_release: nothing waits and there is no release PR."
         },
         "stage": {
           "$ref": "#/$defs/stage/properties/stage",
@@ -3955,7 +3955,7 @@
             "unknown",
             "not_needed"
           ],
-          "description": "not_started: CI with no check runs yet on the tip. not_needed: a push the fork didn't need, or no unit to release."
+          "description": "not_started: CI with no check runs yet on the tip, or a dry run this run dispatched that GitHub doesn't list yet. not_needed: a push the fork didn't need, or no unit to release."
         },
         "awaiting_approval": {
           "const": true,

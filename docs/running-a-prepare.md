@@ -165,8 +165,10 @@ The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`;
 | `--max-agent-units N` | Give the agent at most N units this run, in the selection's order (default 2). `0` keeps the agent out. See [the agent and its cap](#the-agent-and-its-cap). |
 | `--agent-unit NAME` | Give the agent only this unit; repeat for more. |
 | `--date YYYY-MM-DD` | Select as on this date instead of the scan's. The record names the date used. See [the scratch repository](#trying-it-on-the-scratch-repository). |
+| `--follow` | Wait on each stage GitHub runs and carry on, until the release PR's CI on the subject is known. See [the stages of a release](#the-stages-of-a-release). |
+| `--follow-timeout MINUTES` | How long `--follow` waits in all (default 90). |
 
-A run takes minutes per unit, more with the agent, and the first run pulls and builds images. **A run does one stage and stops**: it doesn't wait for CI. Run it again when the stage it started has finished, until the report says what you wait for no longer (see [the stages of a release](#the-stages-of-a-release)).
+A run takes minutes per unit, more with the agent, and the first run pulls and builds images. **Without `--follow`, a run does one stage and stops**: it doesn't wait for CI. Run it again when the stage it started has finished, until the report says what you wait for no longer (see [the stages of a release](#the-stages-of-a-release)).
 
 ### Trying it on the scratch repository
 
@@ -213,7 +215,17 @@ Everything below runs on the fork, under [the guard](#the-fork-guard).
 5. **Releasable.** The branch is releasable when it has at least one unit, every check on its tip is complete and none failed, the dry run succeeded, and no unit in it is held or closed by the maintainer. "Releasable" in the report lists what it waits for when it isn't.
 6. **The release PR.** A releasable tip is pushed to `sdlc/release`, and one PR is opened (ready for review, not a draft) or updated from it into the subject's `main`. The run never approves or merges it. It is titled `⬆️ Update <package> to <version>`, with `and <n> more`; its body opens with "Needs review" reasons (breaking changes, the agent's changes, Go directive raises, pseudo-version targets and paths the diff policy flags), then each unit with its evidence, "Review: supply chain" for modules added transitively, the validation, what was left out and what is held. While the branch isn't releasable the open release PR stays as it was, at the last releasable commit. The run reads the PR's own CI on the subject and records it, with failed checks compared against `main`'s CI.
 
-Because each stage waits for GitHub, expect several runs: the first builds the branch and opens the PR inside the fork; a later one reads CI and dispatches the dry run; a later one opens the release PR; the next ones keep it. A run that finds nothing to change pushes nothing and spends nothing.
+Each stage waits for GitHub. Without `--follow` that takes several runs: the first builds the branch and opens the PR inside the fork; a later one reads CI and dispatches the dry run; a later one opens the release PR; the next ones keep it. A run that finds nothing to change pushes nothing and spends nothing.
+
+**One followed run replaces those runs.** With `--follow`, the run makes its pass again every 2 minutes, on the same checkout and scan, while a stage waits: a pass that finds the integration on the fork keeps its groups, so waiting builds nothing again and spends nothing. Each pass confirms the fork's guard again; the agent's cap and `--max-agent-units` count over the whole run. It stops when:
+
+- the release PR is opened, updated or kept holding the integration's tip, and its CI on the subject passed, failed or can't be read, or awaits [approval](#the-first-run-approval) (`release_pr`);
+- a stage failed or can't be read (`failed`, `unknown`), such as CI that failed on the fork after its repair; CI with no check runs 10 minutes after a pass first saw it, on the fork or on the release PR, counts as unknown;
+- an unexpected error stopped a unit or the release PR (`unexpected`, and the run fails);
+- nothing waits and there is no release PR (`nothing_to_release`);
+- `--follow-timeout` passes with a stage still waiting (`time_limit`): run it again later to read it.
+
+It writes one record, from its last pass, whose `follow` says how many passes it made, why it stopped, the stage it stopped on, and how long it took.
 
 **Declining.** Close the release PR without merging to decline its units for their targets: while the releasable tip holds the same units for the same targets, no new release PR is opened. Reopen it to take it back. The run closes a release PR itself, with a comment, only when the integration isn't releasable and none of its units is still selected (for instance because their updates reached `main` another way).
 
