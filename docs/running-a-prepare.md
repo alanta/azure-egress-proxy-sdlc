@@ -257,7 +257,7 @@ prepare record: runs/<owner>/<name>/<commit>/<UTC time>/prepare.json
 prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
 ```
 
-A followed run prints these once, for its last pass.
+A followed run prints these once, for its last pass. A run that an error stops prints neither: its units' outcomes are among the progress lines below.
 
 Standard error shows what the run is doing, a line per step as it starts, with the time in UTC and the unit when there is one:
 
@@ -268,13 +268,14 @@ Standard error shows what the run is doing, a line per step as it starts, with t
 12:09:52Z lifecycle-go-1.25: checking
 12:09:55Z lifecycle-go-1.25: verifying
 12:11:20Z lifecycle-go-1.25: integrated
+12:11:21Z pushing sdlc/base
 12:11:22Z pushing sdlc/integration
 12:11:24Z reading CI on the fork
 12:11:25Z reading the release PR and its CI on the subject
 12:11:26Z waiting 120s for ci (pending); pass 2
 ```
 
-The applier's lines say `applying`, a repair's `agent repairing`; a unit with several targets is named by their count and the first two. With `--follow`, each pass starts with `pass <n>`, each wait says what it waits for and which pass comes next, and the last line says why the run stopped and on which stage (`stopped: release_pr on release_ci`). Each pass's record paths are among these lines.
+The applier's lines say `applying`, a repair's `agent repairing`, a group carried onto a new scanned commit `carrying its group onto the state so far`, and the dry run's dispatch `dispatching the release dry run`; a unit with several targets is named by their count and the first two. With `--follow`, each pass starts with `pass <n>`, each wait says what it waits for and which pass comes next, and the last line says why the run stopped and on which stage (`stopped: release_pr on release_ci`). Each pass's record paths are among these lines.
 
 The same lines go to `progress.log` in the run directory as they are printed, so a run can be followed from another terminal:
 
@@ -282,7 +283,7 @@ The same lines go to `progress.log` in the run directory as they are printed, so
 tail -f "$(ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1)/progress.log"
 ```
 
-Every line has each token's value replaced by `[redacted]`, and escape sequences and control and format characters removed, since names and versions come from upstream; a line is cut at 300 characters.
+Every line has each token's value replaced by `[redacted]`, escape sequences and invisible characters removed and control characters made a space, since names and versions come from upstream; a line is cut at 300 characters.
 
 The run directory is `<out>/<owner>/<name>/<commit>/<UTC time>/`, with the time as `YYYYMMDDTHHMMSSZ`. To find the newest run of the subject:
 

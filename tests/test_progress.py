@@ -4,6 +4,7 @@ error and in `progress.log`, every line made safe to show."""
 import io
 from datetime import UTC, datetime
 
+import pytest
 from test_deliver import FakeGitHub
 from test_prepare import CLAUDE_TOKEN, TOKEN, agent_bump, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
@@ -25,11 +26,19 @@ def test_a_tokens_value_is_redacted():
     )
 
 
-def test_an_escape_inside_a_token_doesnt_let_it_through():
-    split = SECRET[:5] + "\x1b[0m" + SECRET[5:]
-    assert safe(split, [SECRET]) == "[redacted]"
-    # An escape right before a token doesn't take its first character with it.
-    assert SECRET[1:] not in safe("\x1b[" + SECRET, [SECRET])
+@pytest.mark.parametrize(
+    "hidden",
+    ["\x1b[0m", "\x1b]0;title\x07", "\x1bPdata\x1b\\", "\x1b(", "\u200b", "\u202e", "\n", "\x00"],
+)
+def test_a_token_with_escapes_or_invisible_characters_inside_is_redacted(hidden):
+    assert safe(SECRET[:5] + hidden + SECRET[5:], [SECRET]) == "[redacted]"
+    # The last character too, after an escape that would take it as its own.
+    assert safe(SECRET[:-1] + hidden + SECRET[-1], [SECRET]) == "[redacted]"
+
+
+def test_an_escape_next_to_a_token_leaves_the_marker_whole():
+    assert safe("a\x1b[" + SECRET + "b", [SECRET]) == "a[redacted]b"
+    assert safe("a\x1b" + SECRET, [SECRET]) == "a[redacted]"
 
 
 def test_escapes_and_control_and_format_characters_are_removed():
@@ -39,9 +48,12 @@ def test_escapes_and_control_and_format_characters_are_removed():
         "\x9b31md"  # a C1 control (CSI)
         "\u202ee"  # a bidi override
         "\u200bf"  # a zero-width space
-        "\r\ng\x00h\x7f\u2028i\ud800"  # line breaks, NUL, DEL, a line separator, a surrogate
+        "\x1bPq#0;2;0;0;0\x1b\\g"  # a device control string
+        "\r\nh\x00i\x7fj\u2028k\ud800\ue000l"  # line breaks, NUL, DEL, a line separator,
+        # a lone surrogate, a private use character
     )
-    assert safe(text, []) == "abc31mdefghi"
+    # Control characters and line breaks become a space; the rest is removed.
+    assert safe(text, []) == "abc 31mdefg  h i j kl"
     assert safe("a\tb", []) == "a\tb"
 
 
@@ -78,8 +90,24 @@ def test_a_log_that_cant_be_written_leaves_the_terminal_its_progress(tmp_path):
     progress("one")
     progress("two")
     lines = stream.getvalue().splitlines()
-    assert lines[0] == "12:00:05Z one" and lines[-1] == "12:00:05Z two"
-    assert f"{PROGRESS_LOG} can't be written" in lines[1]
+    assert lines[1:] == ["12:00:05Z one", "12:00:05Z two"]
+    assert lines[0].startswith(f"{PROGRESS_LOG} can't be written")
+
+
+def test_a_name_with_a_control_character_is_shown_without_it():
+    stream = io.StringIO()
+    target = {"dependency": "npm:package.json:left\x1b[2Kpad\u202e", "current": "1", "version": "2"}
+    Progress((), None, stream, at_noon)(f"applying {goal([target])}", "unit")
+    assert stream.getvalue() == "12:00:05Z unit: applying leftpad 1 to 2\n"
+
+
+def test_a_stream_that_cant_be_written_doesnt_stop_the_run(tmp_path):
+    stream = io.StringIO()
+    stream.close()
+    progress = Progress((), tmp_path / PROGRESS_LOG, stream, at_noon)
+    progress("one")
+    progress("two")
+    assert (tmp_path / PROGRESS_LOG).read_text() == "12:00:05Z one\n12:00:05Z two\n"
 
 
 def test_the_default_reports_nothing(capsys):
