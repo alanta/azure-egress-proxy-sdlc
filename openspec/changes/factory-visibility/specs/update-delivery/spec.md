@@ -2,12 +2,17 @@
 
 ### Requirement: Follow the integration through GitHub's stages in one run
 
-With `--follow`, a prepare SHALL run its pass again on the same checkout and scan record while a stage of the integration waits on GitHub, and SHALL stop when the release PR is opened, updated or kept, when a stage has failed or is unknown, when an unexpected error stopped a unit or the release PR, when nothing waits and there is no release PR, or when its time limit passes. It SHALL decide from the stage states of the integration's releasability (the unit, the push, the fork's CI, the release dry run and the release PR's CI, each passed, pending, not started, failed, unknown or not needed), never from their text. CI on the fork that hasn't started SHALL count as pending only for a set time after the pass that first saw it on that tip, and as unknown after that. Spending and the agent limit SHALL count over the whole run. Each pass SHALL confirm the fork's guard as a run does. The run SHALL write one record, from its last pass, saying how many passes it made, why it stopped and on which stage. Without `--follow`, a prepare SHALL make one pass, as before.
+With `--follow`, a prepare SHALL run its pass again on the same checkout and scan record while a stage of the integration waits on GitHub, and SHALL stop when the release PR is opened, updated or kept and its CI on the subject has passed, failed, is unknown or awaits the maintainer's approval, when a stage has failed or is unknown, when an unexpected error stopped a unit or the release PR, when nothing waits and there is no release PR, or when its time limit, set by `--follow-timeout`, passes. It SHALL decide from the stage states of the integration's releasability (the unit, the push, the fork's CI, the release dry run and the release PR's CI, each passed, pending, not started, failed, unknown or not needed), never from their text. CI that hasn't started, on the fork or on the release PR, SHALL count as pending only for a set time after the pass that first saw it on that tip, and as unknown after that. Spending and the agent limit SHALL count over the whole run. Each pass SHALL confirm the fork's guard as a run does. The run SHALL write one record, from its last pass, saying how many passes it made, why it stopped and on which stage. Without `--follow`, a prepare SHALL make one pass, as before.
 
 #### Scenario: From a push to the release PR
 
 - **WHEN** a followed run pushes the integration, the fork's CI then passes, and the release dry run it dispatches passes
-- **THEN** the run waits between passes, dispatches the dry run once, opens the release PR, and stops, with a record that says it stopped on the release PR after its passes
+- **THEN** the run waits between passes, dispatches the dry run once, opens the release PR, waits for the release PR's CI on the subject, and stops once that CI has passed, with a record that says it stopped on the release PR, its CI passed, after its passes
+
+#### Scenario: The release PR's CI awaits approval
+
+- **WHEN** a followed run opens the release PR and GitHub holds its CI for the maintainer's approval
+- **THEN** the run stops with the release PR's CI pending, awaiting approval
 
 #### Scenario: CI fails on the fork
 

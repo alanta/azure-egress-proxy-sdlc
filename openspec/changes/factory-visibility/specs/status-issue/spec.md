@@ -1,6 +1,6 @@
 ## Purpose
 
-Gives the subject's maintainer one place on GitHub, kept current by the machine account each run, that says what the factory last did, where the release PR stands, and what needs them.
+Gives the subject's maintainer one place on GitHub, kept current by the machine account each run, that says what the factory last did, where the release PR stands, and what needs them, and a notification for each new need.
 
 ## ADDED Requirements
 
@@ -43,7 +43,7 @@ When the status issue with the highest number is closed, the run SHALL NOT edit 
 
 ### Requirement: Show the last run, the release PR and what needs the maintainer
 
-The body SHALL show the run's time and scanned commit, the release PR's state (opened, updated, kept or none, with what the integration waits for when there is none), what needs the maintainer as the record's escalations list it, by category and what they concern, and each unit with its outcome. It SHALL say that the machine account keeps it, that its body is replaced each run, and that closing it stops the updates.
+The body SHALL show the run's time and scanned commit, the release PR's state (opened, updated, kept or none, with what the integration waits for when there is none), what needs the maintainer as the record's escalations list it, by category and what they concern, each linked to its issue on the fork when there is one, and each unit with its outcome. It SHALL say that the machine account keeps it, that its body is replaced each run, and that closing it stops the updates.
 
 #### Scenario: A release PR is open
 
@@ -81,7 +81,7 @@ The body SHALL be built only from enumerated fields of the prepare record: the t
 
 ### Requirement: Record the status issue's result
 
-The prepare record SHALL say what the run did with the status issue: opened, updated, unchanged, left closed, not done (and why), or failed (with the error, tokens redacted), with the issue's number when there is one. A failure SHALL NOT change any unit's outcome or the run's exit code. A record that fails its schema SHALL write no issue.
+The prepare record SHALL say what the run did with the status issue: opened, updated, unchanged, left closed, skipped, not done (and why), or failed (with the error, tokens redacted), with the issue's number when there is one. A failure SHALL NOT change any unit's outcome or the run's exit code. A record that fails its schema SHALL write no issue. With `--no-status-issue`, the run SHALL read and write no issue, status or need, and SHALL record that it skipped them.
 
 #### Scenario: GitHub refuses the edit
 
@@ -92,3 +92,42 @@ The prepare record SHALL say what the run did with the status issue: opened, upd
 
 - **WHEN** the prepare record fails its schema
 - **THEN** no issue is read or written
+
+#### Scenario: Told to skip
+
+- **WHEN** a prepare runs with `--no-status-issue`
+- **THEN** no issue is read or written, and the record says the issues were skipped
+
+### Requirement: Tell the maintainer about each new need with an issue on the fork
+
+For each need of the run, an escalation or the release PR's CI awaiting approval, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone. The title and body SHALL be built only from enumerated fields with fixed text, names sanitised as for a PR body, and the maintainer's mention SHALL be a fixed string from the system's configuration; no free text of the record and no upstream text SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
+
+#### Scenario: A new escalation
+
+- **WHEN** a run raises a permissions escalation for a guard setting that no earlier run raised
+- **THEN** one issue is opened on the fork that mentions the maintainer and names the category and the setting, and the status issue links it
+
+#### Scenario: The same need in the next run
+
+- **WHEN** the next run raises the same escalation while its issue is open
+- **THEN** nothing is written to that issue, and no other is opened
+
+#### Scenario: The need is gone
+
+- **WHEN** a run no longer raises the escalation of an open need issue
+- **THEN** the factory closes that issue
+
+#### Scenario: The maintainer closed it
+
+- **WHEN** the maintainer closed a need issue, and a later run raises the same need
+- **THEN** no issue is opened or reopened, and the status issue still lists the need
+
+#### Scenario: A unit name in the title
+
+- **WHEN** a held unit's name holds `@someone`
+- **THEN** the title and body mention no one but the configured maintainer
+
+#### Scenario: Issues are off on the fork
+
+- **WHEN** the fork's issues can't be listed
+- **THEN** no need issue is opened or closed, and the record says the needs weren't done, with the reason

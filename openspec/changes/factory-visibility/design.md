@@ -10,17 +10,19 @@ What a prepare does and shows today, on `main` after `integrated-release` and `s
 - **The agent:** `agent.command` runs `claude -p ... --output-format json`; `sandbox.Sandbox.run` captures its output with `_bounded_run`, redacts every token, and hands back the JSON result for `agent.parse_result`. The turns are never kept.
 - **Escalations:** the record's `escalations` (`prepare/records.escalations`) are ADR-0003's "Needs the maintainer" list, with a category and what they concern. ADR-0003 names a status issue on the subject as the channel that carries them.
 - **The record:** v2 (`schemas/prepare-record.v2.json`), validated by `prepare_record_v2`, which imports v1's helpers from `prepare_record`, which imports v2 back lazily to dispatch by version.
-- **The machine account** `alanta-factory` has a classic token with `repo` and `workflow`. It is no collaborator on the subject, so on the public subject it can open, edit and comment on its own issues, but can't set labels.
-- **Code size:** `cli.py` (602 lines), `cli.prepare` (100), `cli.build_parser` (88), `sandbox.py` (853) and `Sandbox.run` (82) are in `scripts/ci/code-size-baseline.json`, and an entry may not grow.
+- **The machine account** `alanta-factory` has a classic token with `repo` and `workflow`. It is no collaborator on the subject, so on the public subject it can open, edit and comment on its own issues, but can't set labels. It owns its fork, `alanta-factory/azure-egress-proxy`, where issues are off, as GitHub sets them on a new fork.
+- **The fork guard** (`fork_guard`) reads the fork's Actions settings, workflows, secrets, variables, environments and the token's scopes. It doesn't read whether issues are enabled.
+- **Code size:** `cli.py` (602 lines), `cli.prepare` (100), `cli.build_parser` (88), `sandbox.py` (853) and `Sandbox.run` (82) are in `scripts/ci/code-size-baseline.json`, and an entry may not grow past its size without a reason.
 
 Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is public; upstream and agent text is untrusted; unknown is reported as unknown; each part starts as the simplest version that is still real.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- One watched run takes a change from building the integration to an opened or kept release PR, or stops at the first stage that fails or can't be read.
+- One watched run takes a change from building the integration to a release PR whose CI on the subject is known, or stops at the first stage that fails or can't be read.
 - See, while a run goes, which step runs and for which unit, and follow the agent's turns with `tail -f`.
 - One issue on the subject that says what the factory last did, where the release PR stands, and what needs the maintainer, safe to render in public.
+- A notification to the maintainer when something new needs them, and only then.
 - One module owns the current record version.
 
 **Non-Goals:**
@@ -37,18 +39,20 @@ Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is pub
 
 | After a pass | Then |
 |---|---|
-| the release PR was opened, updated or kept | stop: `release_pr` |
+| the release PR was opened, updated or kept, and its CI on the subject (`release_ci`) passed, failed or is unknown | stop: `release_pr`, with that CI state |
+| the release PR was opened, updated or kept, and its CI on the subject awaits the maintainer's approval | stop: `release_pr`, CI pending, awaiting approval (a need for the maintainer, decision 8) |
 | an unexpected error stopped a unit or the release PR (`run.unexpected`) | stop: `unexpected` |
 | a stage is `failed` or `unknown` | stop: `failed` or `unknown`, naming the stage |
-| a stage is `pending` or `not_started`, and the time limit isn't reached | sleep `FOLLOW_INTERVAL`, then another pass |
+| a stage, `release_ci` included, is `pending` or `not_started`, and the time limit isn't reached | sleep `FOLLOW_INTERVAL`, then another pass |
 | the same, at the time limit | stop: `time_limit`, the stage still pending |
 | no stage waits and no release PR (no unit to release) | stop: `nothing_to_release` |
 
-- **Constants, not options:** `FOLLOW_INTERVAL` is 120 seconds, `FOLLOW_LIMIT` 90 minutes, `START_LIMIT` 10 minutes. A pass reads the fork's settings, branches and CI, so about 45 passes an hour stays well inside the read token's rate limit. Options can come when a run needs them; `build_parser` is at its budget.
-- **`not_started`:** the fork's CI on a tip with no check runs yet. Right after a push that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that tip; after that it is `unknown` and the run stops. Without `--follow` it is reported as today.
+- **The release PR's CI:** after the release PR is opened or updated, a pass keeps it and reads its CI on the subject (`_with_release_ci`, as today), so the run waits for that CI like any other stage and ends with it known: passed, failed, unknown, or pending at the time limit or while it awaits approval.
+- **Limits:** `--follow-timeout` in minutes, default 90, ends the run. `FOLLOW_INTERVAL` (120 seconds) and `START_LIMIT` (10 minutes) are constants. A pass reads the fork's settings, branches and CI, so about 45 passes an hour stays well inside the read token's rate limit.
+- **`not_started`:** CI with no check runs yet on a tip, on the fork or on the release PR. Right after a push that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that tip; after that it is `unknown` and the run stops. Without `--follow` it is reported as today.
 - **What each pass does:** exactly what a run does today. A pass that finds the integration on the fork keeps its groups without building them again (91 groups were kept in the real runs so far), so a pass that only waits changes nothing and spends nothing. The guard is read again in each pass, as it is before each push.
 - **Spending and the agent limit count over the whole run** (decision 3): a repair in a later pass gets what is left of the run's cap.
-- **The record is written once,** at the end, from the last pass's units and integration, with `follow`: the number of passes, why it stopped, the stage it stopped on, and the seconds it took. The status issue (decision 7) is updated once, after that.
+- **The record is written once,** at the end, from the last pass's units and integration, with `follow`: the number of passes, why it stopped, the stage it stopped on, and the seconds it took. The status issue and the need issues (decisions 7 and 8) are written once, after that.
 - **The clock and the sleep are injected,** so the tests run a whole followed run on the fake GitHub without waiting.
 
 **Alternative:** wait inside each stage (`_on_fork`, `_dry_run`, the release PR). That threads polling through three stages, each with its own time limit, and a stage that waits can't let the next pass build again when the fork moved. The outer loop is about a hundred lines and leaves the pass as it is (architecture review, proposal 4).
@@ -57,7 +61,7 @@ Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is pub
 
 `releasable()` returns, besides `value` and `waits_for`, `stages`: one entry per condition it checks, in order, `{stage, state}`:
 - `stage`: `unit` (a unit on the branch), `push`, `ci` (the fork's CI on the tip), `dry_run`, or `release_ci` (the release PR's CI on the subject, for the same tip);
-- `state`: `passed`, `pending`, `not_started`, `failed`, `unknown`, or `not_needed`.
+- `state`: `passed`, `pending`, `not_started`, `failed`, `unknown`, or `not_needed`; `release_ci` also says when it awaits approval.
 
 The text of `waits_for` is derived from `stages` and the record fields it reads today, so the report doesn't change. The mapping is one table in `prepare/fork.py`: for instance a CI that failed only on pre-existing checks is `passed` for releasing, as today; a dry run that passed on another commit or built nothing is `unknown`; a push that wasn't needed is `not_needed`. The record keeps `stages` under `integration.releasable` (decision 6). `follow` decides from `stages` only, never from text.
 
@@ -83,7 +87,7 @@ What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_
 - **The log:** `logs/<unit>-<role>.log` in the run directory (`apply`, `repair`, or `integration-repair` for the integration's repair), a numeric suffix when it exists, the unit's name used only when it matches `[A-Za-z0-9._-]+`, else a short hash. Opened before the container starts and flushed per line. Each event renders as lines through `progress.safe`: the session's start and model; the agent's text; each tool call with a short input (the command for `Bash`, the path for `Read`, `Edit` and `Write`, compact JSON cut short otherwise); each tool result's first 2,000 characters and how many were left out; thinking as its length only; standard error lines; the final result's subtype, turns and cost; anything else as its event type. The file stops at 20 MB with a `[cut at 20 MB]` line; the stream is still read to its end. The progress line that starts the agent names the log.
 - **The record:** the agent step gets `log` (its path, relative to the run directory) and `tool_calls`, a count per tool name, a name outside `[A-Za-z0-9_.:-]{1,64}` counting as `other`. The count decides nothing and can't raise or lower a gate (ADR-0002).
 - **Never read back:** the log holds the agent's untrusted text and the public subject's files and CI output. No code reads it; the record, the report, commits, PR bodies and the status issue take nothing from it. Redaction catches whole token values only, so the log must never be published, and the docs say so.
-- **Size budget:** `sandbox.py` and `Sandbox.run` may not grow. The line reading lives in `agent_log.py` beside the sink; `Sandbox.run` takes the sink and passes it to the bounded run, and pays for its new parameter by naming the step it already holds, whether the container's command ran, as a function of its own.
+- **Where it lives:** the line reading and rendering live in `agent_log.py`, because they are about the agent's stream, not about containers; `Sandbox.run` only takes the sink and passes it to the bounded run. If that grows `Sandbox.run` or `sandbox.py` past its baseline entry, the entry is raised with a why rather than split for the number.
 
 **Alternative:** keep `--output-format json` and follow the container with `podman logs -f`. Two readers of one container, and the result and the log would come from different streams.
 
@@ -91,8 +95,8 @@ What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_
 
 - **`prepare_record.py`** keeps only what is the same for every version and what the builder uses: the diff policy, `canonical_targets`, `DETAIL_LENGTH`, loading a schema, and `validate_prepare_record(record, version)`, which picks the version's module. It holds no version's validator.
 - **`prepare_record_v1.py`** takes v1's validator, as it is. **`prepare_record_v2.py`** stays as it is. Both are frozen: they validate old records and change only to fix how they read them. Neither imports a newer version's module, so the cycle goes.
-- **`prepare_record_v3.py`** owns v3: its schema's validator and the checks of its new parts. A helper both v2 and the builder use (`added_modules`, `agent_steps`) moves to `prepare_record.py`, so the builder never imports a frozen module. v3 is v2 plus new parts, so its validator runs v2's checks on the part that is unchanged and adds checks for the new parts only. A new check is added only when it guards what is published or rendered (the status issue, decision 7); none re-proves what the builder already guarantees.
-- **v3's new parts:** `follow` (when the run followed: `passes`, `stop`, `stage`, `seconds`); `integration.releasable.stages`; on an agent step, `log` (relative, no `..`, under `logs/`) and `tool_calls`; and `status_issue` (decision 7). The run writes v3 from the first task that adds a part, and each later task adds its part to it within this change.
+- **`prepare_record_v3.py`** owns v3: its schema's validator and the checks of its new parts. A helper both v2 and the builder use (`added_modules`, `agent_steps`) moves to `prepare_record.py`, so the builder never imports a frozen module. v3 is v2 plus new parts, so its validator runs v2's checks on the part that is unchanged and adds checks for the new parts only. A new check is added only when it guards what is published or rendered (the status issue and the need issues, decisions 7 and 8); none re-proves what the builder already guarantees.
+- **v3's new parts:** `follow` (when the run followed: `passes`, `stop`, `stage`, `seconds`); `integration.releasable.stages`; on an agent step, `log` (relative, no `..`, under `logs/`) and `tool_calls`; `status_issue` (decision 7); and `needs` (decision 8). The run writes v3 from the first task that adds a part, and each later task adds its part to it within this change.
 - **Pruning v2's existing checks** is left out: it is a restructuring of its own, which the maintainer chooses.
 
 ### 7. The status issue: found by author and marker, its body replaced each run
@@ -112,7 +116,7 @@ What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_
   #154 opened; CI on it passed. (or: none yet; the integration waits for the release dry run)
 
   ## Needs the maintainer
-  - Review: go-proxy (a breaking change)
+  - Review: go-proxy (a breaking change), [alanta-factory/azure-egress-proxy#3](...)
   - Permissions: a setting of the fork's guard isn't met: <setting name>
   (or: nothing)
 
@@ -120,19 +124,36 @@ What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_
   | Unit | Outcome |
   ```
   The release PR line is built from `run.release_pr`'s action and number and from the stage states; the needs from `escalations`' category and what they concern (a unit name or a guard setting name), never their `reason` or `evidence`; the units from their name and outcome. Names go through `report.text`, which neutralises mentions and issue references; PR links are built from the subject and the number. Free text from the record (details, reasons, evidence, errors), costs, hosts, paths, and anything from the scan record beyond the commit stay out. The body stays under 60,000 characters: the needs are whole, and the unit rows are cut from the end with how many were left out.
-- **The record's `status_issue`:** `state` (`opened`, `updated`, `unchanged`, `left_closed`, `not_done`, `failed`), `issue` (number) when there is one, and `reason` for `not_done` and `failed`. The terminal prints the result; for `left_closed` it says how to resume.
+- **The record's `status_issue`:** `state` (`opened`, `updated`, `unchanged`, `left_closed`, `skipped`, `not_done`, `failed`), `issue` (number) when there is one, and `reason` for `not_done` and `failed`. The terminal prints the result; for `left_closed` it says how to resume.
 - **Scratch runs** keep the scratch repository's own status issue, so the whole path is tried there first.
 
-### 8. Where the code goes
+### 8. A new need opens an issue on the fork that mentions the maintainer
+
+Editing the status issue notifies no one. When something new needs the maintainer, the factory opens an issue on its own fork, `alanta-factory/azure-egress-proxy`, that mentions the maintainer, so GitHub notifies them. The mention is the only notification.
+
+- **A need** is an escalation of the record (`escalations`), or the release PR's CI awaiting approval. Its key is stable and built from enumerated fields only: the category, and what it concerns (the unit name, the guard setting, or the release PR's number), hashed to `sha256` hex. The issue's body starts with `<!-- sdlc-need: <key> -->`.
+- **Finding them:** the machine account's issues on the fork, every page, with the machine token; pull requests skipped, `user.login` checked, the marker at the start of the body. A page that can't be read makes the result `not_done`: no issue is opened or closed.
+- **One issue per need:** for each need of this run, when no issue with its key exists, one is opened. While one with its key is open, nothing is written. When one with its key was closed by the maintainer (closed and not by the machine account, `closed_by` read from the issue), it isn't reopened or opened again; the need stays in the status issue. When an issue with the key was closed by the factory, a need that comes back opens a new one.
+- **Closing:** an open need issue whose key isn't among this run's needs is closed by the factory, with no comment. Only a run whose needs were all read closes anything: a record whose escalations couldn't be built writes nothing.
+- **The body and title,** like the status issue's, from enumerated fields with fixed text: the title `Needs you: <category> <what it concerns>`, the body the marker, `@alanta` as a fixed string from the configuration (`MAINTAINER`, never from the record), the category's fixed text, the concerned name through `report.text`, and a link to the status issue. Untrusted upstream text (release notes, advisories, PR bodies, dependency names beyond `report.text`) and the escalations' `reason` and `evidence` never reach a title or a body; a dependency or unit name in a title goes through `report.text` too, so it mentions no one else and references nothing.
+- **The status issue links them:** each need in "Needs the maintainer" links its fork issue when there is one.
+- **The record's `needs`:** `state` (`done`, `not_done`, `failed`), and per need its key, category and issue number and what was done (`opened`, `open`, `closed_by_maintainer`, `closed`). A failure changes no outcome and not the exit code.
+- **Issues on the fork:** GitHub turns them off on a fork. They are enabled once, as a setup step in `docs/running-a-prepare.md`, by the machine account on its own fork: `gh api -X PATCH repos/alanta-factory/azure-egress-proxy -F has_issues=true` with the machine token. That needs no new scope: the account owns the fork, and `repo` covers it. The run doesn't change the setting; when issues are off, the listing fails and the result is `not_done` with the reason. The scratch fork gets the same step.
+- **The fork guard:** it doesn't read `has_issues` today, so it already accepts issues enabled. The task adds a test that the guard is met with issues enabled and still refuses every setting it refuses today, and the guard's documentation says issues on the fork are allowed and why. Issues are not Actions: an issue can't start a workflow on the fork while only `ci.yml` and `release.yml` are active and neither runs on `issues` events; the guard's workflow check already keeps any other workflow disabled.
+- **`--no-status-issue`** skips both the status issue and the need issues (`skipped`), for scratch and test runs that shouldn't write issues.
+
+**Alternative:** a comment on the status issue per new need. It notifies the issue's participants and the subject's watchers, not the maintainer by name, and it mixes notification into the status page; the maintainer preferred a separate issue on the fork.
+
+### 9. Where the code goes
 
 Each new module goes into `docs/code-map.md` in the task that adds it:
 - `prepare/follow.py`: the loop and the constants of decision 1.
 - `prepare/fork.py`: the stage states, beside `releasable`.
 - `prepare/run.py`: `Pass`.
 - `progress.py`: `safe` and the reporter. `agent_log.py`: reading and rendering the stream, and the tool counts.
-- `status_issue.py`: finding, rendering and writing the issue.
+- `status_issue.py`: finding, rendering and writing the status issue and the need issues; both find their issues the same way.
 - `prepare_record_v1.py`, `prepare_record_v3.py`: decision 6. `prepare/records.py` builds the v3 record and keeps writing it.
-- `cli.py`: `cli.prepare` and `build_parser` may not grow. `--follow` comes with moving the prepare command's options into a function of its own (they are one concept, the prepare command's interface), and `cli.prepare`'s record validation and writing moves to `prepare/records.py` as `write`, which the status issue's two validations also need. No new module is over the budget.
+- `cli.py`: `--follow`, `--follow-timeout` and `--no-status-issue` are added to `build_parser` and passed through `cli.prepare`. Both are in the size baseline; their entries are raised by the lines the options take, with a `why` that says so (`build_parser` is one linear list of options; `cli.prepare` reads top to bottom as the prepare command's steps). Splitting them only to stay under the number would be the metric-driven split AGENTS.md warns against. `cli.prepare`'s record validation and writing moves to `prepare/records.py` as `write` because the status issue needs it twice, not for size. No new module is over the budget.
 
 ## Risks / Trade-offs
 
@@ -143,14 +164,23 @@ Each new module goes into `docs/code-map.md` in the task that adds it:
 - [An agent log holds a token the agent encoded or split] → Redaction catches whole values only, as for the proxy log. The logs stay in the gitignored run directory, nothing reads them back, and the docs say never to publish them.
 - [A tool result prints escape sequences that attack the terminal running `tail -f`] → Every line passes `progress.safe`.
 - [The status issue is public] → It renders only enumerated fields as fixed text, built from the prepare record and never from the scan's Dependabot alerts or advisories; names go through `report.text`.
-- [The machine token writes an issue on the subject, beyond the fork and PRs] → Its scope already allows it, and the use is limited to the one issue the account authors. It is the maintainer's decision (open question 1), and the README's decisions say so once taken.
-- [A new need edits the body but notifies no one] → Deferred on purpose (proposal); the maintainer looks at the issue until a run shows that isn't enough.
+- [The machine token writes an issue on the subject, beyond the fork and PRs] → Its scope already allows it, and the use is limited to the one issue the account authors. The maintainer decided it; the README's list of what the write credential does names it.
+- [A need issue's title or body carries untrusted text] → They are rendered like the status issue, from enumerated fields with fixed text, names through `report.text`; the mention is a fixed string from the configuration.
+- [Need issues pile up or flap] → One per key, never reopened or recreated while one is open or the maintainer closed it, and closed by the factory when the need is gone.
+- [`@alanta` doesn't notify] → A mention notifies a user, not an organisation. Task 5.1 checks that the maintainer gets the notification; if not, `MAINTAINER` names the maintainer's own login.
 
 ## Migration Plan
 
 - No flag beyond `--follow`: the first run after the change writes record v3, the progress lines and the agent logs, and opens the status issue, on the scratch repository first, then the subject.
-- Rollback: reverting the change returns to v2, which the old code writes as before. A status issue left behind can be closed.
+- Setup: enable issues on the fork and the scratch fork (decision 8) before the first run.
+- Rollback: reverting the change returns to v2, which the old code writes as before. `--no-status-issue` stops the issues for a run. A status issue or need issue left behind can be closed.
+
+## Decisions the maintainer took
+
+1. **The status issue lives on the subject,** as ADR-0003 says. The README's list of what the write credential does gains this one item.
+2. **A new need opens an issue on the fork that mentions the maintainer,** not a comment on the status issue (decision 8).
+3. **`--follow` waits for the release PR's CI on the subject,** and ends with it known (decision 1).
 
 ## Open questions
 
-1. **The status issue's write access (maintainer).** The machine account would open and edit one issue on the subject with its classic token. No new token or scope: `repo` already allows it. But the README states that the write credential is used for the fork and for opening PRs, and permissions are the maintainer's (ADR-0003). Options: (a) the issue on the subject, as ADR-0003 says, with the README's decision extended; (b) the issue on the fork, which the machine account owns, so no new use on the subject, but the maintainer must watch the fork and the guard must allow issues there; (c) no issue yet, the report only. Task 4 waits for the answer; the earlier tasks don't depend on it.
+None.
