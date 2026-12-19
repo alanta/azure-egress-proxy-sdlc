@@ -16,12 +16,9 @@ context: |
   Tech: Python CLI orchestrating pinned, containerised tools (Renovate, OSV-Scanner,
   govulncheck, native package-manager queries).
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  design:
+    - Record decisions and their reasons. Leave out walk-throughs of the implementation, which the tasks and the code hold.
+  tasks:
+    - Each task names the modules and functions it changes and the requirement it implements, so that its agent's prompt can point straight at them.
+    - Each task fits one agent session, with one concern and a few files. Split a larger one.

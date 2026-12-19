@@ -51,6 +51,8 @@ python3 scripts/dev/pyright-worktrees.py   # after creating or removing a worktr
 python3 scripts/ci/check-code-size.py   # size budget against scripts/ci/code-size-baseline.json
 ```
 
+Claude Code's Python code intelligence, type errors after each edit and code navigation, comes from the `pyright-lsp` plugin that `.claude/settings.json` enables. It needs `pyright-langserver` on the `PATH` (`npm install -g pyright`).
+
 Where things live in `src/sdlc`: [docs/code-map.md](docs/code-map.md). How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
 
 Pitfalls already solved in the Renovate integration (see the comments in `src/sdlc/renovate.py` and `src/sdlc/config/scan.renovate.json5`):
@@ -72,10 +74,11 @@ Pitfalls already solved in the Renovate integration (see the comments in `src/sd
 - **Use `/openspec-apply-change <name>`.** The checkboxes in the change's `tasks.md` are the live state. Tick a task only once its own verification has passed.
 - **One branch per change**, stacked on the branch of the change it builds on if that hasn't merged yet. Commit at least once per task.
 - **Per task:**
-  1. An implementation subagent, with the model chosen for that task (see "Working with the maintainer").
-  2. For any task that changes logic, a read-only review subagent. It reviews structure as well as bugs (see "Code quality").
-  3. Fixes for what the review found.
+  1. An implementation subagent, with the model chosen for that task (see "Working with the maintainer"). Its prompt names the files and functions to change and quotes the requirement the task implements. It doesn't send the agent to read the design, the specs or whole modules to find them.
+  2. For any task that changes logic, a read-only review subagent. It gets the diff and the quoted requirement, and reads beyond the diff only where it needs to. It reviews structure as well as bugs (see "Code quality").
+  3. Fixes for what the review found, by the implementation subagent, continued with SendMessage so it keeps what it has read.
   4. Tick the task.
+- **A task fits one agent.** An agent that nears its context limit, or would need a "continue" agent, has too big a task: split what is left into new tasks.
 - **End-to-end tasks run a real scan of the subject,** as [running-a-scan.md](docs/running-a-scan.md) describes. A surprise becomes a task or an issue, never a silent fix.
 - **When every task is done,** run `/openspec-verify-change`, fix what it finds, and open the PR. Archive the change with `/openspec-archive-change` in a PR of its own once it has merged.
 
