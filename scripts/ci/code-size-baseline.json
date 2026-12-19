@@ -40,16 +40,16 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 613,
-    "why": "the commands and their options in one place; grew by --follow and --follow-timeout, the run's progress reporter and its run directory (factory-visibility), while the prepare record's writing moved to prepare/records.py"
+    "size": 627,
+    "why": "the commands and their options in one place; grew by --follow, --follow-timeout and --no-status-issue, the run's progress reporter and its run directory, and handing the status issue to the record's writing (factory-visibility), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
-    "size": 102,
-    "why": "one linear list of argument definitions, reads top to bottom; grew by --follow and --follow-timeout"
+    "size": 107,
+    "why": "one linear list of argument definitions, reads top to bottom; grew by --follow, --follow-timeout and --no-status-issue"
   },
   "src/sdlc/cli.py::prepare": {
-    "size": 74,
-    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare or follow, write the record"
+    "size": 80,
+    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare or follow, keep the status issue and write the record"
   },
   "src/sdlc/cli.py::run_scan": {
     "size": 157,
@@ -228,7 +228,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/selection.py::_lifecycle_units": {
-    "size": 78,
+    "size": 80,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/selection.py::_merged": {

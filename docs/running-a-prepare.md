@@ -17,7 +17,7 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 | Token | Variable | What it is |
 |---|---|---|
 | Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results (the check runs and check suites of each PR's change), and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
-| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork and opens, updates and closes the PRs. |
+| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork, opens, updates and closes the PRs, and keeps [the status issue](#the-status-issue) on the subject. |
 | Claude token | `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token, which goes to the agent's sandbox as its only credential. |
 
 The tokens are only ever in the environment of the process, never on disk or in a command line.
@@ -167,6 +167,7 @@ The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`;
 | `--date YYYY-MM-DD` | Select as on this date instead of the scan's. The record names the date used. See [the scratch repository](#trying-it-on-the-scratch-repository). |
 | `--follow` | Wait on each stage GitHub runs and carry on, until the release PR's CI on the subject is known. See [the stages of a release](#the-stages-of-a-release). |
 | `--follow-timeout MINUTES` | How long `--follow` waits in all (default 90). |
+| `--no-status-issue` | Read and write no [status issue](#the-status-issue). The record says it was skipped. |
 
 A run takes minutes per unit, more with the agent, and the first run pulls and builds images. **Without `--follow`, a run does one stage and stops**: it doesn't wait for CI. Run it again when the stage it started has finished, until the report says what you wait for no longer (see [the stages of a release](#the-stages-of-a-release)).
 
@@ -268,9 +269,10 @@ Resolve an item outside the factory: change the subject or its policy, this repo
 
 ### What the terminal shows
 
-Standard output has the run's result. The scan's output first (its record and report paths, and a summary). Then, when the run ends, one line per unit, `<unit>: <outcome>`, and the two paths:
+Standard output has the run's result. The scan's output first (its record and report paths, and a summary). Then, when the run ends, one line per unit, `<unit>: <outcome>`, what came of [the status issue](#the-status-issue), and the two paths:
 
 ```
+status issue: updated: https://github.com/alanta/azure-egress-proxy/issues/<n>
 prepare record: runs/<owner>/<name>/<commit>/<UTC time>/prepare.json
 prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
 ```
@@ -312,6 +314,16 @@ ls -d runs/alanta/azure-egress-proxy/*/* | sort -t/ -k5 | tail -1   # for the sc
 (`sort` on the time, as the commits differ.) Runs without a prepare (a scan alone) are there too: check that the directory holds `prepare.json`.
 
 Exit codes: 0 when both files were written and no unit was stopped by an unexpected error. 1 for everything else, each with an `error:` line on stderr: a missing token or a bad `--fork-account` (nothing scanned), a scan that failed, an error before the first unit was reached (nothing written), a record that fails its schema (`prepare.invalid.json`), files that couldn't be written, and a run where an unexpected error stopped a unit or the run. Usage errors in the options exit 2, with argparse's message.
+
+### The status issue
+
+At the end of each run, once, after the last pass of a followed run, the machine account keeps one issue on the subject current: the status issue, titled "Factory status". It says when the factory last ran and on which commit, where the release PR stands (its link, what the run did with it and its CI, or what the integration waits for when there is none), what needs the maintainer, and each unit's outcome. A scratch run keeps the scratch repository's own status issue.
+
+- **The account.** A run writes the issue only once it has confirmed that the machine token is the fork account's (`fork.commit_identity` in the record), as an issue opened by another account wouldn't be found again; otherwise it is `not_done`.
+- **Which issue.** The issue on the subject that the machine account opened and whose body starts with the hidden marker `<!-- sdlc-status-issue -->`. An issue by anyone else, or a PR, never counts, whatever it holds. Every page of the account's issues is read first; when one can't be, nothing is written (`not_done`), as "none found" might not be true and would make a duplicate. With several, the highest number decides.
+- **What a run does.** None found: it opens one (`opened`). Open: it replaces the body when it differs (`updated`), else `unchanged`. Closed: it leaves it closed and opens none (`left_closed`); reopen it to resume the updates.
+- **What it shows.** Only enumerated fields of the prepare record, each as fixed text, with names neutralised as in a PR body, so that no name mentions anyone or references anything; the release PR is linked. A guard setting is named when its name is only words, and a workflow's as "a workflow on the fork", since its name is a path. No detail, reason, evidence or error, no cost, host or path. Past GitHub's size limit, unit rows are cut from the end, and the body says how many; the needs stay whole.
+- **The record and the terminal.** `status_issue` in `prepare.json` says what was done, with the issue's number, and why for `not_done` and `failed`; standard output prints it. A failure changes no unit's outcome and not the exit code. A record that fails its schema writes no issue. `--no-status-issue` reads and writes none (`skipped`).
 
 ## The first-run approval
 

@@ -9,9 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sdlc import (
-    verify_policy,
-)
+from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
 from sdlc.prepare_record import validate_prepare_record
@@ -230,11 +228,20 @@ class Records:
             raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
 
-    def finish(self) -> bool:
-        """Print each unit's outcome, `<unit>: <outcome>`, and write the last pass's record as
-        the run's. Whether it was written."""
+    def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
+        """Keep the issues with `keep` (none with None, which skips them), print each unit's
+        outcome, `<unit>: <outcome>`, and the status issue's result, and write the last pass's
+        record as the run's. Whether it was written.
+
+        The issues are kept only for a record that passes validation, and are rendered from
+        it; what came of them goes into the record, which is validated again as it is written
+        (factory-visibility, design decision 7)."""
         if self.last is None:
             return False
-        for unit in self.last["units"]:
+        prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
+        if keep is not None and not validate_prepare_record(prepared, RECORD_VERSION):
+            prepared |= keep(prepared)
+        for unit in prepared["units"]:
             print(f"{unit['name']}: {unit['outcome']}")
-        return write(self.last, self.record_path)
+        print(status_issue.said(prepared["status_issue"], prepared["subject"]["repository"]))
+        return write(prepared, self.record_path)

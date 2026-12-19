@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 
 from sdlc import (
@@ -25,6 +26,7 @@ from sdlc import (
     policy,
     renovate,
     selection,
+    status_issue,
     verify_policy,
 )
 from sdlc import prepare as preparing
@@ -144,6 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MINUTES",
         help=f"How long --follow waits in all (default: {FOLLOW_TIMEOUT}); ignored without it.",
     )
+    prepare.add_argument(
+        "--no-status-issue",
+        action="store_true",
+        help="Read and write no status issue on the subject. The record says it was skipped.",
+    )
     return parser
 
 
@@ -185,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             args.trial_verify,
             args.date,
             args.follow_timeout if args.follow else None,
+            args.no_status_issue,
         )
     return 2
 
@@ -206,6 +214,7 @@ def prepare(
     trial_verify: Path | None = None,
     on: date | None = None,
     follow_minutes: int | None = None,
+    no_status_issue: bool = False,
 ) -> int:
     if not re.fullmatch(r"[A-Za-z0-9-]+", fork_account):
         print(
@@ -263,7 +272,12 @@ def prepare(
         kept = "; the earlier passes' records are kept" if records.last is not None else ""
         print(f"error: {message}; no prepare record written{kept}", file=sys.stderr)
         return 1
-    if not records.finish():
+    keep = None
+    if not no_status_issue:
+        keep = partial(
+            status_issue.keep, token=run.machine_token, tokens=run.tokens(), send=run.send
+        )
+    if not records.finish(keep):
         return 1
     if run.unexpected:
         print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)
