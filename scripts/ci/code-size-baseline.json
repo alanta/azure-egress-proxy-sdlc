@@ -1,0 +1,254 @@
+{
+  "src/sdlc/agent.py": {
+    "size": 1476,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/agent.py::_attempt": {
+    "size": 120,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/agent.py::_judge": {
+    "size": 83,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/agent.py::_take_back": {
+    "size": 89,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/apply.py::_derive": {
+    "size": 74,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/check.py": {
+    "size": 1688,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/check.py::_raised": {
+    "size": 75,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/check.py::check": {
+    "size": 76,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/check.py::compare": {
+    "size": 118,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/ci.py::read": {
+    "size": 63,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/cli.py": {
+    "size": 602,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/cli.py::build_parser": {
+    "size": 88,
+    "why": "one linear list of argument definitions, reads top to bottom"
+  },
+  "src/sdlc/cli.py::prepare": {
+    "size": 100,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/cli.py::run_scan": {
+    "size": 157,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/consistency.py::check": {
+    "size": 61,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/deliver.py": {
+    "size": 614,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/deliver.py::push_branch": {
+    "size": 63,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/dependabot.py::compare": {
+    "size": 74,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/derive.py::derived_targets": {
+    "size": 61,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/govulncheck.py::apply": {
+    "size": 124,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/integration_branch.py::parse": {
+    "size": 90,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/integration_branch.py::stamp": {
+    "size": 66,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/lifecycle.py::check": {
+    "size": 62,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/native.py::lock_drift": {
+    "size": 68,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/osv.py": {
+    "size": 669,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/osv.py::findings": {
+    "size": 155,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/policy.py": {
+    "size": 709,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/policy.py::_split": {
+    "size": 66,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/policy.py::classify": {
+    "size": 68,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare/__init__.py::prepare_unit": {
+    "size": 119,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare/__init__.py::prepare_units": {
+    "size": 87,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare/carry.py::_carry": {
+    "size": 90,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare/integration_repair.py::_repair_integration": {
+    "size": 107,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare/unit.py::_repair": {
+    "size": 113,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_record.py::_unit_problems": {
+    "size": 74,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_record_v2.py": {
+    "size": 910,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_record_v2.py::_integration_problems": {
+    "size": 65,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_record_v2.py::_unit_problems": {
+    "size": 82,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_record_v2.py::check_problems": {
+    "size": 66,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_report.py": {
+    "size": 705,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_report.py::render_integration": {
+    "size": 75,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/record.py::_consistency_problems": {
+    "size": 89,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/record.py::_selection_problems": {
+    "size": 90,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/release.py::body": {
+    "size": 111,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/release.py::deliver_release": {
+    "size": 66,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/renovate.py::run": {
+    "size": 70,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/report.py": {
+    "size": 1006,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/report.py::_inventory": {
+    "size": 76,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/report.py::_summary": {
+    "size": 87,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/report.py::_unit": {
+    "size": 83,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/report.py::_vulnerabilities": {
+    "size": 67,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/sandbox.py": {
+    "size": 853,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/sandbox.py::Sandbox.run": {
+    "size": 82,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/sandbox.py::run_args": {
+    "size": 65,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py": {
+    "size": 902,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py::_batch_units": {
+    "size": 87,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py::_leaving": {
+    "size": 71,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py::_lifecycle_units": {
+    "size": 78,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py::_merged": {
+    "size": 66,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/selection.py::_security_fixes": {
+    "size": 99,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/verify.py": {
+    "size": 765,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/verify.py::go_mod_at": {
+    "size": 61,
+    "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/verify.py::verify": {
+    "size": 83,
+    "why": "existing before the budget; not yet reviewed"
+  }
+}

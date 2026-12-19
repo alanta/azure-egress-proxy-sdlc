@@ -24,6 +24,20 @@ This repository holds an SDLC system that keeps [`alanta/azure-egress-proxy`](ht
   - Keep decisions out of tool-specific semantics, so that a tool can be replaced.
 - **Pin and record every tool.** External tools run in containers pinned by digest, and the record names each version.
 
+## Code quality
+
+- **Sizes are indicators, not targets.** `scripts/ci/check-code-size.py` is a tripwire that asks for a reason: a module over 600 lines or a function over 60 lines fails CI unless `scripts/ci/code-size-baseline.json` lists it with a `why`. An exception with a sound `why` is fine. Edit the baseline by hand; an entry may not grow past its size, and one that now fits is removed.
+- **Split by meaning, not by number.** An extracted function names a concept you'd use when talking about the domain: a decision, a step, a rule. Never extract only to lower a measurement.
+- **A long function that reads top to bottom as a sequence of steps is fine.** Splitting it so a reader jumps around makes it worse.
+- **Prefer fewer, deeper functions and modules,** a simple interface with real work behind it. Helpers that only pass arguments on are a smell.
+- **A long argument list usually means a missing concept,** such as a dataclass, not a reason to split.
+- **Find the existing home first,** in [docs/code-map.md](docs/code-map.md), and extend it rather than copy. One owner per decision.
+- **Replacing behaviour deletes the old path in the same change.** The code map is updated in the same change that adds or moves a module.
+- **No gate or code branch that no run or test exercises.**
+- **No drive-by metric cleanup.** Fix structure only where the change already works. Larger restructuring is its own change, which the maintainer chooses.
+- **Reviews ask "is this easier to understand and change?",** not "did the numbers go down?". They check duplication, dead code, module growth, the code map, and shallow helpers (`_helper`, `_do_x_2`, single-use functions that don't name a concept, pass-through chains).
+- **Complexity metrics are input for periodic architecture reviews, not a per-PR gate.**
+
 ## Tech and commands
 
 Python 3.12+ with [uv](https://docs.astral.sh/uv/). Use Python for new tooling, not TypeScript.
@@ -33,6 +47,7 @@ uv sync
 uv run pytest                    # all; -m "not image" leaves out the tests that run containers
 uv run ruff check && uv run ruff format --check
 uv run sdlc scan --help
+python3 scripts/ci/check-code-size.py   # size budget against scripts/ci/code-size-baseline.json
 ```
 
 Where things live in `src/sdlc`: [docs/code-map.md](docs/code-map.md). How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
@@ -56,7 +71,7 @@ Pitfalls already solved in the Renovate integration (see the comments in `src/sd
 - **One branch per change**, stacked on the branch of the change it builds on if that hasn't merged yet. Commit at least once per task.
 - **Per task:**
   1. An implementation subagent, with the model chosen for that task (see "Working with the maintainer").
-  2. For any task that changes logic, a read-only review subagent.
+  2. For any task that changes logic, a read-only review subagent. It reviews structure as well as bugs (see "Code quality").
   3. Fixes for what the review found.
   4. Tick the task.
 - **End-to-end tasks run a real scan of the subject,** as [running-a-scan.md](docs/running-a-scan.md) describes. A surprise becomes a task or an issue, never a silent fix.
