@@ -13,10 +13,11 @@ The project now builds a thin real loop first and lets runs show what to add (AG
 
 ## What Changes
 
-- **`sdlc prepare --follow`.** One run waits on each GitHub stage and carries on, until the release PR is opened or kept, or a stage fails, is unknown, or the time limit passes. It re-runs the existing pass on the same checkout and scan; the record is written once at the end. Without `--follow` a run behaves as today. To make that a small outer loop, `releasable()` returns structured stage states besides its text, `Run` separates what holds for the whole run from what one pass reads, and the loop takes an injected clock and sleep.
+- **`sdlc prepare --follow`.** One run waits on each GitHub stage and carries on, until the release PR is opened, updated or kept and its CI on the subject is known (passed, failed, unknown, or pending at the time limit or awaiting approval), or an earlier stage fails, is unknown, or the time limit (`--follow-timeout`) passes. It re-runs the existing pass on the same checkout and scan; the record is written once at the end. Without `--follow` a run behaves as today. To make that a small outer loop, `releasable()` returns structured stage states besides its text, `Run` separates what holds for the whole run from what one pass reads, and the loop takes an injected clock and sleep.
 - **Live progress.** A prepare prints one line per step to standard error, `HH:MM:SSZ <unit>: <what>`, and appends it to `progress.log` in the run directory, tokens redacted and control characters removed. Standard output is unchanged.
 - **The agent's console log.** Claude Code runs with stream output, read line by line. Each agent run writes a readable `.log` in the run directory that `tail -f` follows, redacted and stripped of control sequences, and the record counts its tool calls by tool. The result is still read only from the stream's final result event, against the same strict schema.
-- **A status issue on the subject.** At the end of each prepare, the machine account keeps one issue current: the last run, the release PR's state, and what needs the maintainer, rendered only from enumerated fields of the record. A status issue the maintainer closed is left closed.
+- **A status issue on the subject.** At the end of each prepare, the machine account keeps one issue current: the last run, the release PR's state, and what needs the maintainer, rendered only from enumerated fields of the record. A status issue the maintainer closed is left closed. `--no-status-issue` skips it for a run.
+- **An issue on the fork per new need.** When something new needs the maintainer, such as a new escalation, the factory opens one issue on its fork that mentions the maintainer, so GitHub notifies them; one per need, never reopened or recreated while one is open or the maintainer closed it, and closed by the factory when the need is gone. The status issue links it.
 - **Prepare record v3 with one owner.** The new version gets one module that owns its schema, its validator and the helpers the builder and report use. v1 and v2 are frozen for reading, and the import cycle between them goes.
 
 ### Deferred
@@ -27,7 +28,6 @@ Each of these was in the earlier plan; none is needed for the loop above, and a 
 - **A decision trace in the record:** the status issue needs only outcomes and escalations, which the record already holds.
 - **The agent's raw stream, prompt and proxy log as files, and excerpts of command and CI output:** the readable log covers "watch the agent"; the rest is for after-the-fact diagnosis, to add when a run needs it.
 - **Step timings in the record:** the progress lines carry times; recording them is for comparing runs, which waits for the dashboard.
-- **A comment on the status issue when something new needs the maintainer:** an edit notifies no one, so until this is added the maintainer must look at the issue. Add it once runs show needs going unseen.
 - **The state of every machine-account PR per run, and time to merge:** measurement for the dashboard.
 - **A bounded wait for CI to start inside a pass:** `--follow` waits between passes instead.
 - **A shorter `prepare.md` ([#65](https://github.com/alanta/azure-egress-proxy-sdlc/issues/65)):** independent of this loop; its own change.
@@ -39,7 +39,7 @@ Each of these was in the earlier plan; none is needed for the loop above, and a 
 ### New Capabilities
 
 - `run-progress`: what a prepare shows while it runs, on the terminal and in files in its run directory, the agent's work included.
-- `status-issue`: the issue on the subject that the machine account keeps current with each run's state.
+- `status-issue`: the issue on the subject that the machine account keeps current with each run's state, and the issues on the fork that tell the maintainer about each new need.
 
 ### Modified Capabilities
 
@@ -49,7 +49,7 @@ Each of these was in the earlier plan; none is needed for the loop above, and a 
 
 - **Code:** a new `prepare/follow.py` (the outer loop), `progress.py` (the reporter and the safe-line function), `agent_log.py` (reading and rendering the agent's stream), `status_issue.py`, and `prepare_record_v3.py` (the current record version's owner). `prepare/fork.releasable` returns stage states; `prepare/run.Run` splits into whole-run and per-pass state; `sandbox` hands the agent's output on line by line; `agent.command` asks for stream output. `docs/code-map.md` names each.
 - **Record:** prepare record v3: v2 plus `follow`, the stage states under `releasable`, the agent step's `log` and `tool_calls`, and `status_issue`.
-- **CLI:** `--follow`.
-- **GitHub:** with `--follow`, one run reads the fork's CI and dispatches the dry run as several runs do today: the same calls, no new writes. The status issue is a new kind of write: the machine account opens and edits one issue on the subject (and on the scratch repository for scratch runs). Its classic token's `repo` scope already allows that, so no scope changes, but it goes beyond the README's statement that the write credential is used for the fork and PRs. The maintainer decides this before the status issue is built (design, open question 1).
+- **CLI:** `--follow`, `--follow-timeout` and `--no-status-issue`. `build_parser` and `cli.prepare` grow by the lines the options take; their size-baseline entries are raised with a why.
+- **GitHub:** with `--follow`, one run reads the fork's CI and dispatches the dry run as several runs do today: the same calls, no new writes. The status issue is a new kind of write: the machine account opens and edits one issue on the subject (and on the scratch repository for scratch runs). Its classic token's `repo` scope already allows that, so no scope changes; the maintainer decided it, and the README's list of what the write credential does gains it. The need issues are written on the machine account's own fork, which needs issues enabled there once (a setup step, no new scope); the fork guard accepts that and still refuses everything it refuses today.
 - **Disk:** an agent log per agent run in the gitignored run directory, capped at 20 MB.
-- **Docs:** `docs/running-a-prepare.md` (`--follow`, the progress lines, the agent log, the status issue), `docs/code-map.md`, and the README's decisions for the status issue.
+- **Docs:** `docs/running-a-prepare.md` (`--follow`, the progress lines, the agent log, the status issue), `docs/code-map.md`, the fork setup step that enables issues, and the README's decision on the write credential.
