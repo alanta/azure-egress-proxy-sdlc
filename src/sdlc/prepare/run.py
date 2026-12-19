@@ -158,7 +158,7 @@ class Run:
         if self.directory is None:
             self.progress(what, unit)
             return None
-        log = AgentLog.in_run(self.directory, unit, role, self.tokens())
+        log = AgentLog.in_run(self.directory, unit, role)
         self.progress(f"{what}; log {log.relative}", unit)
         return log
 

@@ -815,16 +815,20 @@ def _bounded_run(
     def drain(name: str, stream: IO[bytes]) -> None:
         tail = bytearray()
         skipping = False  # the rest of a line too long for the sink
+        sinking = sink is not None  # until the sink fails: the stream is still read to its end
         while chunk := (stream.readline(LINE_BYTES + 1) if sink else stream.read(65536)):
             tail += chunk
             if len(tail) > 2 * OUTPUT_BYTES:
                 del tail[:-OUTPUT_BYTES]
-            if sink is None:
+            if not sinking or sink is None:
                 continue
             whole = chunk.endswith(b"\n")
-            if not skipping:
-                line = chunk.removesuffix(b"\n").decode("utf-8", errors="replace")
-                sink(name, line if whole or len(chunk) <= LINE_BYTES else None)
+            try:
+                if not skipping:
+                    line = chunk.removesuffix(b"\n").decode("utf-8", errors="replace")
+                    sink(name, line if whole or len(chunk) <= LINE_BYTES else None)
+            except Exception:  # a sink that fails must not stop the draining
+                sinking = False
             skipping = not whole and (skipping or len(chunk) > LINE_BYTES)
         kept[name] = bytes(tail[-OUTPUT_BYTES:])
 

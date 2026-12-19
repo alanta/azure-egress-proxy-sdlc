@@ -249,7 +249,7 @@ Follow it from another terminal while the agent works:
 tail -f runs/alanta/azure-egress-proxy/<commit>/<UTC time>/logs/lifecycle-go-1.25-apply.log
 ```
 
-It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out, thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
+It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out (and every line cut at 300 characters), thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
 
 **Never publish an agent log**, not in an issue, a PR, a gist or a chat. It holds the agent's own text and the subject's files and CI output, and redaction catches only whole token values: an agent can encode or split a token. Nothing of the factory reads it back.
 

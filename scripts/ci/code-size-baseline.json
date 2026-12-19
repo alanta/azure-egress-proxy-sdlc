@@ -4,7 +4,7 @@
     "why": "existing before the budget; not yet reviewed; grew by passing the agent's stream to its log (factory-visibility, decision 5)"
   },
   "src/sdlc/agent.py::_attempt": {
-    "size": 126,
+    "size": 127,
     "why": "existing before the budget; not yet reviewed; grew by passing the agent's stream to its log (factory-visibility, decision 5) and recording its log and tool calls"
   },
   "src/sdlc/agent.py::_judge": {
@@ -204,7 +204,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/sandbox.py": {
-    "size": 878,
+    "size": 882,
     "why": "existing before the budget; not yet reviewed; grew by reading the container's output line by line for a sink (factory-visibility, decision 5), which belongs with the bounded run"
   },
   "src/sdlc/sandbox.py::Sandbox.run": {

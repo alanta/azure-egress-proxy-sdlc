@@ -13,6 +13,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -53,12 +54,13 @@ def safe(text: str, tokens: Iterable[str]) -> str:
     characters too, and the text around it is cleaned on its own, so that an escape next to a
     token can't take the marker with it."""
     values = sorted({t for t in tokens if t}, key=len, reverse=True)
-    parts = _token_pattern(values).split(text) if values else [text]
+    parts = _token_pattern(tuple(values)).split(text) if values else [text]
     text = redact(REDACTED.join(_cleaned(p) for p in parts), values)
     return text if len(text) <= LINE_LENGTH else text[: LINE_LENGTH - 5] + "[cut]"
 
 
-def _token_pattern(values: list[str]) -> re.Pattern[str]:
+@cache
+def _token_pattern(values: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(_HIDDEN.join(re.escape(c) for c in v) for v in values))
 
 

@@ -1284,6 +1284,8 @@ def test_a_repair_gets_the_go_its_delivered_changes_check_accepted(subject, rais
 
 
 def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
+    from sdlc.agent_log import AgentLog
+
     seen = {}
 
     class Box:
@@ -1303,7 +1305,7 @@ def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
             return []
 
     monkeypatch.setattr(agent.sandbox, "Sandbox", Box)
-    agent.run_in_sandbox(tmp_path, ["claude"], "t", {"GOTOOLCHAIN": "go1.27.5"})
+    agent.run_in_sandbox(tmp_path, ["claude"], "t", {"GOTOOLCHAIN": "go1.27.5"}, AgentLog())
     assert seen["settings"] == {"GOTOOLCHAIN": "go1.27.5"}
 
 

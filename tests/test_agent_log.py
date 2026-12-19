@@ -26,7 +26,8 @@ def recorded(name="apply.jsonl"):
 
 
 def fed(lines, path=None, tokens=()):
-    log = AgentLog(path, tokens, "logs/x-apply.log" if path else None)
+    log = AgentLog(path, "logs/x-apply.log" if path else None)
+    log.tokens = tokens
     with log:
         for line in lines:
             log("stdout", line)
@@ -161,27 +162,64 @@ def test_a_log_over_its_cap_ends_with_its_cut_line_and_the_stream_is_still_read(
     assert log.tool_calls == {"Bash": 1, "Edit": 1, "Read": 1}
 
 
-@pytest.mark.parametrize("name", ["<b>Bash</b>", "x" * 65, "", None, 3, "a b"])
-def test_a_tool_name_that_isnt_plainly_one_counts_as_other(name):
+@pytest.mark.parametrize("name", ["<b>Bash</b>", "x" * 65, "", None, 3, "a b", "mcp__x__y"])
+def test_a_name_that_isnt_one_of_claude_codes_tools_counts_as_other(name):
     log = fed([tool_use(name, {})])
     assert log.tool_calls == {"other": 1}
 
 
-def test_the_record_holds_at_most_its_number_of_tool_names():
-    log = fed([tool_use(f"tool{i}", {}) for i in range(agent_log.MAX_TOOLS + 10)])
-    assert len(log.tool_calls) == agent_log.MAX_TOOLS
-    assert log.tool_calls["other"] == 11
+def test_a_token_behind_a_json_escape_never_reaches_the_record_or_the_log(tmp_path):
+    # The sandbox redacts the raw line; a JSON escape gets a token's value past that.
+    escaped = "\\u" + format(ord(TOKEN[0]), "04x") + TOKEN[1:]
+    line = tool_use("NAME", {"command": "CMD"}).replace("NAME", escaped).replace("CMD", escaped)
+    assert TOKEN not in line
+    log = fed([line], tmp_path / "x.log", (TOKEN,))
+    assert log.recorded() == {"log": "logs/x-apply.log", "tool_calls": {"other": 1}}
+    assert (tmp_path / "x.log").read_text() == 'tool other: {"command":"[redacted]"}\n'
+
+
+def test_a_result_line_ending_in_crlf_is_the_result():
+    lines = recorded()
+    assert parsed(fed([*lines[:-1], lines[-1] + "\r"]))[0]["turns"] == 7
+
+
+def test_a_sink_that_fails_doesnt_stop_the_draining_and_gives_no_result(monkeypatch):
+    seen = []
+
+    def failing(stream, line):
+        seen.append(line)
+        raise RuntimeError("a bug")
+
+    script = "for i in $(seq 1 20000); do echo line-$i; done"
+    code, out, _ = sandbox._bounded_run(["sh", "-c", script], dict(os.environ), 30, failing)
+    assert code == 0 and out.endswith("line-20000\n") and seen == ["line-1"]
+    log = AgentLog()
+    monkeypatch.setattr(agent_log, "_rendered", lambda *args: 1 / 0)
+    with log:
+        for line in recorded():
+            log("stdout", line)
+    assert log.result == ""
+
+
+def test_a_log_that_cant_be_opened_isnt_named(tmp_path):
+    (tmp_path / "logs").write_text("a file where the logs should go")
+    log = AgentLog.in_run(tmp_path, "unit", "apply")
+    with log:
+        for line in recorded():
+            log("stdout", line)
+    assert log.recorded() == {"tool_calls": {"Bash": 1, "Edit": 1, "Read": 1}}
+    assert parsed(log)[0]["turns"] == 7
 
 
 def test_a_logs_name_comes_from_the_unit_and_role_and_never_leaves_its_directory(tmp_path):
-    first = AgentLog.in_run(tmp_path, "lifecycle-go-1.25", "apply", ())
+    first = AgentLog.in_run(tmp_path, "lifecycle-go-1.25", "apply")
     assert first.relative == "logs/lifecycle-go-1.25-apply.log"
     with first:
         pass
-    again = AgentLog.in_run(tmp_path, "lifecycle-go-1.25", "apply", ())
+    again = AgentLog.in_run(tmp_path, "lifecycle-go-1.25", "apply")
     assert again.relative == "logs/lifecycle-go-1.25-apply-2.log"
     for unit in ("../../etc/passwd", ".hidden", "a/b", "a..b"):
-        named = AgentLog.in_run(tmp_path, unit, "repair", ())
+        named = AgentLog.in_run(tmp_path, unit, "repair")
         assert named.path.parent == tmp_path / "logs"
         assert named.relative.startswith("logs/") and "/" not in named.relative[5:]
         assert len(named.relative) == len("logs/") + 12 + len("-repair.log")
@@ -190,7 +228,7 @@ def test_a_logs_name_comes_from_the_unit_and_role_and_never_leaves_its_directory
 def test_nothing_outside_the_run_directory_is_written(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    log = AgentLog.in_run(run_dir, "unit", "apply", ())
+    log = AgentLog.in_run(run_dir, "unit", "apply")
     with log:
         for line in recorded():
             log("stdout", line)

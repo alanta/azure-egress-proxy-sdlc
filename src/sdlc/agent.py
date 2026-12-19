@@ -191,15 +191,14 @@ def run_in_sandbox(
     workspace: Path,
     command: list[str],
     token: str,
-    settings: dict[str, str] | None = None,
-    log: AgentLog | None = None,
+    settings: dict[str, str],
+    log: AgentLog,
 ) -> Ran:
     """Run the command in a sandbox of its own, so the proxy's log is this run's alone, and
     read the refusals once the proxy has stopped. `settings` are plain values the code chose
     (`sandbox.SETTINGS`). The agent's stream goes to `log`, which the caller opened, line by
     line, and the result's standard output is the stream's result line (`AgentLog.result`),
     or empty. Raises SandboxError when the sandbox can't be started or taken down."""
-    log = log or AgentLog()
     with sandbox.Sandbox() as box:
         if box.agent is None:
             raise SandboxError("the sandbox has no agent image")
@@ -212,7 +211,7 @@ def run_in_sandbox(
                 command,
                 token=token,
                 timeout=TIMEOUT,
-                settings=settings or {},
+                settings=settings,
                 sink=log,
             )
             result = replace(result, stdout=log.result)
@@ -586,7 +585,8 @@ def _attempt(
     # Every target's and derived target's line, for the files held to them (`footprint.held`).
     held_lines = target_lines([*unit["targets"], *derived], inventory, "")
     comments = versions([*unit["targets"], *derived])
-    log = log or AgentLog(tokens=tuple(tokens))
+    log = log or AgentLog()
+    log.tokens = tuple(tokens)
     try:
         with sandbox.workspace(checkout) as work:
             with log:  # opened before the agent starts, closed once it is done
