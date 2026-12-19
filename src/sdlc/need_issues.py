@@ -1,16 +1,18 @@
-"""An issue on the machine account's fork for each need, which mentions the maintainer
-(factory-visibility, design decision 8).
+"""An issue on the machine account's fork for each need that blocks until the maintainer
+acts, which mentions the maintainer (factory-visibility, design decision 8).
 
-Editing the status issue notifies no one, so each need (an escalation, or the release PR's CI
-awaiting approval) has its own issue on the fork, which mentions the maintainer (`MAINTAINER`,
-a fixed string), so GitHub notifies them. A need is known by a key hashed from its category and
-what it concerns, in the hidden marker its issue's body starts with. One is opened when no
-issue has the need's key, or when the last one was closed by the machine account; nothing is
-written while one is open; and none is opened again once someone else closed it, as the
-maintainer did. The factory closes its open need issues whose need is gone, but not one whose
-need this run couldn't establish (a unit left out without a result, or the release PR's CI not
-read): unknown is not gone. When the fork's issues, or who closed one, can't be read, no need
-issue is opened or closed (`not_done`).
+Editing the status issue notifies no one, so each blocking need (`BLOCKING`: a unit held for
+supply chain or spending, a guard setting that stops every push, or the release PR's CI awaiting
+approval) has its own issue on the fork, which mentions the maintainer (`MAINTAINER`, a fixed
+string), so GitHub notifies them. A review escalation blocks nothing: the release PR lists it
+under "Needs review" and the status issue lists it, and it gets no need issue. A need is known
+by a key hashed from its category and what it concerns, in the hidden marker its issue's body
+starts with. One is opened when no issue has the need's key, or when the last one was closed by
+the machine account; nothing is written while one is open; and none is opened again once someone
+else closed it, as the maintainer did. The factory closes its open need issues whose need is
+gone or doesn't block, but not one whose need this run couldn't establish (a unit left out
+without a result, or the release PR's CI not read): unknown is not gone. When the fork's issues,
+or who closed one, can't be read, no need issue is opened or closed (`not_done`).
 
 A title and body are public. They are rendered from enumerated fields with fixed text: names
 through `report.text`, a guard setting by its name only when that is words, and nothing of an
@@ -40,6 +42,9 @@ CATEGORIES = {
     "spending": "Spending: the agent's work on {name} is held for spending",
     "approval": "Approval: the release PR's CI awaits the maintainer's approval: {name}",
 }
+# The categories of a need that blocks until the maintainer acts, the only ones that get a need
+# issue. A review issue an earlier run opened is still recognised, so it is closed as gone.
+BLOCKING = ("supply_chain", "permissions", "spending", "approval")
 # A need issue's title, `Needs you: <category>, <what it concerns>`.
 TITLE_CATEGORIES = {c: c.replace("_", " ") for c in CATEGORIES} | {
     "approval": "approval of CI on the release PR"
@@ -96,6 +101,11 @@ def needs_of(record: dict[str, Any]) -> list[Need]:
     for need in found:
         once.setdefault(need.key, need)
     return list(once.values())
+
+
+def blocking_needs(record: dict[str, Any]) -> list[Need]:
+    """The record's needs that block until the maintainer acts, which get a need issue."""
+    return [need for need in needs_of(record) if need.category in BLOCKING]
 
 
 def awaits_approval(ci_record: dict[str, Any] | None) -> bool:
@@ -187,17 +197,17 @@ def keep(
     send: issues.Send,
     hide: tuple[str, ...],
 ) -> dict[str, Any]:
-    """The record's `needs`, after opening an issue on the fork for each new need and closing
-    the factory's own whose need is gone, each linking the status issue `status` when there is
-    one. Every read comes before the first write: when one fails, nothing is written
-    (`not_done`). A write that fails stops the rest (`failed`), and the needs done so far are
-    recorded."""
+    """The record's `needs`, after opening an issue on the fork for each new blocking need and
+    closing the factory's own whose need is gone or no longer blocks, each linking the status
+    issue `status` when there is one. Every read comes before the first write: when one fails,
+    nothing is written (`not_done`). A write that fails stops the rest (`failed`), and the
+    needs done so far are recorded."""
     fork, account = record["fork"]["repository"], record["fork"]["account"]
     subject = record["subject"]["repository"]
     try:
         found = _found(fork, account, token, send)
         ours = partial(issues.closed_by, fork, account=account, token=token, send=send)
-        steps = _plan(needs_of(record), found, ours, _unsettled(record))
+        steps = _plan(blocking_needs(record), found, ours, _unsettled(record))
     except Exception as error:
         return issues.not_kept(error, hide) | {"needs": []}
     done: list[dict[str, Any]] = []
@@ -233,7 +243,7 @@ def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
     """Whether this run couldn't establish if an issue's need is gone: one of a unit left out
     without a result, or of approval when the release PR's CI wasn't read."""
     units = [u["name"] for u in record["units"] if u["outcome"] in UNSETTLED]
-    keys = {Need(c, {"unit": u}).key for u in units for c in CATEGORIES}
+    keys = {Need(c, {"unit": u}).key for u in units for c in BLOCKING}
     release = record["release_pr"]
     ci_record = release.get("ci")
     unread = release["action"] == "failed" or (

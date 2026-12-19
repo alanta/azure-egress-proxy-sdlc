@@ -538,7 +538,7 @@
         "state",
         "needs"
       ],
-      "description": "The issues on the fork that tell the maintainer about each new need (factory-visibility, design decision 8).",
+      "description": "The issues on the fork that tell the maintainer about each new need that blocks until they act (factory-visibility, design decision 8).",
       "properties": {
         "state": {
           "enum": [

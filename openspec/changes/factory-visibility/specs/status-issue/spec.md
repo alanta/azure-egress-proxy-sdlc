@@ -1,6 +1,6 @@
 ## Purpose
 
-Gives the subject's maintainer one place on GitHub, kept current by the machine account each run, that says what the factory last did, where the release PR stands, and what needs them, and a notification for each new need.
+Gives the subject's maintainer one place on GitHub, kept current by the machine account each run, that says what the factory last did, where the release PR stands, and what needs them, and a notification for each new need that blocks until they act.
 
 ## ADDED Requirements
 
@@ -98,14 +98,19 @@ The prepare record SHALL say what the run did with the status issue: opened, upd
 - **WHEN** a prepare runs with `--no-status-issue`
 - **THEN** no issue is read or written, and the record says the issues were skipped
 
-### Requirement: Tell the maintainer about each new need with an issue on the fork
+### Requirement: Tell the maintainer about each new blocking need with an issue on the fork
 
-For each need of the run, an escalation or the release PR's CI awaiting approval, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone. The title and body SHALL be built only from enumerated fields with fixed text, names sanitised as for a PR body, and the maintainer's mention SHALL be a fixed string from the system's configuration; no free text of the record and no upstream text SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
+For each need of the run that blocks until the maintainer acts, a unit held for supply chain or spending, a guard setting that stops every push, or the release PR's CI awaiting approval, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from enumerated fields with fixed text, names sanitised as for a PR body, and the maintainer's mention SHALL be a fixed string from the system's configuration; no free text of the record and no upstream text SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
 
 #### Scenario: A new escalation
 
 - **WHEN** a run raises a permissions escalation for a guard setting that no earlier run raised
 - **THEN** one issue is opened on the fork that mentions the maintainer and names the category and the setting, and the status issue links it
+
+#### Scenario: A review escalation
+
+- **WHEN** a run raises a review escalation for an integrated unit
+- **THEN** no need issue is opened for it, the status issue lists it, and an open need issue an earlier run opened for it is closed
 
 #### Scenario: The same need in the next run
 

@@ -34,29 +34,31 @@ def need_marker(category, concerns):
     return need_issues.MARKER.format(category=category, key=need.key) + "\nbody"
 
 
+REFUSED = "Supply chain: the sandbox's proxy refused a host the work on go-proxy asked for"
+HELD = {"category": "supply_chain", "reason": "r", "evidence": ["e"], "holds": "unit"}
 REVIEW = {"category": "review", "reason": "r", "evidence": ["e"], "holds": "nothing"}
 
 
 @pytest.fixture
 def one_need(calm):
-    calm["escalations"] = [REVIEW | {"concerns": {"unit": "go-proxy"}}]
+    calm["escalations"] = [HELD | {"concerns": {"unit": "go-proxy"}}]
     return calm
 
 
 def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
     github = FakeIssues()
     kept = status_issue.keep(one_need, TOKEN, send=github)
-    key = need_issues.Need("review", {"unit": "go-proxy"}).key
+    key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"] == {
         "state": "done",
-        "needs": [{"key": key, "category": "review", "issue": 1, "action": "opened"}],
+        "needs": [{"key": key, "category": "supply_chain", "issue": 1, "action": "opened"}],
     }
     [(method, _, issue)] = github.writes(FORK)
     assert method == "POST"
-    assert issue["title"] == "Needs you: review, go-proxy"
-    assert issue["body"].startswith(f"<!-- sdlc-need: review {key} -->\n@alanta, ")
+    assert issue["title"] == "Needs you: supply chain, go-proxy"
+    assert issue["body"].startswith(f"<!-- sdlc-need: supply_chain {key} -->\n@alanta, ")
     assert re.findall(r"@[\w-]+", issue["body"]) == ["@alanta"]
-    assert "Review: go-proxy needs review before it is released" in issue["body"]
+    assert REFUSED in issue["body"]
     # On the first run, the status issue is opened first, so the need links it, and then gets
     # the need's link.
     assert f"https://github.com/{SUBJECT}/issues/1" in issue["body"]
@@ -68,7 +70,7 @@ def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
 
 def test_the_same_need_with_its_issue_open_writes_nothing(one_need):
     github = FakeIssues()
-    github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
+    github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["open"]
     assert github.writes(FORK) == []
@@ -76,11 +78,11 @@ def test_the_same_need_with_its_issue_open_writes_nothing(one_need):
 
 def test_a_need_that_is_gone_has_its_issue_closed_by_the_factory(calm):
     github = FakeIssues()
-    gone = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
+    gone = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
     kept = status_issue.keep(calm, TOKEN, send=github)
-    key = need_issues.Need("review", {"unit": "go-proxy"}).key
+    key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"]["needs"] == [
-        {"key": key, "category": "review", "issue": gone, "action": "closed"}
+        {"key": key, "category": "supply_chain", "issue": gone, "action": "closed"}
     ]
     [(method, url, payload)] = github.writes(FORK)
     assert (method, url) == ("PATCH", f"{API}/repos/{FORK}/issues/{gone}")
@@ -89,7 +91,7 @@ def test_a_need_that_is_gone_has_its_issue_closed_by_the_factory(calm):
 
 def test_a_need_the_maintainer_closed_isnt_opened_again(one_need):
     github = FakeIssues()
-    marker = need_marker("review", {"unit": "go-proxy"})
+    marker = need_marker("supply_chain", {"unit": "go-proxy"})
     closed = github.add(FORK, body=marker, state="closed", closer="alanta")
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [
@@ -98,12 +100,12 @@ def test_a_need_the_maintainer_closed_isnt_opened_again(one_need):
     assert github.writes(FORK) == []
     # The status issue still lists it, with its issue.
     body = github.issues[SUBJECT][1]["body"]
-    assert "- Review: go-proxy needs review before it is released, [" in body
+    assert f"- {REFUSED}, [" in body
 
 
 def test_a_need_the_factory_closed_is_opened_again_when_it_comes_back(one_need):
     github = FakeIssues()
-    marker = need_marker("review", {"unit": "go-proxy"})
+    marker = need_marker("supply_chain", {"unit": "go-proxy"})
     github.add(FORK, body=marker, state="closed", closer=ACCOUNT)
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("opened", 2)]
@@ -111,8 +113,10 @@ def test_a_need_the_factory_closed_is_opened_again_when_it_comes_back(one_need):
 
 def test_another_authors_issue_with_the_marker_is_ignored(one_need):
     github = FakeIssues()
-    copied = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}), login="someone")
-    stale = github.add(FORK, body=need_marker("review", {"unit": "x"}), login="someone")
+    copied = github.add(
+        FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), login="someone"
+    )
+    stale = github.add(FORK, body=need_marker("supply_chain", {"unit": "x"}), login="someone")
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["opened"]
     assert [c[0] for c in github.writes(FORK)] == ["POST"]
@@ -121,7 +125,7 @@ def test_another_authors_issue_with_the_marker_is_ignored(one_need):
 
 def test_a_listing_failure_opens_and_closes_nothing(one_need):
     github = FakeIssues()
-    github.add(FORK, body=need_marker("review", {"unit": "gone"}))
+    github.add(FORK, body=need_marker("supply_chain", {"unit": "gone"}))
     github.fail["GET", f"/repos/{FORK}/issues"] = Response(
         410, {}, json.dumps({"message": "Issues are disabled for this repo"}).encode()
     )
@@ -136,8 +140,10 @@ def test_a_listing_failure_opens_and_closes_nothing(one_need):
 
 def test_a_closer_that_cant_be_read_writes_nothing(one_need):
     github = FakeIssues()
-    one_need["escalations"].append(REVIEW | {"concerns": {"unit": "new"}})
-    closed = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}), state="closed")
+    one_need["escalations"].append(HELD | {"concerns": {"unit": "new"}})
+    closed = github.add(
+        FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), state="closed"
+    )
     github.fail["GET", f"/repos/{FORK}/issues/{closed}"] = Response(502, {}, b"{}")
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert kept["needs"]["state"] == "not_done"
@@ -146,8 +152,8 @@ def test_a_closer_that_cant_be_read_writes_nothing(one_need):
 
 def test_a_write_that_fails_records_the_needs_done_so_far(one_need):
     github = FakeIssues()
-    github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
-    gone = github.add(FORK, body=need_marker("review", {"unit": "gone"}))
+    github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
+    gone = github.add(FORK, body=need_marker("supply_chain", {"unit": "gone"}))
     github.fail["PATCH", f"/repos/{FORK}/issues/{gone}"] = Response(
         403, {}, json.dumps({"message": f"no {TOKEN}"}).encode()
     )
@@ -159,7 +165,7 @@ def test_a_write_that_fails_records_the_needs_done_so_far(one_need):
 
 
 def test_a_name_in_a_need_is_neutralised(calm):
-    need = need_issues.Need("review", {"unit": "x @someone #12 --> y"})
+    need = need_issues.Need("supply_chain", {"unit": "x @someone #12 --> y"})
     title = need_issues.title(need)
     body = need_issues.body(need, SUBJECT, 3)
     assert "@" not in title and "#" not in title
@@ -227,9 +233,9 @@ def test_a_failed_release_pr_keeps_an_approval_issue_open(calm):
 
 def test_duplicate_issues_of_a_key_are_closed_and_recorded_once(one_need):
     github = FakeIssues()
-    older = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
-    newer = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
-    gone = [github.add(FORK, body=need_marker("review", {"unit": "gone"})) for _ in range(2)]
+    older = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
+    newer = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
+    gone = [github.add(FORK, body=need_marker("supply_chain", {"unit": "gone"})) for _ in range(2)]
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [
         ("open", newer),
@@ -251,14 +257,14 @@ def test_a_status_issue_that_cant_be_written_keeps_the_needs(one_need):
 
 def test_a_closer_github_doesnt_name_is_not_the_factory(one_need):
     github = FakeIssues()
-    github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}), state="closed")
+    github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), state="closed")
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["closed_by_maintainer"]
 
 
 def test_the_factorys_login_is_matched_in_any_case(one_need):
     github = FakeIssues()
-    marker = need_marker("review", {"unit": "go-proxy"})
+    marker = need_marker("supply_chain", {"unit": "go-proxy"})
     github.add(FORK, body=marker, state="closed", closer=ACCOUNT.title())
     kept = status_issue.keep(one_need, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["opened"]
@@ -266,7 +272,9 @@ def test_the_factorys_login_is_matched_in_any_case(one_need):
 
 def test_an_answer_that_doesnt_say_the_issue_is_closed_writes_nothing(one_need):
     github = FakeIssues()
-    closed = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}), state="closed")
+    closed = github.add(
+        FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), state="closed"
+    )
     github.fail["GET", f"/repos/{FORK}/issues/{closed}"] = Response(
         200, {}, json.dumps({"number": closed, "state": "open"}).encode()
     )
@@ -275,5 +283,69 @@ def test_an_answer_that_doesnt_say_the_issue_is_closed_writes_nothing(one_need):
 
 
 def test_a_title_keeps_a_modules_slashes():
-    need = need_issues.Need("review", {"unit": "go-golang.org/x/net"})
-    assert need_issues.title(need) == "Needs you: review, go-golang.org/x/net"
+    need = need_issues.Need("supply_chain", {"unit": "go-golang.org/x/net"})
+    assert need_issues.title(need) == "Needs you: supply chain, go-golang.org/x/net"
+
+
+def test_a_review_escalation_opens_no_need_issue(calm):
+    calm["escalations"] = [REVIEW | {"concerns": {"unit": "go-proxy"}}]
+    github = FakeIssues()
+    kept = status_issue.keep(calm, TOKEN, send=github)
+    assert kept["needs"] == {"state": "done", "needs": []}
+    assert github.writes(FORK) == []
+    # It still is a need, which the status issue lists.
+    [need] = need_issues.needs_of(calm)
+    assert need.category == "review" and need_issues.blocking_needs(calm) == []
+
+
+@pytest.mark.parametrize(
+    ("category", "concerns", "holds"),
+    [
+        ("supply_chain", {"unit": "go-proxy"}, "unit"),
+        ("permissions", {"setting": "Actions permissions"}, "pushes"),
+        ("spending", {"unit": "go-proxy"}, "unit"),
+    ],
+)
+def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns, holds):
+    escalation = {"category": category, "concerns": concerns, "holds": holds}
+    calm["escalations"] = [escalation | {"reason": "r", "evidence": ["e"]}]
+    github = FakeIssues()
+    kept = status_issue.keep(calm, TOKEN, send=github)
+    key = need_issues.Need(category, concerns).key
+    assert kept["needs"]["needs"] == [
+        {"key": key, "category": category, "issue": 1, "action": "opened"}
+    ]
+    [(method, _, issue)] = github.writes(FORK)
+    assert method == "POST" and issue["body"].startswith(f"<!-- sdlc-need: {category} {key} -->")
+
+
+def test_ci_awaiting_approval_opens_one_need_issue(calm):
+    calm["release_pr"]["ci"] = {"state": "pending", "awaiting_approval": True}
+    github = FakeIssues()
+    kept = status_issue.keep(calm, TOKEN, send=github)
+    assert [(n["category"], n["action"]) for n in kept["needs"]["needs"]] == [
+        ("approval", "opened")
+    ]
+    assert len(github.writes(FORK)) == 1
+
+
+def test_an_open_issue_for_a_review_escalation_is_closed(calm):
+    calm["escalations"] = [REVIEW | {"concerns": {"unit": "go-proxy"}}]
+    github = FakeIssues()
+    stale = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
+    kept = status_issue.keep(calm, TOKEN, send=github)
+    key = need_issues.Need("review", {"unit": "go-proxy"}).key
+    assert kept["needs"]["needs"] == [
+        {"key": key, "category": "review", "issue": stale, "action": "closed"}
+    ]
+    [(method, url, payload)] = github.writes(FORK)
+    assert (method, url) == ("PATCH", f"{API}/repos/{FORK}/issues/{stale}")
+    assert payload == {"state": "closed", "state_reason": "completed"}
+
+
+def test_an_open_review_issue_of_a_deferred_unit_is_closed(calm):
+    github = FakeIssues()
+    stale = github.add(FORK, body=need_marker("review", {"unit": "dotnet-major"}))
+    assert next(u for u in calm["units"] if u["name"] == "dotnet-major")["outcome"] == "deferred"
+    kept = status_issue.keep(calm, TOKEN, send=github)
+    assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("closed", stale)]

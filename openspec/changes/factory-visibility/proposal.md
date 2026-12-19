@@ -17,7 +17,7 @@ The project now builds a thin real loop first and lets runs show what to add (AG
 - **Live progress.** A prepare prints one line per step to standard error, `HH:MM:SSZ <unit>: <what>`, and appends it to `progress.log` in the run directory, tokens redacted and control characters removed. Standard output is unchanged.
 - **The agent's console log.** Claude Code runs with stream output, read line by line. Each agent run writes a readable `.log` in the run directory that `tail -f` follows, redacted and stripped of control sequences, and the record counts its tool calls by tool. The result is still read only from the stream's final result event, against the same strict schema.
 - **A status issue on the subject.** At the end of each prepare, the machine account keeps one issue current: the last run, the release PR's state, and what needs the maintainer, rendered only from enumerated fields of the record. A status issue the maintainer closed is left closed. `--no-status-issue` skips it for a run.
-- **An issue on the fork per new need.** When something new needs the maintainer, such as a new escalation, the factory opens one issue on its fork that mentions the maintainer, so GitHub notifies them; one per need, never reopened or recreated while one is open or the maintainer closed it, and closed by the factory when the need is gone. The status issue links it.
+- **An issue on the fork per new blocking need.** When something new blocks until the maintainer acts, such as a unit held for supply chain or the release PR's CI awaiting approval, the factory opens one issue on its fork that mentions the maintainer, so GitHub notifies them; one per need, never reopened or recreated while one is open or the maintainer closed it, and closed by the factory when the need is gone. The status issue links it.
 - **Prepare record v3 with one owner.** The new version gets one module that owns its schema, its validator and the helpers the builder and report use. v1 and v2 are frozen for reading, and the import cycle between them goes.
 
 ### Deferred
@@ -39,7 +39,7 @@ Each of these was in the earlier plan; none is needed for the loop above, and a 
 ### New Capabilities
 
 - `run-progress`: what a prepare shows while it runs, on the terminal and in files in its run directory, the agent's work included.
-- `status-issue`: the issue on the subject that the machine account keeps current with each run's state, and the issues on the fork that tell the maintainer about each new need.
+- `status-issue`: the issue on the subject that the machine account keeps current with each run's state, and the issues on the fork that tell the maintainer about each new need that blocks until they act.
 
 ### Modified Capabilities
 
