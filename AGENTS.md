@@ -26,12 +26,17 @@ This repository holds an SDLC system that keeps [`alanta/azure-egress-proxy`](ht
 
 ## Code quality
 
+- **Sizes are indicators, not targets.** `scripts/ci/check-code-size.py` is a tripwire that asks for a reason: a module over 600 lines or a function over 60 lines fails CI unless `scripts/ci/code-size-baseline.json` lists it with a `why`. An exception with a sound `why` is fine. Edit the baseline by hand; an entry may not grow past its size, and one that now fits is removed.
+- **Split by meaning, not by number.** An extracted function names a concept you'd use when talking about the domain: a decision, a step, a rule. Never extract only to lower a measurement.
+- **A long function that reads top to bottom as a sequence of steps is fine.** Splitting it so a reader jumps around makes it worse.
+- **Prefer fewer, deeper functions and modules,** a simple interface with real work behind it. Helpers that only pass arguments on are a smell.
+- **A long argument list usually means a missing concept,** such as a dataclass, not a reason to split.
 - **Find the existing home first,** in [docs/code-map.md](docs/code-map.md), and extend it rather than copy. One owner per decision.
-- **Replacing behaviour deletes the old path in the same change.**
-- **Size budget:** a module over 600 lines or a function over 60 lines is split in the same change, or the PR says why not. `scripts/ci/check-code-size.py` enforces it in CI for `src/sdlc`, against `scripts/ci/code-size-baseline.json`. A listed item may shrink but not grow, and an entry that now fits is removed. Edit the baseline by hand.
-- **The code map is updated in the same change that adds or moves a module.**
+- **Replacing behaviour deletes the old path in the same change.** The code map is updated in the same change that adds or moves a module.
 - **No gate or code branch that no run or test exercises.**
-- **Reviews check structure too:** duplication, dead code, module growth, and whether the code map still holds.
+- **No drive-by metric cleanup.** Fix structure only where the change already works. Larger restructuring is its own change, which the maintainer chooses.
+- **Reviews ask "is this easier to understand and change?",** not "did the numbers go down?". They check duplication, dead code, module growth, the code map, and shallow helpers (`_helper`, `_do_x_2`, single-use functions that don't name a concept, pass-through chains).
+- **Complexity metrics are input for periodic architecture reviews, not a per-PR gate.**
 
 ## Tech and commands
 

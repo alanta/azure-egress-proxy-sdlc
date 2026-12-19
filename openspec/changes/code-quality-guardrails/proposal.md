@@ -7,7 +7,7 @@ Modules and functions in `src/sdlc` have grown large (`check.py`, `agent.py` and
 ## What Changes
 
 - AGENTS.md gets a "Code quality" section, and the per-task review covers structure as well as bugs.
-- `scripts/ci/check-code-size.py` fails CI when a module exceeds 600 lines or a function 60 lines, against a hand-edited baseline of today's exceeders that may only shrink.
+- `scripts/ci/check-code-size.py` fails CI when a module exceeds 600 lines or a function 60 lines, against a hand-edited baseline in which each exceeder carries a reason.
 - The check runs as a step of the existing lint job.
 
 ## Capabilities

@@ -6,9 +6,11 @@ function's size is its whole span, from `def` (or its first decorator) to its la
 line; a nested def counts toward the outer function and is also checked on its own.
 
 scripts/ci/code-size-baseline.json lists what is over budget today, with its size.
-A listed item may shrink but not grow. A new item over budget fails. A listed item that
-now fits fails too: remove it, so the baseline only tightens. Edit the baseline by hand
-and have it reviewed.
+Every entry has a non-empty `why`. Sizes are indicators, not targets: an exceeder passes
+once it is listed with a `why`, which makes the exception visible in a reviewed diff. A
+listed item may shrink but not grow past its recorded size (to grow, update the size and
+the why). An exceeder that is not listed fails. A listed item that now fits fails too:
+remove it, so the baseline only tightens. Edit the baseline by hand.
 """
 
 from __future__ import annotations
@@ -58,22 +60,27 @@ def _walk(node: ast.AST, rel: str, prefix: str, over: dict[str, tuple[int, int]]
             _walk(child, rel, prefix, over)
 
 
-def check(over: dict[str, tuple[int, int]], baseline: dict[str, int]) -> list[str]:
+def check(over: dict[str, tuple[int, int]], baseline: dict[str, dict]) -> list[str]:
     problems = []
+    for key, entry in sorted(baseline.items()):
+        why = entry.get("why") if isinstance(entry, dict) else None
+        if not isinstance(why, str) or not why.strip():
+            problems.append(f"{key}: baseline entry needs a non-empty why")
     for key, (size, limit) in sorted(over.items()):
-        if key not in baseline:
+        entry = baseline.get(key)
+        if not isinstance(entry, dict) or not isinstance(entry.get("size"), int):
             problems.append(
-                f"{key}: {size} lines, over the budget of {limit}; split it or justify it in the PR"
+                f"{key}: {size} lines, over the budget of {limit}; "
+                f"split it by meaning, or add it to {BASELINE} with a why"
             )
-        elif size > baseline[key]:
+        elif size > entry["size"]:
             problems.append(
-                f"{key}: grew from {baseline[key]} to {size} lines, may only shrink (limit {limit})"
+                f"{key}: grew from {entry['size']} to {size} lines (limit {limit}); "
+                f"split it by meaning, or update its size and why in {BASELINE}"
             )
-    for key, was in sorted(baseline.items()):
+    for key in sorted(baseline):
         if key not in over:
-            problems.append(
-                f"{key}: gone or within budget (baseline said {was}); remove it from {BASELINE}"
-            )
+            problems.append(f"{key}: gone or within budget; remove it from {BASELINE}")
     return problems
 
 

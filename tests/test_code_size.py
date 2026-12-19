@@ -20,7 +20,8 @@ def _repo(tmp_path: Path, source: str, baseline: dict[str, int]) -> Path:
     (tmp_path / "src" / "sdlc").mkdir(parents=True)
     (tmp_path / "src" / "sdlc" / "mod.py").write_text(source)
     (tmp_path / "scripts" / "ci").mkdir(parents=True)
-    (tmp_path / size.BASELINE).write_text(json.dumps(baseline))
+    entries = {k: {"size": v, "why": "reads as one sequence"} for k, v in baseline.items()}
+    (tmp_path / size.BASELINE).write_text(json.dumps(entries))
     return tmp_path
 
 
@@ -38,7 +39,7 @@ def test_new_function_over_budget_fails(tmp_path, capsys):
     root = _repo(tmp_path, _func("big", 61), {})
     code, out = _run(root, capsys)
     assert code == 1
-    assert "src/sdlc/mod.py::big: 61 lines" in out
+    assert "src/sdlc/mod.py::big: 61 lines" in out and "with a why" in out
 
 
 def test_new_module_over_budget_fails(tmp_path, capsys):
@@ -87,3 +88,16 @@ def test_nested_def_counts_for_outer_and_itself(tmp_path, capsys):
 def test_decorator_counts_toward_size(tmp_path, capsys):
     root = _repo(tmp_path, "@deco\n" + _func("f", 60), {})
     assert "mod.py::f: 61 lines" in _run(root, capsys)[1]
+
+
+def test_baseline_entry_without_why_fails(tmp_path, capsys):
+    root = _repo(tmp_path, _func("big", 70), {"src/sdlc/mod.py::big": 70})
+    path = root / size.BASELINE
+    for bad in ({"size": 70}, {"size": 70, "why": "  "}):
+        path.write_text(json.dumps({"src/sdlc/mod.py::big": bad}))
+        code, out = _run(root, capsys)
+        assert code == 1 and "needs a non-empty why" in out
+
+
+def test_new_exceeder_passes_once_listed_with_why(tmp_path, capsys):
+    assert _run(_repo(tmp_path, _func("big", 70), {"src/sdlc/mod.py::big": 70}), capsys)[0] == 0
