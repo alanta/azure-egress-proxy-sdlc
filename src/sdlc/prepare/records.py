@@ -114,19 +114,27 @@ def record(
         "tools": tools(run),
         "verification_policy": policy_source(run.verification_policy),
         "units": units,
-        "integration": integration,
-        "release_pr": run.release_pr
+        "integration": _without_stages(integration),
+        "release_pr": run.this_pass.release_pr
         or {"action": "none", "reason": "This run didn't get as far as the release PR."},
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
     }
 
 
+def _without_stages(integration: dict[str, Any]) -> dict[str, Any]:
+    """The integration as record v2 holds it: without the stage states, which it has no place
+    for."""
+    judged = integration["releasable"]
+    return integration | {"releasable": {k: v for k, v in judged.items() if k != "stages"}}
+
+
 def _fork_record(run: Run) -> dict[str, Any]:
     """The fork as the record lists it, with the commit identity once the guard read it."""
     fork: dict[str, Any] = {"account": run.fork.account, "repository": run.fork.repository}
-    if run._identity is not None:
-        fork["commit_identity"] = {"name": run._identity[0], "email": run._identity[1]}
+    identity = run.this_pass.identity
+    if identity is not None:
+        fork["commit_identity"] = {"name": identity[0], "email": identity[1]}
     return fork
 
 

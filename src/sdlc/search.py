@@ -74,7 +74,7 @@ def result(
     and passes; another app's check may report later, so its absence leaves the prefix
     untested."""
     runs = read["check_runs"]
-    if read["state"] == "unknown" and not runs and ci.NO_RUNS not in read.get("reason", ""):
+    if read["state"] == "unknown" and not runs and not ci.not_started(read):
         return UNKNOWN  # its CI couldn't be read
     named = {r["name"]: r for r in runs if r["name"] in failing}
     if any(r["conclusion"] in FAILED for r in named.values()):

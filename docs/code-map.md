@@ -12,14 +12,14 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 ## Prepare: `sdlc prepare`
 
 - `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it.
-- `prepare/run` — `Run`, what a run works with (fork, tokens, budget, identity), and `_State`, the integration as it is built.
+- `prepare/run` — `Run`, what a run works with (fork, tokens, budget), `Pass`, what one pass of it reads (the fork, its guard, the identity, the release PR), and `_State`, the integration as it is built.
 - `prepare/reasons` — outcomes, reasons and limits.
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
 - `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
 - `integration_branch` — `sdlc/integration`: trailers, reading it back as groups, stamping, and `reusable`, whether a found group may be reused. `branch` — a step's trailers. `marker` — the marker on `sdlc/<unit>`.
-- `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable`. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
+- `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable` with the state of each stage. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
@@ -30,7 +30,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - Whether a found group is kept, carried or built again: `prepare/run.py` (`_State.keepable`, `carriable`) and `integration_branch.reusable`.
 - Commit identity: `prepare/run.py` (`Run.identity`), `subject.commit_as`, and `branch.IDENTITY` for the placeholder.
 - What may be pushed, and where: `deliver.guard`, `fork_guard`.
-- Why the integration isn't releasable: `prepare/fork.py` (`releasable`).
+- Why the integration isn't releasable, and the state of each stage: `prepare/fork.py` (`releasable`, `ci_stage`).
 - Spending and the agent's budget: `prepare/run.py` (`Run.spend`, `counted_runner`) and `prepare/reasons.py`.
 - A field of the prepare record: `src/sdlc/schemas/prepare-record.v2.json`, then `prepare/records.py` and `prepare_record_v2.py`.
 

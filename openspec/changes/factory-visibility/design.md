@@ -63,7 +63,7 @@ Constraints from AGENTS.md and ADR-0002 apply throughout: this repository is pub
 - `stage`: `unit` (a unit on the branch), `push`, `ci` (the fork's CI on the tip), `dry_run`, or `release_ci` (the release PR's CI on the subject, for the same tip);
 - `state`: `passed`, `pending`, `not_started`, `failed`, `unknown`, or `not_needed`; `release_ci` also says when it awaits approval.
 
-The text of `waits_for` is derived from `stages` and the record fields it reads today, so the report doesn't change. The mapping is one table in `prepare/fork.py`: for instance a CI that failed only on pre-existing checks is `passed` for releasing, as today; a dry run that passed on another commit or built nothing is `unknown`; a push that wasn't needed is `not_needed`. The record keeps `stages` under `integration.releasable` (decision 6). `follow` decides from `stages` only, never from text.
+The text of `waits_for` is derived from `stages` and the record fields it reads today, so the report doesn't change. The mapping is one table in `prepare/fork.py`: for instance a CI that failed only on pre-existing checks is `failed`, since it blocks the release and the dry run is never dispatched; a dry run that passed on another commit or built nothing is `unknown`, and one not started is `pending`, waiting on the stages before it; a push that wasn't needed is `not_needed`, and one not attempted is `unknown` while the guard is, else `failed`; CI not read on the tip is `pending` when the tip or `sdlc/base` was pushed this pass, else `unknown`. The record keeps `stages` under `integration.releasable` (decision 6). `follow` decides from `stages` only, never from text.
 
 ### 3. `Run` separates the whole run from one pass
 
