@@ -1,0 +1,35 @@
+## ADDED Requirements
+
+### Requirement: Follow the integration through GitHub's stages in one run
+
+With `--follow`, a prepare SHALL run its pass again on the same checkout and scan record while a stage of the integration waits on GitHub, and SHALL stop when the release PR is opened, updated or kept, when a stage has failed or is unknown, when an unexpected error stopped a unit or the release PR, when nothing waits and there is no release PR, or when its time limit passes. It SHALL decide from the stage states of the integration's releasability (the unit, the push, the fork's CI, the release dry run and the release PR's CI, each passed, pending, not started, failed, unknown or not needed), never from their text. CI on the fork that hasn't started SHALL count as pending only for a set time after the pass that first saw it on that tip, and as unknown after that. Spending and the agent limit SHALL count over the whole run. Each pass SHALL confirm the fork's guard as a run does. The run SHALL write one record, from its last pass, saying how many passes it made, why it stopped and on which stage. Without `--follow`, a prepare SHALL make one pass, as before.
+
+#### Scenario: From a push to the release PR
+
+- **WHEN** a followed run pushes the integration, the fork's CI then passes, and the release dry run it dispatches passes
+- **THEN** the run waits between passes, dispatches the dry run once, opens the release PR, and stops, with a record that says it stopped on the release PR after its passes
+
+#### Scenario: CI fails on the fork
+
+- **WHEN** in a followed run the fork's CI on the tip fails, and the pass's repair or search ends with the failure still there
+- **THEN** the run stops after that pass, and the record names the CI stage as failed
+
+#### Scenario: CI never starts
+
+- **WHEN** no check run appears on the pushed tip within the start limit
+- **THEN** the run stops, and the record names the CI stage as unknown
+
+#### Scenario: The time limit passes
+
+- **WHEN** the dry run is still pending at the followed run's time limit
+- **THEN** the run stops, writes its record with the dry run pending, and the next run reads it again
+
+#### Scenario: Spending in a later pass
+
+- **WHEN** the first pass spent $4 of the $5 cap on the agent, and a later pass needs an integration repair
+- **THEN** the repair gets at most what is left of the run's cap
+
+#### Scenario: Without --follow
+
+- **WHEN** a prepare runs without `--follow` and the fork's CI is pending
+- **THEN** it makes one pass and writes its record with CI pending, as before
