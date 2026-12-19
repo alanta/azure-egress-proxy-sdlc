@@ -51,6 +51,8 @@ python3 scripts/dev/pyright-worktrees.py   # after creating or removing a worktr
 python3 scripts/ci/check-code-size.py   # size budget against scripts/ci/code-size-baseline.json
 ```
 
+Claude Code's Python code intelligence, type errors after each edit and code navigation, comes from the `pyright-lsp` plugin that `.claude/settings.json` enables. It needs `pyright-langserver` on the `PATH` (`npm install -g pyright`).
+
 Where things live in `src/sdlc`: [docs/code-map.md](docs/code-map.md). How to run a scan and read its output: [docs/running-a-scan.md](docs/running-a-scan.md). Containers run under docker by default; set `SDLC_CONTAINER_RUNTIME=podman` for podman. How to run a prepare, which integrates the updates on the machine account's fork and opens one release PR: [docs/running-a-prepare.md](docs/running-a-prepare.md).
 
 Pitfalls already solved in the Renovate integration (see the comments in `src/sdlc/renovate.py` and `src/sdlc/config/scan.renovate.json5`):
