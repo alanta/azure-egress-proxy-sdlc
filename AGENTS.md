@@ -24,6 +24,15 @@ This repository holds an SDLC system that keeps [`alanta/azure-egress-proxy`](ht
   - Keep decisions out of tool-specific semantics, so that a tool can be replaced.
 - **Pin and record every tool.** External tools run in containers pinned by digest, and the record names each version.
 
+## Code quality
+
+- **Find the existing home first,** in [docs/code-map.md](docs/code-map.md), and extend it rather than copy. One owner per decision.
+- **Replacing behaviour deletes the old path in the same change.**
+- **Size budget:** a module over 600 lines or a function over 60 lines is split in the same change, or the PR says why not. `scripts/ci/check-code-size.py` enforces it in CI for `src/sdlc`, against `scripts/ci/code-size-baseline.json`. A listed item may shrink but not grow, and an entry that now fits is removed. Edit the baseline by hand.
+- **The code map is updated in the same change that adds or moves a module.**
+- **No gate or code branch that no run or test exercises.**
+- **Reviews check structure too:** duplication, dead code, module growth, and whether the code map still holds.
+
 ## Tech and commands
 
 Python 3.12+ with [uv](https://docs.astral.sh/uv/). Use Python for new tooling, not TypeScript.
@@ -56,7 +65,7 @@ Pitfalls already solved in the Renovate integration (see the comments in `src/sd
 - **One branch per change**, stacked on the branch of the change it builds on if that hasn't merged yet. Commit at least once per task.
 - **Per task:**
   1. An implementation subagent, with the model chosen for that task (see "Working with the maintainer").
-  2. For any task that changes logic, a read-only review subagent.
+  2. For any task that changes logic, a read-only review subagent. It reviews structure as well as bugs (see "Code quality").
   3. Fixes for what the review found.
   4. Tick the task.
 - **End-to-end tasks run a real scan of the subject,** as [running-a-scan.md](docs/running-a-scan.md) describes. A surprise becomes a task or an issue, never a silent fix.
