@@ -273,11 +273,12 @@ def run_whole(
     follow=None,
     passes=None,
     progress=None,
+    directory=None,
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
     `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
     pass's, each pass's record, which must validate, added to `passes`. `progress` is the run's
-    reporter."""
+    reporter, and `directory` its run directory."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -304,6 +305,7 @@ def run_whole(
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
         **({"cap_usd": cap} if cap is not None else {}),
         **({"progress": progress} if progress is not None else {}),
+        directory=directory,
     )
     if runs is not None:
         runs.append(run)

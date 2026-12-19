@@ -309,7 +309,8 @@ def prepare_units(
         agent_units=agent_units,
         max_agent_units=max_agent_units,
     )
-    run.progress = Progress.of_run(records.record_path.parent, run.tokens())
+    run.directory = records.record_path.parent
+    run.progress = Progress.of_run(run.directory, run.tokens())
     revision = Revision(repository, ref, record["subject"]["commit"])
     with checkout(revision, history=True) as path:
         # Strictly, from the scanned commit or the trial file, before anything is applied.

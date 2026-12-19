@@ -18,6 +18,7 @@ from sdlc import (
     verify,
     verify_policy,
 )
+from sdlc.agent_log import AgentLog
 from sdlc.branch import _ok, canonical_reasons
 from sdlc.dependabot import get as http_get
 from sdlc.prepare.reasons import (
@@ -109,6 +110,8 @@ class Run:
     this_pass: Pass = field(default_factory=Pass)
     # Where each step is reported as it starts; nowhere by default.
     progress: Progress = field(default_factory=Progress)
+    # The run directory, where the agent's logs go; none without one.
+    directory: Path | None = None
     # The inventory of each commit changes are built on, by commit, made once.
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
     # Each go.mod read for the check, by module and version, read once.
@@ -139,12 +142,25 @@ class Run:
         workspace: Path,
         command: list[str],
         token: str,
-        settings: dict[str, str] | None = None,
+        settings: dict[str, str],
+        log: AgentLog,
     ) -> agent.Ran:
         """The agent's runner, counting the unit as given to the agent once it is called: a
         unit refused before then, such as for its prompt or a missing token, isn't."""
         self.given += 1
-        return self.agent_runner(workspace, command, token, settings or {})
+        return self.agent_runner(workspace, command, token, settings, log)
+
+    def start_agent(self, unit: str, role: str, what: str) -> AgentLog | None:
+        """The log of the agent's run for a unit in a role (`apply`, `repair` or
+        `integration-repair`), in the run directory, reporting `what` the agent does with the
+        log's path: None without a run directory, and the stream is read for its result and
+        tool calls only."""
+        if self.directory is None:
+            self.progress(what, unit)
+            return None
+        log = AgentLog.in_run(self.directory, unit, role, self.tokens())
+        self.progress(f"{what}; log {log.relative}", unit)
+        return log
 
     def closed_reader(self) -> closed.Reader:
         return closed.Reader(

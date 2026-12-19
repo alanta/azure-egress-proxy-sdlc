@@ -48,8 +48,10 @@ KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 
 # Step fields the trailer doesn't hold: whether this run took it, the files it changed, which
 # come from the commit itself, what the sandbox's proxy refused the agent, which is the agent's
-# text and stays in the run's record, and the budget this run gave the step.
-DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd")
+# text and stays in the run's record, the budget this run gave the step, and the agent's log
+# and tool calls of this run (factory-visibility, design decision 5): a step read back from a
+# branch is held to version 2's step, which has neither.
+DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd", "log", "tool_calls")
 
 # The system's own placeholder identity: no person's name or address. In a prepare run, only
 # two kinds of commit carry it: an applier's or the agent's step (`commit_step`,

@@ -1297,6 +1297,7 @@ def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
 
         def run(self, workspace, command, **kwargs):
             seen.update(kwargs)
+            return agent.Result(0, "", "")
 
         def refused_when_stopped(self):
             return []
@@ -1310,11 +1311,14 @@ def test_the_counted_runner_passes_the_settings_on():
     from types import SimpleNamespace
 
     from sdlc import prepare
+    from sdlc.agent_log import AgentLog
 
     seen = []
     run = SimpleNamespace(given=0, agent_runner=lambda *args: seen.append(args))
-    prepare.Run.counted_runner(run, Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})
-    assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})] and run.given == 1
+    log = AgentLog()
+    prepare.Run.counted_runner(run, Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log)
+    assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log)]
+    assert run.given == 1
 
 
 @pytest.mark.parametrize("name", ["apply", "repair"])

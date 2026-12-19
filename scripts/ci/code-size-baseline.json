@@ -1,11 +1,11 @@
 {
   "src/sdlc/agent.py": {
-    "size": 1476,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 1505,
+    "why": "existing before the budget; not yet reviewed; grew by passing the agent's stream to its log (factory-visibility, decision 5)"
   },
   "src/sdlc/agent.py::_attempt": {
-    "size": 120,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 126,
+    "why": "existing before the budget; not yet reviewed; grew by passing the agent's stream to its log (factory-visibility, decision 5) and recording its log and tool calls"
   },
   "src/sdlc/agent.py::_judge": {
     "size": 83,
@@ -40,8 +40,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 612,
-    "why": "the commands and their options in one place; grew by --follow and --follow-timeout and the run's progress reporter (factory-visibility), while the prepare record's writing moved to prepare/records.py"
+    "size": 613,
+    "why": "the commands and their options in one place; grew by --follow and --follow-timeout, the run's progress reporter and its run directory (factory-visibility), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
     "size": 102,
@@ -116,8 +116,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare/__init__.py::prepare_unit": {
-    "size": 122,
-    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
+    "size": 123,
+    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts, and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare/__init__.py::prepare_units": {
     "size": 87,
@@ -128,12 +128,12 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare/integration_repair.py::_repair_integration": {
-    "size": 108,
-    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
+    "size": 109,
+    "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare/unit.py::_repair": {
-    "size": 114,
-    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
+    "size": 115,
+    "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record_v1.py::_unit_problems": {
     "size": 74,
@@ -204,12 +204,12 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/sandbox.py": {
-    "size": 853,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 878,
+    "why": "existing before the budget; not yet reviewed; grew by reading the container's output line by line for a sink (factory-visibility, decision 5), which belongs with the bounded run"
   },
   "src/sdlc/sandbox.py::Sandbox.run": {
-    "size": 82,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 90,
+    "why": "existing before the budget; not yet reviewed; grew by handing each output line, redacted, to the caller's sink (factory-visibility, decision 5)"
   },
   "src/sdlc/sandbox.py::run_args": {
     "size": 65,

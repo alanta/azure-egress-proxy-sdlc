@@ -216,8 +216,11 @@ def started(monkeypatch, calls, stdout="out", stderr="", state=None, returncode=
             calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, stdout, stderr)
 
-    def fake_bounded(argv, env, timeout):
+    def fake_bounded(argv, env, timeout, sink=None):
         calls.append((argv, {"env": env, "timeout": timeout}))
+        for stream, text in (("stdout", stdout), ("stderr", stderr)):
+            for line in text.splitlines() if sink else ():
+                sink(stream, line)
         return returncode, stdout, stderr
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
@@ -298,7 +301,9 @@ def test_a_run_needs_a_token_and_a_started_sandbox(monkeypatch, tmp_path):
 def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
     calls = []
     box = started(monkeypatch, calls)
-    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, TOKEN, TOKEN))
+    monkeypatch.setattr(
+        sandbox, "_bounded_run", lambda argv, env, timeout, sink=None: (None, TOKEN, TOKEN)
+    )
 
     def recorded(argv, **kwargs):
         calls.append(argv[1:])
@@ -317,7 +322,9 @@ def test_a_run_out_of_time_removes_its_container(monkeypatch, tmp_path):
 
 def test_a_container_that_outlives_its_time_is_lingering(monkeypatch, tmp_path):
     box = started(monkeypatch, [])
-    monkeypatch.setattr(sandbox, "_bounded_run", lambda argv, env, timeout: (None, "", ""))
+    monkeypatch.setattr(
+        sandbox, "_bounded_run", lambda argv, env, timeout, sink=None: (None, "", "")
+    )
     monkeypatch.setattr(
         sandbox.subprocess,
         "run",
@@ -617,7 +624,7 @@ def test_a_runtime_failure_message_is_redacted(monkeypatch, tmp_path):
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, 125, "", "no such container"),
     )
     monkeypatch.setattr(
-        sandbox, "_bounded_run", lambda argv, env, timeout: (125, "", f"Error: {TOKEN}")
+        sandbox, "_bounded_run", lambda argv, env, timeout, sink=None: (125, "", f"Error: {TOKEN}")
     )
     box = Sandbox()
     box.agent = Image("localhost/sdlc-agent:abc", "1" * 64)

@@ -243,7 +243,7 @@ def _repair_integration(
         "diff": _diff(checkout, scanned),
     }
     budget = run.budget()
-    run.progress("agent repairing the integration's failed CI", integration_branch.NAME)
+    log = run.start_agent(integration_branch.NAME, "integration-repair", "agent repairing its CI")
     made = agent.repair_integration(
         checkout,
         [e["name"] for e in joined],
@@ -256,6 +256,7 @@ def _repair_integration(
         known_tokens=run.tokens(),
         runner=run.counted_runner,
         budget_usd=budget if budget is not None else STEP_USD,
+        log=log,
     )
     run.spend(made.step)
     if made.step is None:  # the agent didn't run

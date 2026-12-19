@@ -235,6 +235,24 @@ Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, a
 
 The agent does the work of breaking units, repairs, and the integration repair; each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker) and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. `--max-agent-units` and `--agent-unit` bound it by units; a breaking unit's apply and repair count as two. The report's "Agent spending" shows what was spent.
 
+### Following the agent
+
+Each agent run writes a readable log in the run directory, `logs/<unit>-<role>.log` (`apply`, `repair`, or `integration-repair` for the integration's repair; a numeric suffix when one exists already). The progress line that starts the agent names it:
+
+```
+12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5; log logs/lifecycle-go-1.25-apply.log
+```
+
+Follow it from another terminal while the agent works:
+
+```bash
+tail -f runs/alanta/azure-egress-proxy/<commit>/<UTC time>/logs/lifecycle-go-1.25-apply.log
+```
+
+It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out, thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
+
+**Never publish an agent log**, not in an issue, a PR, a gist or a chat. It holds the agent's own text and the subject's files and CI output, and redaction catches only whole token values: an agent can encode or split a token. Nothing of the factory reads it back.
+
 ### Escalations
 
 Only four things need the maintainer ([ADR-0003](adr/ADR-0003-escalation-policy.md)); the factory decides the rest and records why. Deterministic code raises them from facts, never from agent or upstream text, and the report lists them under "Needs the maintainer":

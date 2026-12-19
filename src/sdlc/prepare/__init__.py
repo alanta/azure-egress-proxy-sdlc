@@ -334,7 +334,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     _start(checkout, built_on)
     if unit["breaking"]:
         budget = run.budget()
-        run.progress(f"agent applying {progress.goal(targets)}", name)
+        log = run.start_agent(name, "apply", f"agent applying {progress.goal(targets)}")
         made = agent.apply_unit(
             checkout,
             unit,
@@ -346,6 +346,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
             known_tokens=run.tokens(),
             runner=run.counted_runner,
             budget_usd=budget if budget is not None else STEP_USD,
+            log=log,
         )
         if isinstance(made, agent.Refused):
             run.spend(made.step)

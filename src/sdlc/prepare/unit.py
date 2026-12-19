@@ -162,7 +162,7 @@ def _repair(
         "diff": _diff(checkout, built_on),
     }
     budget = run.budget()
-    run.progress(f"agent repairing {progress.goal(unit['targets'])}", name)
+    log = run.start_agent(name, "repair", f"agent repairing {progress.goal(unit['targets'])}")
     made = agent.repair_unit(
         checkout,
         unit,
@@ -180,6 +180,7 @@ def _repair(
         known_tokens=run.tokens(),
         runner=run.counted_runner,
         budget_usd=budget if budget is not None else STEP_USD,
+        log=log,
     )
     if isinstance(made, agent.Refused):
         run.spend(made.step)
