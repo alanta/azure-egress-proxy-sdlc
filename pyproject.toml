@@ -43,3 +43,8 @@ testpaths = ["tests"]
 markers = [
     "image: runs containers, building or pulling their images; CI runs these in a step of their own",
 ]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
