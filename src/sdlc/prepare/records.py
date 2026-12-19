@@ -230,12 +230,12 @@ class Records:
 
     def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
         """Keep the issues with `keep` (none with None, which skips them), print each unit's
-        outcome, `<unit>: <outcome>`, and the status issue's result, and write the last pass's
+        outcome, `<unit>: <outcome>`, and what came of the issues, and write the last pass's
         record as the run's. Whether it was written.
 
         The issues are kept only for a record that passes validation, and are rendered from
         it; what came of them goes into the record, which is validated again as it is written
-        (factory-visibility, design decision 7)."""
+        (factory-visibility, design decisions 7 and 8)."""
         if self.last is None:
             return False
         prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
@@ -243,5 +243,6 @@ class Records:
             prepared |= keep(prepared)
         for unit in prepared["units"]:
             print(f"{unit['name']}: {unit['outcome']}")
-        print(status_issue.said(prepared["status_issue"], prepared["subject"]["repository"]))
+        for line in status_issue.said(prepared):
+            print(line)
         return write(prepared, self.record_path)

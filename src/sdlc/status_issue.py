@@ -15,47 +15,41 @@ validation, each value as fixed text from the tables below; names go through `re
 which neutralises mentions and issue references, and PR links are built from the subject and
 the number. No free text of the record (a detail, reason, evidence or error), no cost, host or
 path, and nothing of the scan record beyond the scanned commit reaches it.
+
+Each need in it links its issue on the fork (`need_issues`). The status issue is found, or
+opened, first, so that a need issue can link it; then the need issues are kept, and the status
+issue's body is written with their links.
 """
 
-import re
-import urllib.parse
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sdlc import ci, deliver
-from sdlc.dependabot import API, Unavailable
-from sdlc.prepare_record import DETAIL_LENGTH
+from sdlc import deliver, issues, need_issues
+from sdlc.dependabot import Unavailable
+from sdlc.need_issues import awaits_approval, need_text, needs_of
 from sdlc.report import count, text
 
 MARKER = "<!-- sdlc-status-issue -->"
 TITLE = "Factory status"
 # GitHub refuses an issue body over 65536 characters; a PR body's limit leaves room to spare.
 BODY_LIMIT = deliver.BODY_LIMIT
-PAGE = 100
 # Room under the limit for the units' table head and the note of how many units were cut.
 ROOM = 200
 
 # The record's `status_issue` until the issue is kept. It stays only in a record that fails its
 # schema, for which no issue is read or written.
+_INVALID = "The prepare record failed its schema, so no issue was read or written."
 NOT_YET = {
-    "status_issue": {
-        "state": "not_done",
-        "reason": "The prepare record failed its schema, so no issue was read or written.",
-    }
+    "status_issue": {"state": "not_done", "reason": _INVALID},
+    "needs": {"state": "not_done", "needs": [], "reason": _INVALID},
 }
-SKIPPED = {"status_issue": {"state": "skipped"}}
+SKIPPED = {"status_issue": {"state": "skipped"}, "needs": {"state": "skipped", "needs": []}}
 
 INTRO = (
     "This issue is kept by the SDLC system's machine account. Its body is replaced on every "
     "prepare run. Close it to stop the updates; reopen it to resume."
 )
-CATEGORIES = {
-    "supply_chain": "Supply chain: the sandbox's proxy refused a host the work on {name} asked for",
-    "permissions": "Permissions: a setting of the fork's guard isn't met: {name}",
-    "review": "Review: {name} needs review before it is released",
-    "spending": "Spending: the agent's work on {name} is held for spending",
-}
 OUTCOMES = {
     "integrated": "on the integration",
     "apply_failed": "left out: applying it failed",
@@ -95,12 +89,6 @@ STAGE_STATES = {
     "failed": "{stage} failed",
     "unknown": "{stage} couldn't be read",
 }
-# A guard setting is shown by its name when that is only words, as the guard's own names are;
-# a workflow's setting names its file, a path, so it is shown as this.
-WORD_NAME = re.compile(r"[A-Za-z][A-Za-z ]{0,60}")
-WORKFLOW = "workflow "
-A_WORKFLOW = "a workflow on the fork"
-A_SETTING = "a setting the prepare record names"
 RESULTS = {
     "opened": "opened",
     "updated": "updated",
@@ -109,7 +97,7 @@ RESULTS = {
     "updates",
 }
 
-Send = deliver.Send
+Send = issues.Send
 
 
 def keep(
@@ -119,119 +107,76 @@ def keep(
     tokens: tuple[str, ...] = (),
     send: Send = deliver.send,
 ) -> dict[str, Any]:
-    """The record's `status_issue`, after keeping the status issue on the subject current for
-    `record`, a prepare record that passed validation. Never raises: a failure is recorded, with
-    `token` and `tokens` redacted."""
+    """The record's `status_issue` and `needs`, after keeping the status issue on the subject
+    and the need issues on the fork current for `record`, a prepare record that passed
+    validation. Never raises: a failure is recorded, with `token` and `tokens` redacted."""
+    hide = (token, *tokens)
     try:
-        return {"status_issue": _keep(record, token, send)}
-    except Exception as error:  # a failure changes no outcome and not the exit code
-        return {"status_issue": _not(error, (token, *tokens))}
-
-
-def _not(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
-    """The result of a run that couldn't keep the issue: not done when nothing was written, as
-    GitHub's issues couldn't all be read or the token's account wasn't confirmed; failed when a
-    write or anything else failed."""
-    state = "not_done" if isinstance(error, Unavailable) else "failed"
-    known = isinstance(error, Unavailable | deliver.DeliveryError)
-    reason = str(error) if known else f"unexpected: {error!r}"
-    return {"state": state, "reason": deliver.redact(reason, *tokens)[:DETAIL_LENGTH]}
-
-
-def _keep(record: dict[str, Any], token: str, send: Send) -> dict[str, Any]:
-    subject, account = record["subject"]["repository"], record["fork"]["account"]
-    body = render(record)
-    _confirm(record, account)
-    found = _newest_marked(_issues(subject, account, token, send))
-    if found is None:
-        answer = deliver._call(
-            send,
-            "POST",
-            f"{API}/repos/{subject}/issues",
-            token,
-            {"title": TITLE, "body": body},
-            ok=(201,),
-        )
-        number = _number(answer)
-        if number is None:
-            raise deliver.DeliveryError("GitHub's answer to opening the issue has no number.")
-        return {"state": "opened", "issue": number}
-    if not found.open:
-        return {"state": "left_closed", "issue": found.number}
-    if deliver._same(found.body, body):
-        return {"state": "unchanged", "issue": found.number}
-    url = f"{API}/repos/{subject}/issues/{found.number}"
-    deliver._call(send, "PATCH", url, token, {"body": body})
-    return {"state": "updated", "issue": found.number}
-
-
-def _confirm(record: dict[str, Any], account: str) -> None:
-    """Raises Unavailable unless the run confirmed that the machine token is the account's: an
-    issue opened as another account wouldn't be found again, and each run would open one more.
-    The record names the commit identity only once `GET /user` gave the fork's account."""
-    name = deliver._at(record, "fork", "commit_identity", "name")
-    if not isinstance(name, str) or name.casefold() != account.casefold():
-        raise Unavailable(f"The machine token wasn't confirmed to be {account}'s this run.")
+        issues.confirm(record)
+    except Unavailable as error:
+        unconfirmed = issues.not_kept(error, hide)
+        return {"status_issue": unconfirmed, "needs": unconfirmed | {"needs": []}}
+    status: _Status | dict[str, Any]
+    try:
+        status = _find(record, token, send)
+    except Exception as error:
+        status = issues.not_kept(error, hide)
+    number = status.number if isinstance(status, _Status) else None
+    needs = need_issues.keep(record, number, token, send, hide)
+    if isinstance(status, _Status):
+        try:
+            status = _write(record, status, needs["needs"], token, send)
+        except Exception as error:
+            status = issues.not_kept(error, hide) | {"issue": status.number}
+    return {"status_issue": status, "needs": needs}
 
 
 @dataclass(frozen=True)
-class Issue:
-    """An issue the machine account opened, as far as finding its own needs it."""
+class _Status:
+    """The status issue as found, or as this run opened it: its body as GitHub holds it, or
+    None when it is closed."""
 
     number: int
-    open: bool
-    body: str
+    body: str | None
+    opened: bool = False
 
 
-def _issues(repository: str, account: str, token: str, send: Send) -> list[Issue]:
-    """Every issue `account` opened on `repository`, open or closed, read from every page;
-    pull requests and issues of another author are left out. Raises Unavailable when a page
-    can't be read or doesn't hold what an issue listing holds."""
-    query = urllib.parse.urlencode({"creator": account, "state": "all", "per_page": PAGE})
-    url = f"{API}/repos/{repository}/issues?{query}"
-
-    def get(url: str, token: str) -> Any:
-        return send("GET", url, token, None)
-
-    found = []
-    for item in ci._pages(get, url, token, "issues", "Issues: read", None):
-        if not isinstance(item, dict):
-            raise Unavailable("GitHub's answer for the issues has one that isn't an object.")
-        if "pull_request" in item or not _by(item, account):
-            continue
-        number, state, body = _number(item), item.get("state"), item.get("body")
-        if number is None:
-            raise Unavailable("GitHub's answer for the issues has one without its number.")
-        if state not in ("open", "closed"):
-            raise Unavailable(f"GitHub's answer gives issue {number} no state it knows.")
-        found.append(Issue(number, state == "open", body if isinstance(body, str) else ""))
-    return found
+def _find(record: dict[str, Any], token: str, send: Send) -> _Status:
+    """The status issue, opened with the body that has no need's link when there is none."""
+    subject, account = record["subject"]["repository"], record["fork"]["account"]
+    body = render(record)
+    found = _newest_marked(issues.listed(subject, account, token, send))
+    if found is not None:
+        return _Status(found.number, found.body if found.open else None)
+    return _Status(issues.open_issue(subject, TITLE, body, token, send), body, opened=True)
 
 
-def _by(item: dict[str, Any], account: str) -> bool:
-    login = deliver._at(item, "user", "login")
-    return isinstance(login, str) and login.casefold() == account.casefold()
+def _write(
+    record: dict[str, Any], status: _Status, needs: list[dict[str, Any]], token: str, send: Send
+) -> dict[str, Any]:
+    """Replace the status issue's body when it differs from this run's, with the needs' links,
+    and say what was done; a closed one is left closed."""
+    if status.body is None:
+        return {"state": "left_closed", "issue": status.number}
+    body = render(record, {n["key"]: n["issue"] for n in needs if n["action"] != "closed"})
+    same = deliver._same(status.body, body)
+    if not same:
+        issues.edit(record["subject"]["repository"], status.number, {"body": body}, token, send)
+    state = "opened" if status.opened else "unchanged" if same else "updated"
+    return {"state": state, "issue": status.number}
 
 
-def _newest_marked(found: list[Issue]) -> Issue | None:
+def _newest_marked(found: list[issues.Issue]) -> issues.Issue | None:
     """The status issue among the account's issues: the highest-numbered whose body starts
     with the marker."""
     marked = [i for i in found if i.body.startswith(MARKER)]
     return max(marked, key=lambda i: i.number, default=None)
 
 
-def _number(answer: Any) -> int | None:
-    """An issue's number in GitHub's answer, or None when it has none."""
-    number = answer.get("number") if isinstance(answer, dict) else None
-    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
-        return None
-    return number
-
-
-def render(record: dict[str, Any]) -> str:
-    """The status issue's body for a prepare record that passed validation, under GitHub's
-    limit: "Needs the maintainer" is kept whole, and unit rows are cut from the end with how
-    many were left out."""
+def render(record: dict[str, Any], links: dict[str, int] | None = None) -> str:
+    """The status issue's body for a prepare record that passed validation, each need linked to
+    its issue on the fork by `links`, by need key, under GitHub's limit: "Needs the maintainer"
+    is kept whole, and unit rows are cut from the end with how many were left out."""
     subject = record["subject"]["repository"]
     when = datetime.fromisoformat(record["prepared_at"]).astimezone(UTC).strftime("%Y-%m-%d %H:%M")
     head = [
@@ -246,7 +191,7 @@ def render(record: dict[str, Any]) -> str:
         "",
         "## Needs the maintainer",
         "",
-        *(_needs(record) or ["Nothing."]),
+        *(_need_lines(record, links or {}) or ["Nothing."]),
         "",
         "## Units",
         "",
@@ -294,7 +239,7 @@ def _release(record: dict[str, Any], subject: str) -> str:
     ci_record = release.get("ci")
     if ci_record is None:
         return f"{line}."
-    if ci_record["state"] == "pending" and ci_record.get("awaiting_approval"):
+    if awaits_approval(ci_record):
         return f"{line}; its CI awaits the maintainer's approval."
     return f"{line}; its CI {CI_STATES[ci_record['state']]}."
 
@@ -308,27 +253,36 @@ def _waits(stages: list[dict[str, Any]]) -> str:
     return "the integration is releasable, and the release PR comes with the next run"
 
 
-def _needs(record: dict[str, Any]) -> list[str]:
+def _need_lines(record: dict[str, Any], links: dict[str, int]) -> list[str]:
+    subject, fork = record["subject"]["repository"], record["fork"]["repository"]
     lines = []
-    for escalation in record["escalations"]:
-        concerns = escalation["concerns"]
-        name = text(concerns["unit"]) if "unit" in concerns else _setting(concerns["setting"])
-        lines.append(f"- {CATEGORIES[escalation['category']].format(name=name)}")
+    for need in needs_of(record):
+        line = f"- {need_text(need, subject)}"
+        if need.key in links:
+            number = links[need.key]
+            line += f", [{fork}&#8203;#{number}](https://github.com/{fork}/issues/{number})"
+        lines.append(line)
     return lines
 
 
-def _setting(name: str) -> str:
-    if WORD_NAME.fullmatch(name):
-        return name
-    return A_WORKFLOW if name.startswith(WORKFLOW) else A_SETTING
+def said(record: dict[str, Any]) -> list[str]:
+    """What came of the status issue and the need issues, as the terminal shows it."""
+    status, needs = record["status_issue"], record["needs"]
+    if status["state"] in RESULTS:
+        link = f"https://github.com/{record['subject']['repository']}/issues/{status['issue']}"
+        lines = [f"status issue: {RESULTS[status['state']]}: {link}"]
+    else:
+        lines = [_unkept("status issue", status)]
+    if needs["state"] != "done":
+        return [*lines, _unkept("need issues", needs)]
+    actions = [n["action"] for n in needs["needs"]]
+    done = [
+        f"{actions.count(a)} {a.replace('_', ' ')}" for a in need_issues.ACTIONS if a in actions
+    ]
+    return [*lines, f"need issues: {', '.join(done) or 'none'}"]
 
 
-def said(result: dict[str, Any], subject: str) -> str:
-    """The status issue's result, as the terminal shows it."""
-    state = result["state"]
-    if state == "skipped":
-        return "status issue: skipped (--no-status-issue)"
-    if state in ("not_done", "failed"):
-        return f"status issue: {state.replace('_', ' ')}: {result['reason']}"
-    link = f"https://github.com/{subject}/issues/{result['issue']}"
-    return f"status issue: {RESULTS[state]}: {link}"
+def _unkept(what: str, part: dict[str, Any]) -> str:
+    if part["state"] == "skipped":
+        return f"{what}: skipped (--no-status-issue)"
+    return f"{what}: {part['state'].replace('_', ' ')}: {part['reason']}"

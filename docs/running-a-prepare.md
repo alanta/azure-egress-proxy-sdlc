@@ -17,7 +17,7 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 | Token | Variable | What it is |
 |---|---|---|
 | Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results (the check runs and check suites of each PR's change), and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
-| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork, opens, updates and closes the PRs, and keeps [the status issue](#the-status-issue) on the subject. |
+| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork, opens, updates and closes the PRs, keeps [the status issue](#the-status-issue) on the subject, and opens and closes [the need issues](#the-need-issues) on the fork. |
 | Claude token | `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token, which goes to the agent's sandbox as its only credential. |
 
 The tokens are only ever in the environment of the process, never on disk or in a command line.
@@ -42,12 +42,13 @@ Each fork is set up once, as the machine account, so that:
 - The default workflow token is read-only, and Actions can't create or approve PRs.
 - Actions must be pinned to a full commit SHA (`sha_pinning_required`). The subject pins every action it uses, so this breaks none of them.
 - The fork has no Actions or Dependabot secrets, variables or environments. It belongs to the machine account, a user, so no organization's secrets or variables reach it.
+- Issues are enabled, for [the need issues](#the-need-issues). GitHub turns them off on a new fork. The guard allows them: an issue isn't Actions, and neither `ci.yml` nor `release.yml` runs on an `issues` event (checked by hand; the guard doesn't read triggers), while every other workflow stays disabled.
 
 What runs there is the workflow text of the commit it runs on: `release.yml` still raises its token to `contents: write` and `packages: write` on the fork, which reach the fork alone, and the fork holds nothing else. The triggers of the active workflows on the fork are:
 - `ci.yml`: a PR into any of the fork's branches, a push to its `main`, and a weekly schedule, which runs CI on the fork's `main`, the subject's code as forked, with the read-only token. A PR into the fork from someone else's fork runs CI with the PR's own workflow text, read-only and without secrets; the fork's "Approval for running fork pull request workflows from contributors" is GitHub's default, first-time contributors.
 - `release.yml`: a `v*` tag pushed to the fork, and a dispatch.
 
-Apply it per fork in three steps. First, the token settings and SHA pinning, with Actions enabled:
+Apply it per fork in four steps. First, the token settings and SHA pinning, with Actions enabled:
 
 ```bash
 scripts/with-github-token.py --with machine bash -c '
@@ -79,6 +80,18 @@ scripts/with-github-token.py --with machine bash -c '
 ```
 
 On exit it switches the default branch back to `main` and deletes the branch. Registering makes every workflow active, so do the third step straight after.
+
+Fourth, enable issues, which the machine account may do on its own fork with the scope it has (`repo`):
+
+```bash
+scripts/with-github-token.py --with machine bash -c '
+  export GH_TOKEN="$SDLC_MACHINE_TOKEN"
+  for fork in alanta-factory/azure-egress-proxy alanta-factory/azure-egress-proxy-scratch; do
+    gh api -X PATCH "repos/$fork" -F has_issues=true --jq .has_issues
+  done'
+```
+
+It prints `true` for each. A run doesn't change the setting: with issues off, listing the fork's issues fails, and the record says the need issues weren't done.
 
 A workflow that reaches the fork's `main` later, such as when the maintainer syncs it, registers as active too, and a `push` trigger it has can run on that same push, in the seconds before the third step can disable it. So check what a sync brings in before it, and run the third step and the read-back straight after.
 
@@ -131,7 +144,7 @@ Then read every setting back:
 scripts/with-github-token.py --with machine bash -c '
   export GH_TOKEN="$SDLC_MACHINE_TOKEN"
   fork=alanta-factory/azure-egress-proxy
-  echo "default branch, owner: $(gh api "repos/$fork" --jq "[.default_branch, .owner.type] | @tsv")"
+  echo "default branch, owner, issues: $(gh api "repos/$fork" --jq "[.default_branch, .owner.type, .has_issues] | @tsv")"
   gh api "repos/$fork/actions/permissions"; echo
   gh api "repos/$fork/actions/permissions/workflow"; echo
   gh api "repos/$fork/actions/permissions/fork-pr-contributor-approval"; echo
@@ -142,7 +155,7 @@ scripts/with-github-token.py --with machine bash -c '
   gh run list -R "$fork" -L 5'
 ```
 
-The guard holds when the default branch is `main` and the owner a `User`; the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml` and `release.yml` (where the fork's `main` has it) as `active`, and every other workflow, `images.yml` included, as not active (`disabled_manually` after the third step). Any other workflow still `active` means the guard doesn't hold: run the third step again, and check the run list for a run of it; and each count is 0. An empty list means the workflows aren't registered yet (the second step). The third answer, `"approval_policy":"first_time_contributors"`, is GitHub's default for PRs from other forks; it is read back to see that it is unchanged, and a run doesn't check it. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
+The guard holds when the default branch is `main` and the owner a `User` (issues `true` for the need issues); the first answer has `"enabled":true` and `"sha_pinning_required":true`; the second `"default_workflow_permissions":"read"` and `"can_approve_pull_request_reviews":false`; the list has `ci.yml` and `release.yml` (where the fork's `main` has it) as `active`, and every other workflow, `images.yml` included, as not active (`disabled_manually` after the third step). Any other workflow still `active` means the guard doesn't hold: run the third step again, and check the run list for a run of it; and each count is 0. An empty list means the workflows aren't registered yet (the second step). The third answer, `"approval_policy":"first_time_contributors"`, is GitHub's default for PRs from other forks; it is read back to see that it is unchanged, and a run doesn't check it. The run list shows whether anything ran. A secret, variable or environment that shows up was put there by hand: find out why before removing it.
 
 A workflow the subject adds reaches the fork in the integration before it reaches the fork's `main`, so GitHub doesn't list it, and the run pushes nothing (a `permissions` escalation names the file). Check what the workflow does, sync the fork's `main` as above, and run the third step and the read-back.
 
@@ -167,7 +180,7 @@ The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`;
 | `--date YYYY-MM-DD` | Select as on this date instead of the scan's. The record names the date used. See [the scratch repository](#trying-it-on-the-scratch-repository). |
 | `--follow` | Wait on each stage GitHub runs and carry on, until the release PR's CI on the subject is known. See [the stages of a release](#the-stages-of-a-release). |
 | `--follow-timeout MINUTES` | How long `--follow` waits in all (default 90). |
-| `--no-status-issue` | Read and write no [status issue](#the-status-issue). The record says it was skipped. |
+| `--no-status-issue` | Read and write no issue: neither [the status issue](#the-status-issue) nor [the need issues](#the-need-issues). The record says they were skipped. |
 
 A run takes minutes per unit, more with the agent, and the first run pulls and builds images. **Without `--follow`, a run does one stage and stops**: it doesn't wait for CI. Run it again when the stage it started has finished, until the report says what you wait for no longer (see [the stages of a release](#the-stages-of-a-release)).
 
@@ -269,10 +282,11 @@ Resolve an item outside the factory: change the subject or its policy, this repo
 
 ### What the terminal shows
 
-Standard output has the run's result. The scan's output first (its record and report paths, and a summary). Then, when the run ends, one line per unit, `<unit>: <outcome>`, what came of [the status issue](#the-status-issue), and the two paths:
+Standard output has the run's result. The scan's output first (its record and report paths, and a summary). Then, when the run ends, one line per unit, `<unit>: <outcome>`, what came of [the status issue](#the-status-issue) and [the need issues](#the-need-issues), and the two paths:
 
 ```
 status issue: updated: https://github.com/alanta/azure-egress-proxy/issues/<n>
+need issues: 1 opened, 2 open
 prepare record: runs/<owner>/<name>/<commit>/<UTC time>/prepare.json
 prepare report: runs/<owner>/<name>/<commit>/<UTC time>/prepare.md
 ```
@@ -322,8 +336,18 @@ At the end of each run, once, after the last pass of a followed run, the machine
 - **The account.** A run writes the issue only once it has confirmed that the machine token is the fork account's (`fork.commit_identity` in the record), as an issue opened by another account wouldn't be found again; otherwise it is `not_done`.
 - **Which issue.** The issue on the subject that the machine account opened and whose body starts with the hidden marker `<!-- sdlc-status-issue -->`. An issue by anyone else, or a PR, never counts, whatever it holds. Every page of the account's issues is read first; when one can't be, nothing is written (`not_done`), as "none found" might not be true and would make a duplicate. With several, the highest number decides.
 - **What a run does.** None found: it opens one (`opened`). Open: it replaces the body when it differs (`updated`), else `unchanged`. Closed: it leaves it closed and opens none (`left_closed`); reopen it to resume the updates.
-- **What it shows.** Only enumerated fields of the prepare record, each as fixed text, with names neutralised as in a PR body, so that no name mentions anyone or references anything; the release PR is linked. A guard setting is named when its name is only words, and a workflow's as "a workflow on the fork", since its name is a path. No detail, reason, evidence or error, no cost, host or path. Past GitHub's size limit, unit rows are cut from the end, and the body says how many; the needs stay whole.
+- **What it shows.** Each need links its [need issue](#the-need-issues) on the fork. Only enumerated fields of the prepare record, each as fixed text, with names neutralised as in a PR body, so that no name mentions anyone or references anything; the release PR is linked. A guard setting is named when its name is only words, and a workflow's as "a workflow on the fork", since its name is a path. No detail, reason, evidence or error, no cost, host or path. Past GitHub's size limit, unit rows are cut from the end, and the body says how many; the needs stay whole.
 - **The record and the terminal.** `status_issue` in `prepare.json` says what was done, with the issue's number, and why for `not_done` and `failed`; standard output prints it. A failure changes no unit's outcome and not the exit code. A record that fails its schema writes no issue. `--no-status-issue` reads and writes none (`skipped`).
+
+### The need issues
+
+Editing the status issue notifies no one. So each need gets an issue on the machine account's fork (`alanta-factory/azure-egress-proxy`, or the scratch fork for the scratch repository) that mentions the maintainer, `@alanta`, and GitHub notifies them. A need is an [escalation](#escalations), or the release PR's CI [awaiting approval](#the-first-run-approval). Issues must be enabled on the fork ([the fork guard](#the-fork-guard), fourth step).
+
+- **Which need.** An issue's body starts with the hidden marker `<!-- sdlc-need: <category> <key> -->`, where the key is a hash of the need's category and what it concerns (a unit, a guard setting, or the release PR's number). Only the machine account's issues count.
+- **What a run does.** For each need, by the last issue with its key: none, or one the factory closed, opens one (`opened`); an open one is left as it is, with nothing written (`open`); one closed by someone else, as the maintainer does, stays closed and none is opened again for that need (`closed_by_maintainer`), while the status issue still lists the need. An open need issue whose need is gone is closed by the factory (`closed`), but not one whose need this run couldn't establish: of a unit left out without a result (`deferred`, `verify_unknown`, `refusals_unknown`), or of approval when the release PR's CI wasn't read. Those stay open (`open`). Of two open issues with one key, the older is closed.
+- **Closing one yourself.** On the fork, only the machine account and collaborators with triage access can close an issue. Until the maintainer has that access on the fork, the factory is the only one that closes need issues.
+- **What it says.** The title is `Needs you: <category>, <what it concerns>`, the body the mention, the need in fixed text, what happens until it is met, and a link to the status issue. Like the status issue, nothing else of the record reaches it: no reason, evidence or upstream text, and names are neutralised so that they mention no one else.
+- **When it can't.** Every page of the fork's issues, and who closed a need's last issue, are read before anything is written. When one can't be read, such as with issues off on the fork, nothing is opened or closed (`not_done`). A write that fails stops the rest (`failed`), and the needs done so far are recorded. `needs` in `prepare.json` lists each need's key, category, issue and action.
 
 ## The first-run approval
 

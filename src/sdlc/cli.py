@@ -149,7 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument(
         "--no-status-issue",
         action="store_true",
-        help="Read and write no status issue on the subject. The record says it was skipped.",
+        help="Read and write no issue: neither the status issue on the subject nor the need "
+        "issues on the fork. The record says they were skipped.",
     )
     return parser
 

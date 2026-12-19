@@ -7,18 +7,24 @@ from pathlib import Path
 
 import pytest
 
-from sdlc import status_issue
+from sdlc import need_issues, status_issue
 from sdlc.dependabot import API, Response
 from sdlc.prepare_record import validate_prepare_record
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.v3.valid.json"
 SUBJECT = "alanta/azure-egress-proxy"
+FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
 TOKEN = "machine-token-value"  # noqa: S105 - a fake
 
 
 @pytest.fixture
 def record():
+    return a_record()
+
+
+def a_record():
+    """The valid fixture, with the machine token's account confirmed and no issue kept yet."""
     found = json.loads(FIXTURE.read_text())
     for part in ("status_issue", "needs"):
         del found[part]
@@ -27,6 +33,13 @@ def record():
         "email": f"4242+{ACCOUNT}@users.noreply.github.com",
     }
     return found | status_issue.NOT_YET
+
+
+@pytest.fixture
+def calm(record):
+    """A record without needs: only the status issue is written."""
+    record["escalations"] = []
+    return record
 
 
 class FakeIssues:
@@ -38,7 +51,9 @@ class FakeIssues:
         self.page_size = page_size
         self.fail: dict[tuple[str, str], Response] = {}  # (method, path) -> answer
 
-    def add(self, repository, *, body, state="open", login=ACCOUNT, pr=False, number=None):
+    def add(
+        self, repository, *, body, state="open", login=ACCOUNT, pr=False, number=None, closer=None
+    ):
         issues = self.issues.setdefault(repository, {})
         number = number or max(issues, default=0) + 1
         issues[number] = {
@@ -47,6 +62,7 @@ class FakeIssues:
             "body": body,
             "user": {"login": login},
             **({"pull_request": {"url": "x"}} if pr else {}),
+            "closed_by": {"login": closer} if closer else None,
         }
         return number
 
@@ -59,6 +75,8 @@ class FakeIssues:
             return self.fail[method, path]
         owner, name, *rest = path.removeprefix("/repos/").split("/")
         issues = self.issues.setdefault(f"{owner}/{name}", {})
+        if method == "GET" and len(rest) > 1:
+            return Response(200, {}, json.dumps(issues[int(rest[1])]).encode())
         if method == "GET":
             query = dict(urllib.parse.parse_qsl(parsed.query))
             assert query["creator"] == ACCOUNT and query["state"] == "all"
@@ -74,71 +92,73 @@ class FakeIssues:
             number = self.add(f"{owner}/{name}", body=payload["body"])
             issues[number]["title"] = payload["title"]
             return Response(201, {}, json.dumps(issues[number]).encode())
+        if payload.get("state") == "closed":
+            payload = payload | {"closed_by": {"login": ACCOUNT}}
         issues[int(rest[1])].update(payload)
         return Response(200, {}, json.dumps(issues[int(rest[1])]).encode())
 
-    def writes(self):
-        return [c for c in self.calls if c[0] != "GET"]
+    def writes(self, repository=SUBJECT):
+        return [c for c in self.calls if c[0] != "GET" and f"/repos/{repository}/" in c[1]]
 
 
 def keep(record, github):
     return status_issue.keep(record, TOKEN, tokens=(TOKEN,), send=github)["status_issue"]
 
 
-def test_none_found_opens_it(record):
+def test_none_found_opens_it(calm):
     github = FakeIssues()
     github.add(SUBJECT, body="an issue of the account without the marker")
-    assert keep(record, github) == {"state": "opened", "issue": 2}
+    assert keep(calm, github) == {"state": "opened", "issue": 2}
     [(method, url, payload)] = github.writes()
     assert (method, url) == ("POST", f"{API}/repos/{SUBJECT}/issues")
-    assert payload == {"title": "Factory status", "body": status_issue.render(record)}
+    assert payload == {"title": "Factory status", "body": status_issue.render(calm)}
 
 
-def test_an_open_one_is_updated(record):
+def test_an_open_one_is_updated(calm):
     github = FakeIssues()
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nan earlier run's body")
-    assert keep(record, github) == {"state": "updated", "issue": number}
+    assert keep(calm, github) == {"state": "updated", "issue": number}
     [(method, url, payload)] = github.writes()
     assert (method, url) == ("PATCH", f"{API}/repos/{SUBJECT}/issues/{number}")
-    assert payload == {"body": status_issue.render(record)}
+    assert payload == {"body": status_issue.render(calm)}
 
 
-def test_the_same_body_with_crlf_line_ends_is_unchanged(record):
+def test_the_same_body_with_crlf_line_ends_is_unchanged(calm):
     github = FakeIssues()
-    number = github.add(SUBJECT, body=status_issue.render(record).replace("\n", "\r\n"))
-    assert keep(record, github) == {"state": "unchanged", "issue": number}
+    number = github.add(SUBJECT, body=status_issue.render(calm).replace("\n", "\r\n"))
+    assert keep(calm, github) == {"state": "unchanged", "issue": number}
     assert github.writes() == []
 
 
-def test_the_highest_closed_one_is_left_closed(record):
+def test_the_highest_closed_one_is_left_closed(calm):
     github = FakeIssues()
     github.add(SUBJECT, body=status_issue.MARKER + "\nan older one, open")
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nclosed", state="closed")
-    assert keep(record, github) == {"state": "left_closed", "issue": number}
+    assert keep(calm, github) == {"state": "left_closed", "issue": number}
     assert github.writes() == []
-    said = status_issue.said({"state": "left_closed", "issue": number}, SUBJECT)
+    [said, _] = status_issue.said(calm | status_issue.keep(calm, TOKEN, send=github))
     assert "reopen it to resume the updates" in said
 
 
-def test_another_authors_issue_a_pr_and_a_marker_not_at_the_start_are_ignored(record):
+def test_another_authors_issue_a_pr_and_a_marker_not_at_the_start_are_ignored(calm):
     github = FakeIssues()
     copied = github.add(SUBJECT, body=status_issue.MARKER + "\ncopied", login="someone")
     pr = github.add(SUBJECT, body=status_issue.MARKER + "\na PR", pr=True)
     quoted = github.add(SUBJECT, body="> " + status_issue.MARKER)
-    assert keep(record, github) == {"state": "opened", "issue": 4}
+    assert keep(calm, github) == {"state": "opened", "issue": 4}
     assert [c[0] for c in github.writes()] == ["POST"]
     assert {copied, pr, quoted} == {1, 2, 3}
 
 
-def test_every_page_is_read(record):
+def test_every_page_is_read(calm):
     github = FakeIssues(page_size=2)
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nthe oldest")
     for _ in range(4):
         github.add(SUBJECT, body="another issue of the account")
-    assert keep(record, github) == {"state": "updated", "issue": number}
+    assert keep(calm, github) == {"state": "updated", "issue": number}
 
 
-def test_a_page_that_cant_be_read_writes_nothing(record):
+def test_a_page_that_cant_be_read_writes_nothing(calm):
     github = FakeIssues(page_size=1)
     github.add(SUBJECT, body=status_issue.MARKER + "\nthe oldest")
     github.add(SUBJECT, body="another issue of the account")
@@ -149,37 +169,37 @@ def test_a_page_that_cant_be_read_writes_nothing(record):
             return Response(502, {}, json.dumps({"message": f"bad gateway {TOKEN}"}).encode())
         return real(method, url, token, payload)
 
-    result = keep(record, second_page_fails)
+    result = keep(calm, second_page_fails)
     assert result["state"] == "not_done"
     assert "GitHub answered 502" in result["reason"] and TOKEN not in result["reason"]
     assert github.writes() == []
 
 
-def test_a_refused_edit_fails_with_githubs_answer_redacted(record):
+def test_a_refused_edit_fails_with_githubs_answer_redacted(calm):
     github = FakeIssues()
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nold")
     github.fail["PATCH", f"/repos/{SUBJECT}/issues/{number}"] = Response(
         403, {}, json.dumps({"message": f"Must have admin rights {TOKEN}"}).encode()
     )
-    result = keep(record, github)
+    result = keep(calm, github)
     assert result["state"] == "failed"
     assert "403" in result["reason"] and "Must have admin rights" in result["reason"]
     assert TOKEN not in result["reason"]
-    assert validate_prepare_record(record | {"status_issue": result}, "3") == []
 
 
-def test_an_unexpected_error_fails_without_raising(record):
+def test_an_unexpected_error_fails_without_raising(calm):
     def broken(method, url, token, payload=None):
         raise RuntimeError(f"nothing expected this {TOKEN}")
 
-    result = keep(record, broken)
+    result = keep(calm, broken)
     assert result["state"] == "failed" and TOKEN not in result["reason"]
 
 
 def test_the_result_is_a_valid_part_of_the_record(record):
     github = FakeIssues()
-    for result in (keep(record, github), keep(record, github)):
-        assert validate_prepare_record(record | {"status_issue": result}, "3") == []
+    for _ in range(2):
+        kept = status_issue.keep(record, TOKEN, send=github)
+        assert validate_prepare_record(record | kept, "3") == []
 
 
 # Rendering
@@ -317,7 +337,7 @@ def test_an_opened_issue_without_a_number_fails(record):
     result = keep(record, answer)
     assert result == {
         "state": "failed",
-        "reason": "GitHub's answer to opening the issue has no number.",
+        "reason": "GitHub's answer to opening an issue has no number.",
     }
 
 
@@ -330,24 +350,39 @@ def test_a_long_answer_is_cut_to_the_records_length(record):
     assert result["state"] == "failed" and len(result["reason"]) == 1000
 
 
-def test_needs_over_the_limit_fail_before_github_is_called(record):
+def test_needs_over_the_limit_fail_before_the_subject_is_called(calm):
     github = FakeIssues()
-    escalation = record["escalations"][1]
-    record["escalations"] = [
+    escalation = {"category": "review", "reason": "r", "evidence": [], "holds": "nothing"}
+    calm["escalations"] = [
         escalation | {"concerns": {"unit": f"unit-{n:04}-{'x' * 80}"}} for n in range(1000)
     ]
-    result = keep(record, github)
+    result = keep(calm, github)
     assert result["state"] == "failed" and "over GitHub's size limit" in result["reason"]
-    assert github.calls == []
+    assert not any(f"/repos/{SUBJECT}/" in url for _, url, _ in github.calls)
 
 
 def test_said_names_each_result():
-    said = status_issue.said
+    def said(status, needs):
+        return status_issue.said({"subject": {"repository": SUBJECT}} | status | needs)
+
     link = f"https://github.com/{SUBJECT}/issues/7"
-    assert said({"state": "opened", "issue": 7}, SUBJECT) == f"status issue: opened: {link}"
-    assert said({"state": "updated", "issue": 7}, SUBJECT) == f"status issue: updated: {link}"
-    assert said({"state": "unchanged", "issue": 7}, SUBJECT) == f"status issue: unchanged: {link}"
-    assert said({"state": "skipped"}, SUBJECT) == "status issue: skipped (--no-status-issue)"
+    done = {"needs": {"state": "done", "needs": []}}
+    for state in ("opened", "updated", "unchanged"):
+        lines = said({"status_issue": {"state": state, "issue": 7}}, done)
+        assert lines == [f"status issue: {state}: {link}", "need issues: none"]
+    assert said(status_issue.SKIPPED, {}) == [
+        "status issue: skipped (--no-status-issue)",
+        "need issues: skipped (--no-status-issue)",
+    ]
+    needs = [{"action": a} for a in ("opened", "open", "open", "closed_by_maintainer", "closed")]
+    lines = said(
+        {"status_issue": {"state": "failed", "reason": "why"}},
+        {"needs": {"state": "done", "needs": needs}},
+    )
+    assert lines == [
+        "status issue: failed: why",
+        "need issues: 1 opened, 2 open, 1 closed by maintainer, 1 closed",
+    ]
 
 
 def test_every_enumerated_value_has_its_text():
@@ -363,7 +398,10 @@ def test_every_enumerated_value_has_its_text():
     assert set(status_issue.STAGES) == set(stage["stage"]["enum"])
     assert set(status_issue.STAGE_STATES) == set(stage["state"]["enum"]) - {"passed", "not_needed"}
     categories = set(defs["escalation"]["properties"]["category"]["enum"])
-    assert set(status_issue.CATEGORIES) == categories
+    assert set(need_issues.CATEGORIES) == categories | {"approval"}
+    need = defs["need"]["properties"]
+    assert set(need_issues.CATEGORIES) == set(need["category"]["enum"])
+    assert set(need_issues.ACTIONS) == set(need["action"]["enum"])
 
 
 @pytest.mark.parametrize(

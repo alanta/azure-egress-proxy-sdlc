@@ -856,7 +856,8 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
 TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
 # The fixture's only unit is breaking, and the fake checkout has no commit to build it on.
 DEFER_AGENT = ("--max-agent-units", "0")
-NOT_KEPT = {"status_issue": {"state": "not_done", "reason": "GitHub isn't reached in this test."}}
+UNREACHED = {"state": "not_done", "reason": "GitHub isn't reached in this test."}
+NOT_KEPT = {"status_issue": UNREACHED, "needs": UNREACHED | {"needs": []}}
 
 
 @pytest.fixture
@@ -1241,9 +1242,10 @@ def test_prepare_keeps_its_standard_output_and_reports_progress_on_standard_erro
     relative = directory.relative_to(tmp_path)
     # The scan's lines, then each unit's outcome, the status issue's result and the run's
     # record, once, however many passes it made.
-    assert out.split("\n", out.count("\n") - 4)[-1] == (
+    assert out.split("\n", out.count("\n") - 5)[-1] == (
         f"{unit['name']}: {unit['outcome']}\n"
         "status issue: not done: GitHub isn't reached in this test.\n"
+        "need issues: not done: GitHub isn't reached in this test.\n"
         f"prepare record: {relative / 'prepare.json'}\n"
         f"prepare report: {relative / 'prepare.md'}\n"
     )
@@ -1266,7 +1268,8 @@ def test_prepare_keeps_the_status_issue_from_its_valid_record(
         # The record given passed validation, and says the issue isn't kept yet.
         assert validate_prepare_record(record, "3") == []
         given.append((record["status_issue"]["state"], token, tokens))
-        return {"status_issue": {"state": "failed", "reason": "GitHub answered 403."}}
+        failed = {"state": "failed", "reason": "GitHub answered 403."}
+        return {"status_issue": failed, "needs": {"state": "done", "needs": []}}
 
     monkeypatch.setattr(status_issue, "keep", keep)
     assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
@@ -1290,7 +1293,10 @@ def test_prepare_with_no_status_issue_skips_it(prepare_tokens, monkeypatch, tmp_
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
     assert prepared["status_issue"] == {"state": "skipped"}
-    assert "status issue: skipped (--no-status-issue)" in capsys.readouterr().out
+    assert prepared["needs"] == {"state": "skipped", "needs": []}
+    out = capsys.readouterr().out
+    assert "status issue: skipped (--no-status-issue)" in out
+    assert "need issues: skipped (--no-status-issue)" in out
 
 
 def test_prepare_keeps_no_status_issue_for_an_invalid_record(prepare_tokens, monkeypatch, tmp_path):
