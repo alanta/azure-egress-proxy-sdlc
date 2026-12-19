@@ -192,7 +192,7 @@ def prepare_units(
     run.guard(checkout, run.scan["subject"]["commit"])
     found = _found(checkout, run)
     # Without a guard met nothing is pushed, so nothing is built again for its identity.
-    identity = run._identity if run.may_push() else None
+    identity = run.this_pass.identity if run.may_push() else None
     state = _State(scanned, scanned, found[2], identity=identity)
     plan = search._search_plan(checkout, run, found[2])
     if plan is not None and plan.step.state == search.FOUND:
@@ -248,19 +248,19 @@ def prepare_units(
             found: Any = release.open_release_pr(run)
         except deliver.DeliveryError as error:
             found = error  # recorded as the release PR's failure
-        read = _release_ci(run, found, integration)
+        read, pr_head = _release_ci(run, found, integration)
         integration["releasable"] = releasable(integration, read.get(integration["tip"]))
-        run.release_pr = release.deliver_release(
+        run.this_pass.release_pr = release.deliver_release(
             checkout, run, entries, integration, escalations(entries, integration["guard"]), found
         )
     except Exception as error:  # recorded for the release PR, and the run fails
         run.unexpected.append(release.NAME)
         detail = f"an unexpected error: {type(error).__name__}"
-        run.release_pr = {"action": "failed", "error": detail}
+        run.this_pass.release_pr = {"action": "failed", "error": detail}
     else:
         try:
-            pr_head = release.head_of(found) if isinstance(found, dict) else None
-            run.release_pr = _with_release_ci(run, run.release_pr, pr_head, read)
+            this = run.this_pass
+            this.release_pr = _with_release_ci(run, this.release_pr, pr_head, read)
         except Exception:  # what was delivered stays recorded, and the run fails
             run.unexpected.append(release.NAME)
     return integration

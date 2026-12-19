@@ -142,6 +142,16 @@ def read(
     return ci, found
 
 
+def not_started(ci_record: dict[str, Any]) -> bool:
+    """Whether a commit's CI as `read` gives it hasn't started: no check runs, and none of its
+    workflow runs runs or awaits approval."""
+    return (
+        ci_record["state"] == "unknown"
+        and not ci_record["check_runs"]
+        and ci_record.get("reason") == NO_RUNS
+    )
+
+
 def latest_per_name(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The latest run of each check name, in the order the names first appear: the one GitHub
     gave the highest id, as it numbers runs in the order it makes them. A run without an id
