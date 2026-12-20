@@ -200,6 +200,71 @@ The scratch repository is a copy of the subject, so the subject's trial policies
 
 The scratch repository and its fork are not clean: earlier runs may have left `sdlc/*` branches, markers and release PRs there, and a run reuses them. To start over, close the release PR and delete the `sdlc/*` branches on the fork.
 
+## Running it on GitHub Actions
+
+The workflow [`.github/workflows/factory.yml`](../.github/workflows/factory.yml) in this repository runs the prepare of [Running it](#running-it) on a GitHub-hosted runner, with `--follow`, the agent capped at 20 units and the output in `runs/`. A runner is a fresh VM for each run, and the run's tokens are the three secrets of the environment `factory`.
+
+### When it runs
+
+Daily at 04:23 UTC, on `alanta/azure-egress-proxy`. It runs daily because neither the trial policy nor the subject states an update window. Selection picks security and lifecycle work on every run and batch work only on days 1 to 7 of the month, so a daily prepare prepares a security fix within a day and gives the batch window seven tries. The minute is off the hour because GitHub delays schedules at the top of the hour.
+
+Start one by hand with the inputs `repository` (the subject or the scratch repository) and `max-agent-units` (`0` keeps the agent out; the default is 20):
+
+```bash
+gh workflow run factory.yml --repo alanta/azure-egress-proxy-sdlc \
+  -f repository=alanta/azure-egress-proxy-scratch -f max-agent-units=0
+```
+
+Only one run per subject works at a time: the workflow's concurrency group is named after the subject, and a second run waits. A run that waits on the subject's CI is never cancelled, so a new run waits for it to finish. This holds for the workflow only. From now on, run a prepare from the laptop against the scratch repository alone, so that the subject is prepared by one place.
+
+### Setting it up
+
+Once, as an administrator of this repository.
+
+The tokens are in the environment `factory` and not in plain repository secrets. A repository secret reaches every workflow in the repository, including one on a branch that an agent pushed here. An environment limited to `main` reaches only workflows on `main`, which changes only through a reviewed PR. It has no required reviewers, because the daily run has to start without anyone.
+
+```bash
+gh api -X PUT repos/alanta/azure-egress-proxy-sdlc/environments/factory \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/alanta/azure-egress-proxy-sdlc/environments/factory/deployment-branch-policies \
+  -f name=main -f type=branch
+```
+
+Without the CLI: Settings, Environments, New environment `factory`, then Deployment branches and tags, Selected branches and tags, add the branch rule `main`. Leave Required reviewers off.
+
+The secrets, with the tokens of [Before you start](#before-you-start):
+
+| Secret | Value |
+|---|---|
+| `SDLC_GITHUB_TOKEN` | A fine-grained personal access token, read-only, limited to `alanta/azure-egress-proxy` and `alanta/azure-egress-proxy-scratch`, with the permissions Metadata, Contents, Dependabot alerts and Actions, all read. |
+| `SDLC_MACHINE_TOKEN` | The classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. |
+| `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token from `claude setup-token`. |
+
+Set each one with the value read from standard input, so that it is neither in the shell history nor in a command line. `gh` prompts for the value when it isn't piped in; paste it and end with Ctrl-D:
+
+```bash
+for name in SDLC_GITHUB_TOKEN SDLC_MACHINE_TOKEN SDLC_CLAUDE_TOKEN; do
+  gh secret set --env factory "$name" --repo alanta/azure-egress-proxy-sdlc
+done
+gh secret list --env factory --repo alanta/azure-egress-proxy-sdlc
+```
+
+### Finding a run and its output
+
+```bash
+gh run list -w factory.yml --repo alanta/azure-egress-proxy-sdlc
+gh run download <id> --repo alanta/azure-egress-proxy-sdlc
+```
+
+The artifact is the run directory, named `<owner>-<repository>-<run id>-<attempt>`, and is kept for 90 days. Its files are those of [What a run writes](#what-a-run-writes). The job's log shows the progress lines of [What the terminal shows](#what-the-terminal-shows).
+
+### A failed search for token values
+
+Before anything is published, the step "Search the run directory for token values" runs `scripts/ci/check-no-secrets.py` over `runs/` with the three secrets. It fails when a file held the value of a token, and also when something could not be searched. Either way **nothing was uploaded**, and the job's log names the file and the token, never the value.
+
+If a file held a token value, revoke the token it names and replace it as in [Setting it up](#setting-it-up). The runner is gone after the run, so the file can't be looked at afterwards. To find out how the value got there, run the same prepare locally, against the scratch repository where that is enough. If something could not be searched, the log says what; fix that and run again.
+
 ## How a run works
 
 **Order.** Selection orders the units by their most urgent reason (security, then lifecycle, then batch), then by name. Security and lifecycle updates of one module are one unit, named after the module (such as `go-proxy`). The scan's "would prepare" shows each unit's position.
@@ -265,7 +330,7 @@ tail -f runs/alanta/azure-egress-proxy/<commit>/<UTC time>/logs/lifecycle-go-1.2
 
 It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out (and every line cut at 300 characters), thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
 
-**Never publish an agent log**, not in an issue, a PR, a gist or a chat. It holds the agent's own text and the subject's files and CI output, and redaction catches only whole token values: an agent can encode or split a token. Nothing of the factory reads it back.
+**Publish an agent log only through the hosted run.** The log holds the agent's own text and the subject's files and CI output. The hosted run publishes it in its artifact, which is public like this repository, by the maintainer's decision ([ADR-0005](adr/ADR-0005-host-the-factory-on-github-actions.md)), and only after [the search for token values](#a-failed-search-for-token-values). That search finds a token value written out in full; it can't catch an encoded or split token. So don't put a log from a local run in an issue, a PR, a gist or a chat. Nothing of the factory reads it back.
 
 ### Escalations
 

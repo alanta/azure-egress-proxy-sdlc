@@ -32,7 +32,7 @@ This system lives in this repository, separate from the code it maintains.
 
 What each step should do, from discovery to release advice, is described in [docs/functional-workflow.md](docs/functional-workflow.md).
 
-In parallel: a research change on **where the system runs**. GitHub Actions, a cloud job and a dedicated machine are all open. Credential scope and isolation are hard criteria, because the runner will be able to change a security product that ships to the Azure Marketplace.
+It runs as a daily workflow in this repository, on GitHub Actions ([ADR-0005](docs/adr/ADR-0005-host-the-factory-on-github-actions.md), [how to run and set it up](docs/running-a-prepare.md#running-it-on-github-actions)). Credential scope and isolation are hard criteria, because the runner can change a security product that ships to the Azure Marketplace: the tokens sit in an environment that only `main` can use.
 
 ## Decisions so far
 
