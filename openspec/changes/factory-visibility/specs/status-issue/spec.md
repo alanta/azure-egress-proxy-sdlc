@@ -100,7 +100,7 @@ The prepare record SHALL say what the run did with the status issue: opened, upd
 
 ### Requirement: Tell the maintainer about each new blocking need with an issue on the fork
 
-For each need of the run that blocks until the maintainer acts, a unit held for supply chain or spending, a guard setting that stops every push, or the release PR's CI awaiting approval, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from enumerated fields with fixed text, names sanitised as for a PR body, and the maintainer's mention SHALL be a fixed string from the system's configuration; no free text of the record and no upstream text SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
+For each need of the run that blocks until the maintainer acts, a unit held for supply chain or spending (a spending need comes once spending escalations are raised; no run raises one yet), a guard setting that stops every push, or the release PR's CI awaiting approval, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, or one of approval when the release PR's CI wasn't read. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from enumerated fields with fixed text, names sanitised as for a PR body, and the maintainer's mention SHALL be a fixed string from the system's configuration; no free text of the record and no upstream text SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
 
 #### Scenario: A new escalation
 
@@ -121,6 +121,11 @@ For each need of the run that blocks until the maintainer acts, a unit held for 
 
 - **WHEN** a run no longer raises the escalation of an open need issue
 - **THEN** the factory closes that issue
+
+#### Scenario: The need is unknown
+
+- **WHEN** an open need issue concerns a unit held for supply chain, and this run defers that unit, so it doesn't raise the escalation
+- **THEN** the issue is left open, and nothing is written to it
 
 #### Scenario: The maintainer closed it
 

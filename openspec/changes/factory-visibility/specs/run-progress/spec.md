@@ -6,12 +6,22 @@ Lets whoever starts a prepare see, while it runs, which step is running and for 
 
 ### Requirement: Show each step as it starts
 
-A prepare SHALL print one line to standard error as each step starts, with the time, the unit when there is one, and what the step does in the system's own words, such as `lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5`. A followed run SHALL also print each pass, each wait with the stage it waits for, and why it stopped. Standard output SHALL keep only the lines it has today.
+A prepare SHALL print one line to standard error as each step starts, with the time, the unit when there is one, and what the step does in the system's own words, such as `lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5`. A followed run SHALL also print each pass, each wait with the stage it waits for, and why it stopped. Standard output SHALL hold only what the run ends with, printed once when it ends: a `<unit>: <outcome>` line per unit of the last pass, then a `status issue: …` line and a `need issues: …` line saying what came of those issues. A run that an error stops SHALL print none of them, only the error, to standard error.
 
 #### Scenario: A unit goes to the agent
 
 - **WHEN** a prepare gives the unit `lifecycle-go-1.25`, which moves Go from 1.25 to 1.27.5, to the agent
 - **THEN** a line naming the unit, the agent's role, the move and the agent's log file is printed before the agent starts
+
+#### Scenario: Standard output when the run ends
+
+- **WHEN** a followed prepare of two units ends after its third pass
+- **THEN** standard output holds each unit's `<unit>: <outcome>` line once, from the last pass, followed by the `status issue:` and `need issues:` lines, and no progress line
+
+#### Scenario: An error stops the run
+
+- **WHEN** an unexpected error stops a prepare before its record is built
+- **THEN** standard output holds no `<unit>: <outcome>` line and no issue line, and standard error says what stopped it
 
 #### Scenario: A followed run waits
 
