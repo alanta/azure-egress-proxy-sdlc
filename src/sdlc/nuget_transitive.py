@@ -2,26 +2,26 @@
 (transitive-nuget, design decisions 1 and 2).
 
 A target `locked:<lock file>:<package>` is a package of a project's packages.lock.json. It is
-reached in one of three ways, decided here in this order, by one pure function that both the
-applier and the check call, each with its own reading of the commit the change was built on:
+reached in one of three ways, decided here by one pure function that both the applier and the
+check call, each with its own reading of the commit the change was built on:
 
-- A declaration governs it: a `PackageVersion` or `PackageReference` of that name in the
-  project's file or in a `Directory.Packages.props` in its directory or one above. Restore moves
-  the lock with that declaration: the target is lock drift, never pinned.
-- An MSBuild SDK of the project sets it. The lock locks it as `Direct` in every framework while
-  nothing declares it (an implicit reference, such as the packages Aspire.AppHost.Sdk adds), or
-  it is locked at the SDK's version and only packages the SDK sets depend on it. Pinning it
-  would fight the SDK, so the SDK's declaration is raised to the targets' version instead.
+- A declaration governs it: a NuGet declaration of that name in the project's file or in a
+  `Directory.Packages.props` in its directory or one above. Restore moves the lock with that
+  declaration: the target is lock drift, never pinned.
+- An MSBuild SDK of the project sets it. The lock locks it as `Direct` in every framework
+  while nothing declares it (an implicit reference, such as the packages Aspire.AppHost.Sdk
+  adds), or locks it at the SDK's current version and every package that depends on it is set
+  by the SDK. Pinning it would fight the SDK, so the SDK's declaration is raised instead, to
+  the targets' version.
 - Anything else is left to be pinned in the project.
 
 The SDK is the one versioned SDK of the project's file, which the inventory declares on a
-line. What can't be decided is never guessed: a package the SDK would set in a project with no
-versioned SDK, or two (an SDK that only global.json versions is none), an SDK the inventory
-doesn't declare on a line, an implicit package that isn't at the SDK's version, packages of one
-SDK raised to different versions, a new SDK version that isn't a raise or can't be ordered, a
-lock file without exactly one project file beside it, a project file that can't be read
-safely, and a lock file without the target or of the wrong shape. Each raises Undecidable,
-naming the target that stopped it.
+line. What can't be decided is never guessed, and raises Undecidable naming the target that
+stopped it: a package an SDK sets in a project with no versioned SDK or several (an SDK that
+only global.json versions is none), an SDK the inventory doesn't declare on a line of the
+project, a package the SDK sets that isn't locked at the SDK's version, packages it sets moved
+to different versions, a new SDK version that isn't a raise, a lock file without exactly one
+project file beside it, and a lock file or project file that can't be read safely.
 
 Lock files and project files are untrusted data. NuGet's package names compare without case.
 """
@@ -50,7 +50,7 @@ class Undecidable(Exception):
 
 @dataclass(frozen=True)
 class Declared:
-    """A NuGet declaration of the base inventory."""
+    """A NuGet declaration of the base inventory: its id, file, package, version and line."""
 
     dependency: str
     file: str
@@ -61,7 +61,7 @@ class Declared:
 
 @dataclass(frozen=True)
 class SdkRaise:
-    """The raise of a project's MSBuild SDK on its declaration line, and the targets it sets."""
+    """The raise of a project's MSBuild SDK on its declaration's line, and the targets it sets."""
 
     dependency: str
     file: str
@@ -95,7 +95,7 @@ class PinTarget:
 @dataclass(frozen=True)
 class Plan:
     sdk_raises: tuple[SdkRaise, ...]
-    drift: tuple[str, ...]  # targets a declaration governs, reached by restore
+    drift: tuple[str, ...]  # the targets a declaration governs, which restore reaches
     pins: tuple[PinTarget, ...]
 
 
@@ -103,17 +103,7 @@ class Plan:
 class _Target:
     dependency: str
     package: str
-    version: Any
-
-
-@dataclass(frozen=True)
-class _Entry:
-    """A package as one framework of a lock file locks it."""
-
-    name: str
-    type: str
-    resolved: str | None
-    dependencies: dict[str, str]  # by the lowercased name, the version or range it records
+    version: str
 
 
 def plan(
@@ -122,9 +112,9 @@ def plan(
     locks: Mapping[str, Any],
     projects: Mapping[str, bytes],
 ) -> Plan:
-    """How each `locked:` target of the unit is reached. `locks` holds each lock file's parsed
-    JSON by its path, `projects` the text of at least every project file beside a target's lock
-    file. Raises Undecidable."""
+    """How each `locked:` target of the unit is reached. `inventory` holds the base's NuGet
+    declarations, `locks` each lock file's parsed JSON by its path, and `projects` the text of
+    at least every project file beside a target's lock file. Raises Undecidable."""
     declared = list(inventory)
     by_lock: dict[str, list[_Target]] = {}
     for target in targets:
@@ -132,12 +122,17 @@ def plan(
         if not isinstance(dependency, str) or not dependency.startswith(LOCKED):
             continue
         lock, _, package = dependency.removeprefix(LOCKED).rpartition(":")
-        if not lock or not package:
-            raise Undecidable(f"{dependency} doesn't name a lock file and a package", dependency=dependency)
-        by_lock.setdefault(lock, []).append(_Target(dependency, package, target.get("version")))
+        version = target.get("version")
+        if not lock or not package or not isinstance(version, str) or not version:
+            raise Undecidable(
+                f"{dependency} doesn't name a lock file, a package and a version to move to",
+                dependency=dependency,
+            )
+        by_lock.setdefault(lock, []).append(_Target(dependency, package, version))
     raises, drift, pins = [], [], []
-    for lock, wanted in sorted(by_lock.items()):
-        sdk_raise, governed, pinned = _plan_lock(lock, sorted(wanted, key=lambda t: t.dependency), declared, locks, projects)
+    for path, wanted in sorted(by_lock.items()):
+        wanted.sort(key=lambda t: t.dependency)
+        sdk_raise, governed, pinned = _plan_lock(path, wanted, declared, locks, projects)
         raises += [sdk_raise] if sdk_raise else []
         drift += governed
         pins += pinned
@@ -158,110 +153,127 @@ def _plan_lock(
     try:
         lock = _Lock(locks[path])
     except ValueError as error:
-        raise Undecidable(f"{first}'s lock file {path} can't be read: {error}", dependency=first) from error
-    project = _project_beside(path, projects, first)
+        raise Undecidable(
+            f"{first}'s lock file {path} can't be read: {error}", dependency=first
+        ) from error
+    directory = PurePosixPath(path).parent
+    beside = sorted(
+        p for p in projects if msbuild.is_project(p) and PurePosixPath(p).parent == directory
+    )
+    if len(beside) != 1:
+        raise Undecidable(
+            f"{first}'s lock file {path} has no single project file beside it "
+            f"(found {', '.join(beside) or 'none'})",
+            dependency=first,
+        )
+    project = beside[0]
     try:
         sdks = msbuild.versioned_sdks(projects[project])
     except msbuild.NotAProject as error:
-        raise Undecidable(f"{first}'s project {project} can't be read safely: {error}", dependency=first) from error
+        raise Undecidable(
+            f"{first}'s project {project} can't be read safely: {error}", dependency=first
+        ) from error
     for target in wanted:
-        if not lock.has(target.package):
-            raise Undecidable(f"{target.dependency}: {path} doesn't lock {target.package}", dependency=target.dependency)
-    governed = _governing(project, declared)
+        if not lock.resolved(target.package):
+            raise Undecidable(
+                f"{target.dependency}: {path} doesn't lock {target.package}",
+                dependency=target.dependency,
+            )
+    centrals = {str(d / CENTRAL) for d in PurePosixPath(project).parents}
+    governed = {d.name.lower() for d in declared if d.file == project or d.file in centrals}
+    sdk_set = lock.sdk_set(governed, {version for _, version in sdks})
     drift = [t.dependency for t in wanted if t.package.lower() in governed]
-    rest = [t for t in wanted if t.package.lower() not in governed]
-    sdk_version = sdks[0][1] if len(sdks) == 1 else None
-    sdk_set = lock.sdk_set(governed, sdk_version)
-    setting = [t for t in rest if t.package.lower() in sdk_set]
-    if setting and sdk_version is None:
-        shown = ", ".join(f"{name}/{version}" for name, version in sdks) or "no versioned MSBuild SDK"
-        raise Undecidable(
-            f"{setting[0].dependency} is set by an MSBuild SDK, and {project} declares {shown}, "
-            "so which SDK sets it can't be told",
-            dependency=setting[0].dependency,
-        )
-    sdk_raise = _sdk_raise(project, sdks[0], setting, lock.implicit(governed), declared) if setting else None
+    setting = [t for t in wanted if t.package.lower() in sdk_set]
     pins = [
-        PinTarget(t.dependency, lock.name(t.package), _version(t), path, project)
-        for t in rest
-        if t not in setting
+        PinTarget(t.dependency, t.package, t.version, path, project)
+        for t in wanted
+        if t.package.lower() not in governed | sdk_set
     ]
+    sdk_raise = _sdk_raise(project, sdks, setting, lock, declared) if setting else None
     return sdk_raise, drift, pins
-
-
-def _project_beside(lock: str, projects: Mapping[str, bytes], first: str) -> str:
-    """The one project file in the lock file's directory, not in a directory below it."""
-    directory = PurePosixPath(lock).parent
-    beside = sorted(p for p in projects if msbuild.is_project(p) and PurePosixPath(p).parent == directory)
-    if len(beside) != 1:
-        found = ", ".join(beside) or "none"
-        raise Undecidable(
-            f"{first}'s lock file {lock} has no single project file beside it (found {found})",
-            dependency=first,
-        )
-    return beside[0]
-
-
-def _governing(project: str, declared: list[Declared]) -> set[str]:
-    """The lowercased names of the packages a declaration governs in the project: in its own
-    file, or in a Directory.Packages.props in its directory or one above."""
-    centrals = {str(directory / CENTRAL) for directory in PurePosixPath(project).parents}
-    return {d.name.lower() for d in declared if d.file == project or d.file in centrals}
 
 
 def _sdk_raise(
     project: str,
-    sdk: tuple[str, str],
+    sdks: list[tuple[str, str]],
     setting: list[_Target],
-    implicit: set[str],
+    lock: "_Lock",
     declared: list[Declared],
 ) -> SdkRaise:
-    """The SDK raised to the version of the targets it sets, which must agree and be a raise."""
+    """The SDK that sets the targets, raised from the version they are locked at to their new
+    version, which must agree and be a raise."""
     first = setting[0].dependency
-    name, current = sdk
-    lines = [d for d in declared if d.file == project and d.name.lower() == name.lower() and d.line is not None]
-    if len(lines) != 1:
+    declaration, line = _setting_sdk(project, sdks, first, declared)
+    name, current = declaration.name, declaration.current
+    for target in setting:
+        locked = lock.resolved(target.package)
+        if locked != {current}:
+            raise Undecidable(
+                f"{target.dependency} is set by {name} at {current}, "
+                f"but is locked at {', '.join(sorted(map(str, locked)))}",
+                dependency=target.dependency,
+            )
+    versions = sorted({t.version for t in setting})
+    if len(versions) > 1:
         raise Undecidable(
-            f"{first} is set by {name}, which the inventory doesn't declare on one line of {project}",
+            f"{first} is set by {name} with other targets, which move to different versions "
+            f"({', '.join(versions)})",
             dependency=first,
         )
-    declaration = lines[0]
+    (new,) = versions
+    old_key, new_key = semver.key(current), semver.key(new)
+    if old_key is None or new_key is None or new_key <= old_key:
+        raise Undecidable(
+            f"{first} would move {name} from {current} to {new}, which isn't a raise",
+            dependency=first,
+        )
+    return SdkRaise(
+        declaration.dependency, project, line, current, new, tuple(t.dependency for t in setting)
+    )
+
+
+def _setting_sdk(
+    project: str, sdks: list[tuple[str, str]], first: str, declared: list[Declared]
+) -> tuple[Declared, int]:
+    """The SDK that sets packages of the project: its one versioned SDK, which the inventory
+    declares on one line of it, at the same version. Its declaration and that line."""
+    if len(sdks) != 1:
+        shown = ", ".join(f"{name}/{version}" for name, version in sdks)
+        raise Undecidable(
+            f"{first} is set by an MSBuild SDK, and {project} declares "
+            f"{shown or 'no versioned MSBuild SDK'}, so which SDK sets it can't be told",
+            dependency=first,
+        )
+    ((name, current),) = sdks
+    lines = [
+        (d, line)
+        for d in declared
+        if d.file == project and d.name.lower() == name.lower() and (line := d.line) is not None
+    ]
+    if len(lines) != 1:
+        raise Undecidable(
+            f"{first} is set by {name}, which the inventory doesn't declare "
+            f"on one line of {project}",
+            dependency=first,
+        )
+    ((declaration, line),) = lines
     if declaration.current != current:
         raise Undecidable(
             f"{first} is set by {name}, which {project} declares at {current} "
             f"and the inventory at {declaration.current}",
             dependency=first,
         )
-    for target in setting:
-        if target.package.lower() in implicit and target.version is not None:
-            pass
-    versions = sorted({_version(t) for t in setting})
-    if len(versions) > 1:
-        raise Undecidable(
-            f"{first} is set by {name} with other targets, which are raised to different versions "
-            f"({', '.join(versions)})",
-            dependency=first,
-        )
-    new = versions[0]
-    old_key, new_key = semver.key(current), semver.key(new)
-    if old_key is None or new_key is None:
-        raise Undecidable(f"{first} would raise {name} from {current} to {new}, which can't be ordered", dependency=first)
-    if new_key <= old_key:
-        raise Undecidable(f"{first} would move {name} from {current} to {new}, which isn't a raise", dependency=first)
-    return SdkRaise(
-        declaration.dependency,
-        project,
-        declaration.line or 0,
-        current,
-        new,
-        tuple(t.dependency for t in setting),
-    )
+    return declaration, line
 
 
-def _version(target: _Target) -> str:
-    if not isinstance(target.version, str) or not target.version:
-        raise Undecidable(f"{target.dependency} has no version to move to", dependency=target.dependency)
-    return target.version
+@dataclass(frozen=True)
+class _Entry:
+    """A package as one framework of a lock file locks it."""
+
+    name: str
+    type: str
+    resolved: str | None
+    dependencies: dict[str, str]  # by the lowercased name, the version or range it records
 
 
 class _Lock:
@@ -270,45 +282,32 @@ class _Lock:
     def __init__(self, data: Any) -> None:
         self.frameworks = _frameworks(data)
 
-    def has(self, name: str) -> bool:
-        return any(name.lower() in packages for packages in self.frameworks)
+    def resolved(self, name: str) -> set[str | None]:
+        """The versions it locks the package at, over its frameworks; empty when it doesn't."""
+        return {p[name.lower()].resolved for p in self.frameworks if name.lower() in p}
 
-    def name(self, name: str) -> str:
-        """The package's name as the lock writes it."""
-        return next(p[name.lower()].name for p in self.frameworks if name.lower() in p)
-
-    def implicit(self, governed: set[str]) -> set[str]:
-        """The packages locked as Direct in every framework that no declaration governs."""
-        names = set.intersection(*({n for n, e in p.items() if e.type == "Direct"} for p in self.frameworks))
-        return names - governed
-
-    def sdk_set(self, governed: set[str], version: str | None) -> set[str]:
-        """The packages an SDK at `version` sets: the implicit ones, then each locked at that
-        version in every framework that only packages it sets depend on. Without a version,
-        any version counts, so that a package an SDK might set isn't taken for one to pin."""
+    def sdk_set(self, governed: set[str], versions: set[str]) -> set[str]:
+        """The lowercased names of the packages an SDK at one of `versions` sets: those locked
+        as Direct in every framework that no declaration governs, then, until none is added,
+        each locked at one of the versions that only packages it sets depend on."""
         dependents: dict[str, set[str]] = {}
         for packages in self.frameworks:
             for entry in packages.values():
                 for needed in entry.dependencies:
                     dependents.setdefault(needed, set()).add(entry.name.lower())
-        found = self.implicit(governed)
-        while True:
-            more = {
-                name
-                for name in self.names() - found - governed
-                if dependents.get(name)
-                and dependents[name] <= found
-                and (version is None or self.versions(name) == {version})
-            }
-            if not more:
-                return found
+        direct = ({n for n, e in p.items() if e.type == "Direct"} for p in self.frameworks)
+        found = set.intersection(*direct) - governed
+        names = {name for packages in self.frameworks for name in packages} - governed
+        while more := {
+            name
+            for name in names - found
+            if dependents.get(name)
+            and dependents[name] <= found
+            and len(locked := self.resolved(name)) == 1
+            and locked <= versions
+        }:
             found |= more
-
-    def names(self) -> set[str]:
-        return {name for packages in self.frameworks for name in packages}
-
-    def versions(self, name: str) -> set[str | None]:
-        return {p[name].resolved for p in self.frameworks if name in p}
+        return found
 
 
 def _frameworks(data: Any) -> list[dict[str, _Entry]]:
@@ -331,7 +330,8 @@ def _frameworks(data: Any) -> list[dict[str, _Entry]]:
                 raise ValueError(f"{name} in {framework} has dependencies that aren't versions")
             if name.lower() in entries:
                 raise ValueError(f"{framework} locks {name} twice")
-            entries[name.lower()] = _Entry(name, entry["type"], resolved, {k.lower(): v for k, v in needs.items()})
+            lowered = {k.lower(): v for k, v in needs.items()}
+            entries[name.lower()] = _Entry(name, entry["type"], resolved, lowered)
         read.append(entries)
     return read
 
@@ -339,13 +339,10 @@ def _frameworks(data: Any) -> list[dict[str, _Entry]]:
 def required_minimum(lock: Any, package: str) -> tuple[str, str] | None:
     """The highest minimum version the lock file's packages record for `package`, and the
     package that records it: on a tie, one the lock locks as Direct, then the first by name.
-    None when nothing records one, or when one can't be read or ordered: unknown, not a guess."""
-    try:
-        frameworks = _frameworks(lock)
-    except ValueError:
-        return None
+    None when no package records one. Raises ValueError when the lock file can't be read or a
+    recorded version can't be ordered: unknown, not a guess."""
     found = []
-    for packages in frameworks:
+    for packages in _frameworks(lock):
         for entry in packages.values():
             recorded = entry.dependencies.get(package.lower())
             if recorded is None:
@@ -354,7 +351,7 @@ def required_minimum(lock: Any, package: str) -> tuple[str, str] | None:
             minimum = ranged[1] if ranged else recorded.strip()
             key = semver.key(minimum)
             if key is None:
-                return None
+                raise ValueError(f"{entry.name} records {recorded!r} for {package}")
             found.append((key, entry.type != "Direct", entry.name, minimum))
     if not found:
         return None

@@ -28,6 +28,9 @@ the change's only by a target's version replaced by its new version, as a whole 
 only where a version is written on the target's recorded line: an SDK's (the `Sdk` attribute,
 the `Version` next to it, an `Sdk` element's attributes), a reference's version, or a
 property's value. A condition, an import's project or any other value stays as it is.
+
+`versioned_sdks` reads, with the same parser, which SDKs a project declares with a version
+for `nuget_transitive`.
 """
 
 import re
@@ -77,9 +80,9 @@ def is_project(path: str) -> bool:
 
 def versioned_sdks(text: bytes) -> list[tuple[str, str]]:
     """The name and version of each SDK the project declares with a version: in the `Sdk`
-    attribute of `Project`, which may list several (`A/1.0;B`), in an `Sdk` element, or in an
-    `Import` that names an SDK and its version. An SDK without a version, which global.json or
-    the .NET SDK resolves, isn't one. Raises NotAProject when the text can't be read safely."""
+    attribute of `Project`, which may list several (`A/1.0;B`), or in an `Sdk` element under
+    `Project`. An SDK without a version, which global.json or the .NET SDK resolves, isn't one,
+    nor is an `Import` of an SDK. Raises NotAProject when the text can't be read safely."""
     root = _parse(text).root
     if root is None or _local(root.tag) != "Project":
         raise NotAProject("not an MSBuild project")
@@ -88,10 +91,9 @@ def versioned_sdks(text: bytes) -> list[tuple[str, str]]:
         name, slash, version = (part.strip() for part in sdk.partition("/"))
         if name and slash and version:
             found.append((name, version))
-    for element in root.iter():
-        named = {"Sdk": "Name", "Import": "Sdk"}.get(_local(element.tag))
-        name, version = (element.get(key, "").strip() for key in (named or "", "Version"))
-        if named and name and version:
+    for element in root:
+        name, version = (element.get(key, "").strip() for key in ("Name", "Version"))
+        if _local(element.tag) == "Sdk" and name and version:
             found.append((name, version))
     return found
 

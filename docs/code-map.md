@@ -19,6 +19,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
 - `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `agent_log` (the agent's stream: its result line, its readable log in `logs/`, its tool calls; `Run.start_agent` names the log), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
+- `nuget_transitive` — how a NuGet package that a lock file names but nothing declares is reached: by restore, by raising its MSBuild SDK, or by a pin; and the minimum a lock file requires of a package. `semver` — the version order it and `check` share.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
 - `integration_branch` — `sdlc/integration`: trailers, reading it back as groups, stamping, and `reusable`, whether a found group may be reused. `branch` — a step's trailers. `marker` — the marker on `sdlc/<unit>`.
 - `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable` with the state of each stage. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
