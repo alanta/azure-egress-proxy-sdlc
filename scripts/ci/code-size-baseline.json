@@ -120,7 +120,7 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts, and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare/__init__.py::prepare_units": {
-    "size": 87,
+    "size": 84,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare/carry.py::_carry": {
@@ -228,7 +228,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/selection.py::_lifecycle_units": {
-    "size": 80,
+    "size": 78,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/selection.py::_merged": {
