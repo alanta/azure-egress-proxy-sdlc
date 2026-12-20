@@ -580,8 +580,8 @@ def test_the_body_says_each_raise_and_pin_beyond_the_plan():
             "dependency": "nuget:Directory.Packages.props:Microsoft.Bcl.Cryptography",
             "version": "10.0.16",
             "projects": [
-                "src/ControlPlane/ControlPlane.csproj",
                 "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+                "src/ControlPlane/ControlPlane.csproj",
             ],
         },
     ]
@@ -595,8 +595,8 @@ def test_the_body_says_each_raise_and_pin_beyond_the_plan():
         "version of Microsoft.Extensions.Http to 10.0.14, required by Aspire.Hosting.AppHost in "
         f"{lock}; locked:{lock}:MessagePack went past its target to 2.5.307: NuGet's resolution "
         "raised it, since another package of its lock file requires that version; pins "
-        "Microsoft.Bcl.Cryptography 10.0.16 in src/ControlPlane/ControlPlane.csproj and "
-        "src/ControlPlane.Tests/ControlPlane.Tests.csproj"
+        "Microsoft.Bcl.Cryptography 10.0.16 in src/ControlPlane.Tests/ControlPlane.Tests.csproj "
+        "and src/ControlPlane/ControlPlane.csproj"
     ) in body
     assert (
         f"- **Derived target:** {ASPIRE} 13.5.4 to 13.6.5, the MSBuild SDK raise that sets "

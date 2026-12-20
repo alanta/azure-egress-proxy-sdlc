@@ -4104,7 +4104,7 @@
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "description": "For an MSBuild SDK raise: the ids of the unit's targets it reaches.",
+            "description": "For an MSBuild SDK raise: the ids of the unit's targets it reaches, sorted.",
             "items": {
               "type": "string",
               "minLength": 1

@@ -160,8 +160,7 @@ class Unreadable:
 
 def canonical_derived(derived: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The derived targets with only the recorded fields of each and of its cause, sorted by
-    all of them. Raises
-    ValueError on anything that isn't the record's derived targets."""
+    all of them. Raises ValueError on anything that isn't the record's derived targets."""
     kept: list[dict[str, Any]] = []
     try:
         for d in derived:

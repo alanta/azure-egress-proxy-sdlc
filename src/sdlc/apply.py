@@ -244,7 +244,7 @@ def _derive(
         try:
             moves.append(_locate(checkout, target, by_id.get(target["dependency"])))
         except _Stop as stop:
-            stops.append(_derived_stop(stop, target, edits))
+            stops.append(_derived_stop(stop, target, edits, derived))
     # As for targets: one without an applier says what the unit is, over one that fails.
     stops.sort(key=lambda s: s.result.outcome != NO_APPLIER_YET)
     if stops:
@@ -253,7 +253,7 @@ def _derive(
         _edit(checkout, moves)
     except _Stop as stop:
         target = next(m.target for m in moves if m.target["dependency"] == stop.dependency)
-        raise _derived_stop(stop, target, edits) from None
+        raise _derived_stop(stop, target, edits, derived) from None
     return derived
 
 
@@ -264,29 +264,29 @@ def directive_on(text: str, line: int) -> str | None:
     return words[0] if words else None
 
 
-def _derived_stop(stop: "_Stop", target: dict[str, Any], edits: list[_Edit]) -> "_Stop":
+def _derived_stop(
+    stop: "_Stop", target: dict[str, Any], edits: list[_Edit], derived: list[dict[str, Any]]
+) -> "_Stop":
     """A derived target's stop, named as the unit's target behind its cause, as the record
-    names what stopped a unit: the one whose go.mod raised its go directive, the first an SDK
-    raise sets, or the first locked in the lock file that requires a forced raise, else the
-    first. Where, and the detail, name the derived declaration."""
+    names what stopped a unit: the one whose go.mod raised its go directive; for an SDK raise,
+    the first target it sets; for a central raise an SDK raise forces, the first target the SDK
+    raise among the unit's `derived` targets sets. Where, and the detail, name the derived
+    declaration."""
     if "raise" in target:
         file = target["raise"]["file"]
-        behind = next(e.target for e in edits if e.file == file)
+        behind = next(e.target["dependency"] for e in edits if e.file == file)
         cause = f"the go directive raise in {file}"
     elif "sets" in target:
-        behind = next(e.target for e in edits if e.target["dependency"] == target["sets"][0])
-        cause = f"the MSBuild SDK raise for {target['sets'][0]}"
+        behind = target["sets"][0]
+        cause = f"the MSBuild SDK raise for {behind}"
     else:
         by = target["required_by"]
-        lock = f"locked:{by['file']}:"
-        behind = next(
-            (e.target for e in edits if e.target["dependency"].startswith(lock)), edits[0].target
-        )
+        behind = next(d["sets"][0] for d in derived if "sets" in d)
         cause = f"what {by['package']} requires in {by['file']}"
     return _Stop(
         stop.result.outcome,
         f"derived from {cause}: " + stop.result.stopped["detail"],
-        behind,
+        {"dependency": behind},
         **{k: v for k, v in stop.result.stopped.items() if k in ("file", "line")},
     )
 

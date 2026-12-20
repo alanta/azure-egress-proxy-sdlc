@@ -12,8 +12,8 @@ from typing import Any
 from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
-from sdlc.prepare_record import validate_prepare_record
-from sdlc.prepare_report import pass_name, render
+from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, validate_prepare_record
+from sdlc.prepare_report import move_text, pass_name, render
 from sdlc.report import count as counted
 
 
@@ -87,8 +87,9 @@ def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict
 def _evidence(reason: dict[str, Any]) -> str:
     """A review reason as the escalation's evidence. A pseudo-version target is said to pin a
     commit, which holds for every one; whether no tagged release reaches a fix is the release
-    PR's to say (decision 2). The modules a change adds transitively are listed under "review:
-    supply chain", with their count (the maintainer's decision 5)."""
+    PR's to say (decision 2). A raise or pin beyond the plan is said as the report says it, cut
+    to the bound. The modules a change adds transitively are listed under "review: supply
+    chain", with their count (the maintainer's decision 5)."""
     if reason["kind"] == "transitive_modules":
         modules = reason["modules"]
         shown = ", ".join(modules[:MODULES_SHOWN])
@@ -98,11 +99,8 @@ def _evidence(reason: dict[str, Any]) -> str:
         )
     if reason["kind"] == "pseudo_version":
         return f"pseudo_version: {reason['dependency']} pins a commit"
-    if reason["kind"] == "raised_target":
-        return (
-            f"raised_target: {reason['dependency']} raised past its target to "
-            f"{reason['version']} by Go's version selection"
-        )
+    if reason["kind"] in MOVE_KINDS:
+        return f"{reason['kind']}: {move_text(reason)}"[:DETAIL_LENGTH]
     detail = reason.get("path") or reason.get("dependency")
     return f"{reason['kind']}: {detail}" if detail else reason["kind"]
 

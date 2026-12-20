@@ -13,7 +13,6 @@ from sdlc.apply import (
     Applied,
     Stopped,
     _derived_stop,
-    _Edit,
     _Stop,
     lines,
 )
@@ -788,29 +787,39 @@ def test_a_go_directive_that_isnt_a_go_version_stops_go_mod_tidy(toolchain, monk
 
 APPHOST_LOCK = "src/AppHost/packages.lock.json"
 ASPIRE_HOSTING = f"locked:{APPHOST_LOCK}:Aspire.Hosting"
-FORCED_BY = {"file": APPHOST_LOCK, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+SDK_RAISE = {
+    "dependency": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+    "current": "13.5.4",
+    "version": "13.6.5",
+    "sets": [ASPIRE_HOSTING, f"locked:{APPHOST_LOCK}:Aspire.Hosting.AppHost"],
+}
+FORCED_RAISE = {
+    "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http",
+    "current": "10.0.12",
+    "version": "10.0.14",
+    "required_by": {
+        "file": APPHOST_LOCK,
+        "package": "Aspire.Hosting.AppHost",
+        "version": "10.0.14",
+    },
+}
 
 
 @pytest.mark.parametrize(
-    "cause, said",
+    "stopped, said",
     [
-        ({"sets": [ASPIRE_HOSTING]}, f"the MSBuild SDK raise for {ASPIRE_HOSTING}"),
-        (
-            {"required_by": FORCED_BY},
-            f"what Aspire.Hosting.AppHost requires in {APPHOST_LOCK}",
-        ),
+        (SDK_RAISE, f"the MSBuild SDK raise for {ASPIRE_HOSTING}"),
+        (FORCED_RAISE, f"what Aspire.Hosting.AppHost requires in {APPHOST_LOCK}"),
     ],
 )
-def test_a_nuget_derived_targets_stop_names_the_target_behind_its_cause(cause, said):
-    other = target("locked:src/ControlPlane/packages.lock.json:MessagePack", "2.5.302", "2.5.303")
-    hosting = target(ASPIRE_HOSTING, "13.5.4", "13.6.5")
-    derived = {"dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http"}
-    stop = _Stop(APPLY_FAILED, "no line to edit", derived | cause, file="Directory.Packages.props")
-    edits = [_Edit(other, "src/ControlPlane/ControlPlane.csproj", 1), _Edit(hosting, "x", 1)]
+def test_a_nuget_derived_targets_stop_names_the_target_behind_its_cause(stopped, said):
+    # The unit's targets are locked-only, so none of them is a line edit.
+    where = {"file": stopped["dependency"].split(":")[1], "line": 3}
+    stop = _Stop(APPLY_FAILED, "no line to edit", stopped, **where)
 
-    named = _derived_stop(stop, derived | cause, edits).result
+    named = _derived_stop(stop, stopped, [], [FORCED_RAISE, SDK_RAISE]).result
     assert named.stopped == {
         "detail": f"derived from {said}: no line to edit",
         "dependency": ASPIRE_HOSTING,
-        "file": "Directory.Packages.props",
+        **where,
     }

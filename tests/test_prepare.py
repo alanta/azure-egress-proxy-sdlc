@@ -1849,6 +1849,44 @@ def test_the_modules_evidence_is_bounded_and_names_only_plain_names():
     assert len(prepare._evidence({"kind": "transitive_modules", "modules": longest})) <= 1000
 
 
+def test_the_evidence_says_each_raise_and_pin_beyond_the_plan_with_its_cause():
+    lock = "src/AppHost/packages.lock.json"
+    forced = {"file": lock, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+    http = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
+    pin = "nuget:Directory.Packages.props:Microsoft.Bcl.Cryptography"
+    said = {
+        "forced_raise": prepare._evidence(
+            {
+                "kind": "forced_raise",
+                "dependency": http,
+                "version": "10.0.14",
+                "required_by": forced,
+            }
+        ),
+        "pin": prepare._evidence(
+            {"kind": "pin", "dependency": pin, "version": "10.0.16", "projects": ["a", "b"]}
+        ),
+        "locked": prepare._evidence(
+            {"kind": "raised_target", "dependency": f"locked:{lock}:x", "version": "2"}
+        ),
+        "go": prepare._evidence(
+            {"kind": "raised_target", "dependency": "gomod:a:b", "version": "2"}
+        ),
+    }
+    assert said == {
+        "forced_raise": "forced_raise: raises the central version of Microsoft.Extensions.Http "
+        f"to 10.0.14, required by Aspire.Hosting.AppHost in {lock}",
+        "pin": "pin: pins Microsoft.Bcl.Cryptography 10.0.16 in a and b",
+        "locked": f"raised_target: locked:{lock}:x went past its target to 2: NuGet's resolution "
+        "raised it, since another package of its lock file requires that version",
+        "go": "raised_target: gomod:a:b went past its target to 2: Go's version selection raised "
+        "it, since another target requires that version",
+    }
+    many = [f"src/{'p' * 200}{i}/p.csproj" for i in range(10)]
+    reason = {"kind": "pin", "dependency": pin, "version": "1", "projects": many}
+    assert len(prepare._evidence(reason)) == 1000
+
+
 # The spending limits (task 7.2; the maintainer's decision 4)
 
 

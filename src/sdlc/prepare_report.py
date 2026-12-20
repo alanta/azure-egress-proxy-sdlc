@@ -92,13 +92,14 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
     return lines
 
 
-# Why a change needs review, for each kind of `move_reasons`.
-MOVES_NEED_REVIEW = {
-    "sdk_raise": "the MSBuild SDK raise",
-    "forced_raise": "the forced raise",
-    "raised_target": "the raised target",
-    "pin": "the pin",
-}
+# Why a change needs review, for each kind of `move_reasons`, in their order.
+MOVES_NEED_REVIEW = dict(
+    zip(
+        MOVE_KINDS,
+        ("the MSBuild SDK raise", "the forced raise", "the raised target", "the pin"),
+        strict=True,
+    )
+)
 
 
 def _check(check: dict[str, Any]) -> list[str]:
@@ -126,14 +127,14 @@ def _check(check: dict[str, Any]) -> list[str]:
         lines.append(f"  - {_raised(r)}")
     for p in check.get("pins", []):
         lines.append(
-            f"  - pin: {text(p['dependency'])} at {text(p['version'])} in {_and(p['projects'])}, "
-            f"declared in {text(p['central'])}"
+            f"  - pin: {text(p['dependency'])} at {text(p['version'])} in "
+            f"{text(_and(p['projects']))}, declared in {text(p['central'])}"
         )
     if check["needs_review"]:
         why = [_paths(check["review_paths"])] if check["review_paths"] else []
         why += ["the Go directive raise"] if check["directive_raises"] else []
         moves = {r["kind"] for r in move_reasons(check)}
-        why += [MOVES_NEED_REVIEW[k] for k in MOVE_KINDS if k in moves]
+        why += [said for kind, said in MOVES_NEED_REVIEW.items() if kind in moves]
         lines.append(f"  - needs review: {'; '.join(why)}")
     return lines
 
@@ -162,35 +163,35 @@ def _raised(raised: dict[str, Any]) -> str:
 
 
 def move_text(reason: dict[str, Any]) -> str:
-    """A review reason of `move_reasons` as the report and the PR body say it, escaped. A
-    target's ecosystem says what raised it: a lock file's package is NuGet's, else Go's."""
-    kind = reason["kind"]
-    name = text(reason["dependency"].split(":", 2)[-1])
-    version = text(reason["version"])
+    """A review reason of `move_reasons` as the report, the PR body and the escalation's
+    evidence say it, not yet escaped. A target's ecosystem says what raised it: a lock file's
+    package is NuGet's, else Go's."""
+    kind, dependency, version = reason["kind"], reason["dependency"], reason["version"]
+    name = dependency.rpartition(":")[2]
     if kind == "sdk_raise":
         return f"raises the MSBuild SDK {name} to {version}"
     if kind == "forced_raise":
         by = reason["required_by"]
         return (
-            f"raises the central version of {name} to {version}, required by "
-            f"{text(by['package'])} in {text(by['file'])}"
+            f"raises the central version of {name} to {version}, required by {by['package']} "
+            f"in {by['file']}"
         )
     if kind == "pin":
         return f"pins {name} {version} in {_and(reason['projects'])}"
-    if reason["dependency"].startswith("locked:"):
+    if dependency.startswith("locked:"):
         return (
-            f"{text(reason['dependency'])} went past its target to {version}: NuGet's "
-            "resolution raised it, since another package of its lock file requires that version"
+            f"{dependency} went past its target to {version}: NuGet's resolution raised it, "
+            "since another package of its lock file requires that version"
         )
     return (
-        f"{text(reason['dependency'])} went past its target to {version}: Go's version "
-        "selection raised it, since another target requires that version"
+        f"{dependency} went past its target to {version}: Go's version selection raised it, "
+        "since another target requires that version"
     )
 
 
 def _and(items: list[str]) -> str:
-    shown = [text(i) for i in items]
-    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
+    """The items as one list in prose, not yet escaped."""
+    return " and ".join([", ".join(items[:-1]), items[-1]] if len(items) > 1 else items)
 
 
 def raise_text(raised: dict[str, Any], raises: list[dict[str, Any]]) -> str:
@@ -586,7 +587,7 @@ def derived_text(derived: dict[str, Any]) -> str:
     """A derived target with its cause, as the report and the PR body say it, escaped."""
     move = f"{text(derived['dependency'])} {text(derived['current'])} to {text(derived['version'])}"
     if "sets" in derived:
-        return f"{move}, the MSBuild SDK raise that sets {_and(derived['sets'])}"
+        return f"{move}, the MSBuild SDK raise that sets {text(_and(derived['sets']))}"
     if "required_by" in derived:
         by = derived["required_by"]
         return f"{move}, the minimum {text(by['package'])} requires in {text(by['file'])}"
@@ -599,6 +600,6 @@ def _evidence(reason: dict[str, Any]) -> str:
         modules = reason["modules"]
         return text(f"review: supply chain ({count(len(modules), 'module')}: {', '.join(modules)})")
     if reason["kind"] in MOVE_KINDS:
-        return move_text(reason)
+        return text(move_text(reason))
     detail = reason.get("path") or reason.get("dependency")
     return text(f"{reason['kind']} ({detail})" if detail else reason["kind"])

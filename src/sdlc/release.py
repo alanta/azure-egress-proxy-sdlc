@@ -98,7 +98,7 @@ def review_text(reason: dict[str, Any], secured: set[str]) -> str:
         )
         return f"pseudo-version target {text(dependency)}: {why}"
     if kind in MOVE_KINDS:
-        return prepare_report.move_text(reason)
+        return text(prepare_report.move_text(reason))
     if kind == "transitive_modules":
         return f"adds {count(len(reason['modules']), 'module')} transitively (supply chain)"
     if kind == "path":

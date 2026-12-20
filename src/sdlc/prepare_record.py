@@ -509,7 +509,7 @@ def check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> li
             problems.append(f"{path}.failures[{j}]: {dep_id!r} is a target of the unit")
 
     problems += _cause_problems(check, targets, path)
-    problems += _pin_problems(check, path)
+    problems += _pin_problems(unit, check, path)
 
     listed: set[str] = set()
     for j, moved in enumerate(check["transitive_changes"]):
@@ -584,36 +584,56 @@ def move_reasons(check: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _cause_problems(check: dict[str, Any], targets: set[str], path: str) -> list[str]:
     """Each derived target follows a cause the change shows: a go raise the check lists, an
-    SDK raise that reaches targets of the unit, or a minimum it was raised to exactly."""
+    SDK raise that reaches targets of the unit, listed sorted, or a minimum it was raised to
+    exactly, which only an SDK raise of the change forces."""
     problems = []
     raised = {(r["file"], r["to"]) for r in check["directive_raises"] if r["directive"] == "go"}
+    sdk_raised = any("sets" in d for d in check["derived_targets"])
     for j, target in enumerate(check["derived_targets"]):
         where = f"{path}.derived_targets[{j}]"
         cause = target.get("raise")
         if cause is not None and (cause["file"], cause["to"]) not in raised:
             problems.append(f"{where}.raise: not a go raise the check lists")
-        if not set(target.get("sets", [])) <= targets:
+        sets = target.get("sets", [])
+        if not set(sets) <= targets:
             problems.append(f"{where}.sets: not targets of the unit")
+        if sets != sorted(sets):
+            problems.append(f"{where}.sets: not sorted")
         minimum = target.get("required_by")
         if minimum is not None and minimum["version"] != target["version"]:
             problems.append(f"{where}.required_by: not the minimum it was raised to")
+        if minimum is not None and not sdk_raised:
+            problems.append(f"{where}.required_by: forced without an SDK raise of the change")
     return problems
 
 
-def _pin_problems(check: dict[str, Any], path: str) -> list[str]:
-    """Each pin adds a declaration to its central file, and the change changes that file and
-    each of its projects, which are listed sorted."""
+def _pin_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
+    """Each pin adds a declaration to its central file for a locked target of the unit, at
+    that target's version, and the change changes that file and each of its projects, which
+    are listed sorted."""
     problems = []
     changed = set(check["changed_paths"])
+    locked = {
+        (_package(t["dependency"]), t["version"])
+        for t in unit["targets"]
+        if t["dependency"].startswith("locked:")
+    }
     for j, pin in enumerate(check.get("pins", [])):
         where = f"{path}.pins[{j}]"
         if not pin["dependency"].startswith(f"nuget:{pin['central']}:"):
             problems.append(f"{where}.dependency: not a declaration in its central file")
+        if (_package(pin["dependency"]), pin["version"]) not in locked:
+            problems.append(f"{where}: not a locked target of the unit at its version")
         if pin["projects"] != sorted(pin["projects"]):
             problems.append(f"{where}.projects: not sorted")
         if not {pin["central"], *pin["projects"]} <= changed:
             problems.append(f"{where}: its central file and projects aren't all changed paths")
     return problems
+
+
+def _package(dep_id: str) -> str:
+    """The NuGet package a `nuget:` or `locked:` id names, which compares without case."""
+    return dep_id.rpartition(":")[2].casefold()
 
 
 def verification_problems(verification: dict[str, Any], path: str) -> list[str]:
@@ -806,9 +826,10 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
 
 def _raised_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
     """Each target the check found raised is a target of the unit, at its planned version and
-    without a failure, raised for its cause: required by another of its targets at that
-    target's version (Go), at exactly the minimum another package of its lock file records
-    (NuGet), or superseded by a declaration the unit moves to the version it ended at."""
+    without a failure, raised for its cause: a Go module required by another of its targets at
+    that target's version, a locked package at exactly the minimum another package of its lock
+    file records, or a locked package superseded by a NuGet declaration of that package, which
+    the unit moves to the version it ended at."""
     planned = {t["dependency"]: t["version"] for t in unit["targets"]}
     moved = planned | {d["dependency"]: d["version"] for d in check["derived_targets"]}
     failed = {f.get("dependency") for f in check["failures"]}
@@ -818,17 +839,23 @@ def _raised_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> 
         by = raised.get("required_by")
         if by is None:
             new = raised["superseded_by"]
-            holds = moved.get(new["dependency"]) == new["version"] == raised["version"]
+            holds = (
+                dependency.startswith("locked:")
+                and new["dependency"].startswith("nuget:")
+                and _package(new["dependency"]) == _package(dependency)
+                and moved.get(new["dependency"]) == new["version"] == raised["version"]
+            )
         elif "package" in by:
             lock = f"locked:{by['file']}:"
             holds = (
                 dependency.startswith(lock)
-                and dependency != lock + by["package"]
+                and _package(dependency) != by["package"].casefold()
                 and by["version"] == raised["version"]
             )
         else:
             holds = (
-                by["dependency"] != dependency
+                dependency.startswith("gomod:")
+                and by["dependency"] != dependency
                 and planned.get(by["dependency"]) == by["version"]
                 and by["dependency"] not in failed
             )

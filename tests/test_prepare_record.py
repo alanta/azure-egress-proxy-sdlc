@@ -1442,9 +1442,23 @@ def _review(kind):
     [
         (
             lambda u: u["check"]["derived_targets"][1].update(sets=[ASPIRE_HOSTING]),
-            "derived_targets[1]",
+            "is valid under each of {'required': ['required_by']}, {'required': ['sets']}",
         ),
-        (lambda u: u["check"]["derived_targets"][1].pop("required_by"), "derived_targets[1]"),
+        (
+            lambda u: u["check"]["derived_targets"][1].pop("required_by"),
+            "derived_targets[1]: {'dependency': 'nuget:Directory.Packages.props:Microsoft."
+            "Extensions.Http', 'current': '10.0.12', 'version': '10.0.14'} is not valid under any "
+            "of the given schemas",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][0].update(sets=[MESSAGEPACK, ASPIRE_HOSTING]),
+            "derived_targets[0].sets: not sorted",
+        ),
+        (
+            # A forced raise, but no SDK raise of the change forces it.
+            lambda u: u["check"]["derived_targets"].pop(0),
+            "derived_targets[0].required_by: forced without an SDK raise of the change",
+        ),
         (
             lambda u: u["check"]["derived_targets"][0].update(sets=[HTTP]),
             "sets: not targets of the unit",
@@ -1459,6 +1473,30 @@ def _review(kind):
             "not a declaration in its central file",
         ),
         (lambda u: u["check"].update(pins=[]), "pins"),
+        (
+            lambda u: u["check"]["pins"][0].update(version="10.0.15"),
+            "pins[0]: not a locked target of the unit at its version",
+        ),
+        (
+            lambda u: u["check"]["pins"][0].update(
+                dependency="nuget:Directory.Packages.props:MessagePack"
+            ),
+            "pins[0]: not a locked target of the unit at its version",
+        ),
+        (
+            # A superseding declaration of another package.
+            lambda u: u["check"]["raised_targets"][1].update(
+                version="13.6.5", superseded_by={"dependency": SDK, "version": "13.6.5"}
+            ),
+            "raised_targets[1]: not a target raised for the cause it names",
+        ),
+        (
+            # A Go module target's cause, given for a locked target.
+            lambda u: u["check"]["raised_targets"][0].update(
+                required_by={"dependency": HTTP_DRIFT, "version": "10.0.12"}
+            ),
+            "raised_targets[0]: not a target raised for the cause it names",
+        ),
         (
             lambda u: u["check"]["raised_targets"][0].update(
                 superseded_by=SUPERSEDED["superseded_by"]

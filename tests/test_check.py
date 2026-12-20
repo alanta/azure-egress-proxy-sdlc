@@ -2237,7 +2237,10 @@ def test_a_target_gos_version_selection_raised_is_accepted_and_listed():
             "required_by": {"dependency": X_NET, "version": "v0.64.0"},
         }
     ]
-    validator = Draft202012Validator(schema()["$defs"]["check"]["properties"]["raised_targets"])
+    defs = schema()["$defs"]
+    validator = Draft202012Validator(
+        {"$defs": defs, **defs["check"]["properties"]["raised_targets"]}
+    )
     assert list(validator.iter_errors(raised)) == []
 
 
