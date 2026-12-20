@@ -1,0 +1,83 @@
+name: Factory
+
+# Daily and on demand only: no pull request or push may run a workflow that holds the tokens.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository to prepare
+        type: choice
+        options:
+          - alanta/azure-egress-proxy
+          - alanta/azure-egress-proxy-scratch
+        default: alanta/azure-egress-proxy
+      max-agent-units:
+        description: Most units to give the agent; 0 keeps it out
+        type: string
+        default: "20"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    # Holds the three secrets; only main may deploy to it.
+    environment: factory
+    # Above --follow-timeout 90, so a followed run normally stops on its own time limit.
+    timeout-minutes: 240
+    concurrency:
+      group: factory-${{ github.event_name == 'schedule' && 'alanta/azure-egress-proxy' || inputs.repository }}
+      cancel-in-progress: false
+    env:
+      # A scheduled run has no inputs. Choosing on the event, not `inputs.x || default`,
+      # keeps a dispatched 0 a 0.
+      REPO: ${{ github.event_name == 'schedule' && 'alanta/azure-egress-proxy' || inputs.repository }}
+      MAX_AGENT_UNITS: ${{ github.event_name == 'schedule' && '20' || inputs.max-agent-units }}
+    steps:
+      - name: Name the artifact
+        id: artifact
+        run: echo "name=${REPO//\//-}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Pinned so the run resolves the lock file with a known uv; bump with ci.yml.
+          version: "0.12.23"
+          enable-cache: true
+      - name: Install from the lock file
+        run: uv sync --locked
+      - name: Prepare
+        # Below the job's 240, so the search and the upload always get time to run.
+        timeout-minutes: 225
+        env:
+          SDLC_GITHUB_TOKEN: ${{ secrets.SDLC_GITHUB_TOKEN }}
+          SDLC_MACHINE_TOKEN: ${{ secrets.SDLC_MACHINE_TOKEN }}
+          SDLC_CLAUDE_TOKEN: ${{ secrets.SDLC_CLAUDE_TOKEN }}
+        run: >-
+          uv run sdlc prepare --repo "$REPO" --ref main
+          --trial-policy policies/azure-egress-proxy.renovate.json5
+          --trial-verify policies/azure-egress-proxy.verify.json5
+          --fork-account alanta-factory
+          --max-agent-units "$MAX_AGENT_UNITS"
+          --follow --follow-timeout 90
+          --out runs
+      - name: Search the run directory for token values
+        id: search
+        if: always()
+        env:
+          SDLC_GITHUB_TOKEN: ${{ secrets.SDLC_GITHUB_TOKEN }}
+          SDLC_MACHINE_TOKEN: ${{ secrets.SDLC_MACHINE_TOKEN }}
+          SDLC_CLAUDE_TOKEN: ${{ secrets.SDLC_CLAUDE_TOKEN }}
+        run: python3 scripts/ci/check-no-secrets.py runs SDLC_GITHUB_TOKEN SDLC_MACHINE_TOKEN SDLC_CLAUDE_TOKEN
+      - name: Publish the run directory
+        if: always() && steps.search.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: runs/
+          if-no-files-found: ignore
