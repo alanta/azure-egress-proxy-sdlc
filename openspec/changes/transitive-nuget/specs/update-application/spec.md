@@ -42,7 +42,7 @@ When restoring after an SDK raise fails only because a central `PackageVersion` 
 
 ### Requirement: Pin a locked-only NuGet target with the .NET CLI
 
-A NuGet target that a lock file names, that no SDK sets, and that the lock file still resolves below its version after any SDK raise SHALL be pinned with `dotnet add <project> package <id> --version <version>` in each project whose lock file the unit's targets name, followed by `dotnet restore --force-evaluate`. A project not under central package management, or one that already declares the package, SHALL make the unit "no applier yet".
+A NuGet target that a lock file names, that no SDK sets, and that the lock file still resolves below its version after any SDK raise SHALL be pinned with `dotnet add <project> package <id> --version <version>` in each project whose lock file the unit's targets name, followed by `dotnet restore --force-evaluate`. A target whose package a declaration already governs SHALL NOT be pinned: the lock refresh reaches it. A project not under central package management SHALL make the unit "no applier yet".
 
 #### Scenario: A transitive package with a fix
 
@@ -80,7 +80,7 @@ A Go module target MAY end above its planned version when Go's version selection
 
 The change SHALL be compared with the commit it was built on, so that only the unit's own commits count as its change. A change that adds a declaration of a dependency, image or action that the commit it was built on doesn't have SHALL fail the check, naming the declaration as added, except the `PackageReference` and `PackageVersion` that pin a locked-only NuGet target (see "Pin a locked-only NuGet target with the .NET CLI"). The integration's repair has no targets: it SHALL pass only when no declared dependency changed, a go.mod requirement marked `// indirect` included, and no go.mod directive moved.
 
-A NuGet target that only a lock file names SHALL count as reached when every framework of its lock file resolves it at its version, or above it in the planned version's major when NuGet's resolution put it there. Above the plan, the check SHALL accept it only when the version is exactly the highest minimum that a package of the same lock file records for it, and only from the applier's step. The record SHALL list such a target with its planned version, its version and the package that requires it, and the change SHALL be marked "needs review". The check SHALL work out a unit's SDK raise itself, from its own base inventory and the base's project files, and SHALL accept a forced central raise and a pin only as "Raise a central version that an SDK raise forces" and "Pin a locked-only NuGet target with the .NET CLI" say. A lock-file package that the SDK references implicitly, at the SDK's version in the base, MAY follow the SDK to its new version.
+A NuGet target that only a lock file names SHALL count as reached when every framework of its lock file resolves it at its version, or above it in the planned version's major for one of two causes, and only from the applier's step. Either another package needs it: the version is exactly the highest minimum that a package of the same lock file records for it. Or the unit supersedes it: the change moves the declaration that governs the package in that lock file, as a target or a derived target, and the lock file resolves it at exactly that declaration's new version. The record SHALL list such a target with its planned version, its version and its cause, the requiring package or the superseding declaration. A target raised because another package needs it SHALL mark the change "needs review"; a superseded one SHALL NOT, since its own declaration's move is the reviewed change. The check SHALL work out a unit's SDK raise itself, from its own base inventory and the base's project files, and SHALL accept a forced central raise and a pin only as "Raise a central version that an SDK raise forces" and "Pin a locked-only NuGet target with the .NET CLI" say. A lock-file package that the SDK references implicitly, at the SDK's version in the base, MAY follow the SDK to its new version.
 
 A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
@@ -183,6 +183,16 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
 - **WHEN** the change also adds a `PackageReference` to Microsoft.Bcl.Cryptography in `src/Portal/Portal.csproj`, whose lock file no target names
 - **THEN** the change fails the check, naming that declaration as added
+
+#### Scenario: A lock-drift target superseded by its declaration's move
+
+- **WHEN** a unit plans the lock-drift target `locked:src/AppHost/packages.lock.json:Microsoft.Extensions.Http` from 10.0.11 to 10.0.12 and also moves `Directory.Packages.props` Microsoft.Extensions.Http from 10.0.12 to 10.0.16, and after the lock refresh the lock file resolves it at 10.0.16
+- **THEN** the change passes the check, the record lists the lock-drift target as superseded by the declaration's move to 10.0.16, and the target alone doesn't mark the change "needs review"
+
+#### Scenario: A lock-drift target left behind its declaration
+
+- **WHEN** the same unit's lock file still resolves Microsoft.Extensions.Http at 10.0.12, below the declaration's new 10.0.16
+- **THEN** the change fails the check, the target not reached
 
 #### Scenario: A locked target resolves above its plan
 

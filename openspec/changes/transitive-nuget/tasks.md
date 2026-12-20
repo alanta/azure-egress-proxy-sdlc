@@ -5,7 +5,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 ## 1. The decisions
 
 - [ ] 1.1 Add `msbuild.versioned_sdks(text)`, which returns the `(name, version)` of each versioned SDK a project file declares: `Sdk="Name/Version"` on `Project` and `<Sdk Name Version>` elements, read with `msbuild.py`'s existing hardened parser. Add `nuget_transitive.py`, which is pure and has no I/O (design decisions 1 and 2):
-  - `plan(targets, inventory, locks, projects)`: per project, the SDK-set targets, the SDK raise as a derived target with `sets`, and the targets left for pinning. It raises `Undecidable` with the reason when the SDK or its version can't be told, or when a lock file has no single project file beside it.
+  - `plan(targets, inventory, locks, projects)`: per project, the SDK-set targets, the SDK raise as a derived target with `sets`, the lock-drift targets whose package a declaration governs (reached by restore, never pinned), and the targets left for pinning. It raises `Undecidable` with the reason when the SDK or its version can't be told, or when a lock file has no single project file beside it.
   - `required_minimum(lock, package)`: the highest minimum the lock file's `dependencies` record for a package, and which package records it.
 
   Requirement: "Reach a locked-only NuGet target through its MSBuild SDK", and the scenario "A locked-only package whose SDK can't be told" of "Report units without an applier". Verify with unit tests on the subject's fixtures. Aspire.Hosting.AppHost and Aspire.Dashboard.Sdk.linux-x64 are implicit. Aspire.Hosting is SDK-set by the dependents rule. MessagePack and Microsoft.Bcl.Cryptography are left for pinning. The raise is `Aspire.AppHost.Sdk` from 13.5.4 to 13.6.5 on line 1. Each of these is `Undecidable`: no versioned SDK, two of them, an implicit target at 13.5.3 with the SDK at 13.5.4, implicit targets with different versions, a lowering, an SDK only in `global.json`, and two project files beside a lock file. `required_minimum` gives 10.0.14 for Microsoft.Extensions.Http and 2.5.307 for MessagePack in the post-raise AppHost lock. A project file with a DTD is refused. **opus high**.
@@ -15,7 +15,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 - [ ] 2.1 Extend `schemas/prepare-record.json` and `prepare_record.py` (design decision 6):
   - a derived target's cause is one of `raise`, `sets` (target ids) and `required_by` (`file`, `package`, `version`);
   - the check gains `pins` (`dependency`, `projects`, `central`);
-  - a `raised_targets` item takes a `required_by` that names a lock-file package;
+  - a `raised_targets` item takes either a `required_by` that names a lock-file package, or a `superseded_by` with the declaration and its new version (#37);
   - the review reasons gain `sdk_raise`, `forced_raise` and `pin`.
 
   Then update `integration_branch.canonical_derived` and `canonical_review` for the new shapes and move `RULES` to 6. Update `release.review_text` and `prepare_report` to say each new reason and cause; `raised_target` names Go's version selection or NuGet's resolution by the target's ecosystem. Update `apply._derived_stop` to name a derived target by any of its causes. Requirement: "Flag changes that need review" (naming each), and the record listings of "Check every change deterministically". Verify with schema tests:
@@ -44,7 +44,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 - [ ] 3.2 In `check.py`, accept pins and locked targets above their plan (design decision 5):
   - `compare` accepts, for each target `nuget_transitive.plan` leaves for pinning, one added `PackageReference` without a version in each project its lock files name, and one added `PackageVersion` at the target version in the central file that governs them;
   - the target's lock entry may go from `Transitive` or `CentralTransitive` to `Direct` at its version;
-  - `_target` takes a locked target as reached above its plan in the same major only when the version is exactly `required_minimum` of its lock file, from the applier's step, and lists it in `raised_targets`;
+  - `_target` takes a locked target as reached above its plan in the same major, from the applier's step, for one of two causes. *Required*: the version is exactly `required_minimum` of its lock file. *Superseded* (#37): the unit moves the declaration that governs the package in that lock file, as a target or a derived target, and the lock resolves it at exactly that declaration's new version. It lists the target in `raised_targets` with its cause; only *required* adds a review reason;
   - `check()` returns `pins`, and `prepare/unit.review` adds `sdk_raise`, `forced_raise` and `pin`.
 
   Requirement: "Pin a locked-only NuGet target with the .NET CLI", "Check every change deterministically" (pins as the one exception to added declarations, locked targets above their plan) and "Flag changes that need review". Verify with tests for the scenarios:
@@ -52,6 +52,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - "A pin in a project whose lock file doesn't name the target" fails as added;
   - a second `PackageVersion`, a reference with a `Version`, and a pin at another version each fail;
   - "A locked target resolves above its plan" passes with MessagePack listed and the change marked "needs review";
+  - "A lock-drift target superseded by its declaration's move" passes with the target listed as superseded and no review reason of its own, and "A lock-drift target left behind its declaration" fails as not reached;
   - MessagePack at 2.5.307 in an agent step fails, as does MessagePack at 3.0.0;
   - "An SDK raised on its line" is marked "needs review".
 
@@ -77,7 +78,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 - [ ] 4.2 Add the pins in `nuget_apply.py` (design decision 4):
   - after the SDK step, read the lock files with `check.lock_entries`. A target resolved at or above its version, in the same major, needs nothing;
   - pin each target still short with `dotnet add <project> package <id> --version <v>`, once for each project whose lock file the target ids name, in `DOTNET_IMAGE` with the restore environment, then restore the solution;
-  - a project with no governing `Directory.Packages.props` that sets `ManagePackageVersionsCentrally`, or one where any declaration already names the package, makes the unit `no_applier_yet` before anything is touched (plan time).
+  - a project with no governing `Directory.Packages.props` that sets `ManagePackageVersionsCentrally` makes the unit `no_applier_yet` before anything is touched (plan time). A target whose package a declaration already governs (lock drift) is never pinned: the restore reaches it, so the applier no longer stops it as "has no declaration line".
 
   Requirement: "Pin a locked-only NuGet target with the .NET CLI". Verify:
   - unit tests with a faked container: "A transitive package with a fix" runs `dotnet add` for both projects, then one restore;
@@ -88,13 +89,13 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 5. End to end
 
-- [ ] 5.1 Run a real prepare on the scratch repository, `alanta/azure-egress-proxy-scratch`, as `docs/running-a-prepare.md` describes (`--follow`). Verify that unit `nuget-root` is applied by the applier and its check passes. The record must show:
+- [ ] 5.1 Run a real prepare on the scratch repository, `alanta/azure-egress-proxy-scratch`, once it has been refreshed from the subject's `main`. The refresh brings in `CentralPackageTransitivePinningEnabled`, so the SDK raise meets NU1109 there as it does on the subject. Run it as `docs/running-a-prepare.md` describes (`--follow`). Verify that unit `nuget-root` is applied by the applier and its check passes. The record must show:
   - `Aspire.AppHost.Sdk` raised to 13.6.5 as a derived target that sets the Aspire targets;
-  - no forced raise: the scratch repository doesn't turn on transitive pinning, so restore succeeds after the SDK raise (design.md, Context);
+  - Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it;
   - Microsoft.Bcl.Cryptography pinned in ControlPlane and ControlPlane.Tests;
   - MessagePack listed as raised past its target, or pinned if the SDK raise left it short;
   - the change marked "needs review", with each reason.
 
   The fork's CI on the integration must pass, and the release PR body must say the same. Record each surprise as a task or an issue, not a silent fix. **sonnet**.
 - [ ] 5.2 Once the PR has merged (the `factory` environment admits only `main`), run the factory on GitHub Actions on the scratch repository: `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch`. Verify in the run's artifact and on the scratch fork that `nuget-root` is applied, its check passed, and the fork's CI passed. Verify that the scratch status issue no longer lists the unit as "no applier yet". **sonnet**.
-- [ ] 5.3 Check the next daily factory run on the subject, which is the first to exercise the forced raise. Verify that `nuget-root` is applied with Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it. Verify also that its check passed, the fork's CI passed, and the release PR on the subject says why it needs review. **sonnet**.
+- [ ] 5.3 Check the next daily factory run on the subject. Verify that `nuget-root` is applied with Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it. Verify also that its check passed, the fork's CI passed, and the release PR on the subject says why it needs review. **sonnet**.
