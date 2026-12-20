@@ -298,7 +298,7 @@ Standard error shows what the run is doing, a line per step as it starts, with t
 ```
 12:04:31Z confirming the fork and its guard
 12:04:33Z lifecycle-go-1.25: deciding from the branch
-12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5
+12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5; log logs/lifecycle-go-1.25-apply.log
 12:09:52Z lifecycle-go-1.25: checking
 12:09:55Z lifecycle-go-1.25: verifying
 12:11:20Z lifecycle-go-1.25: integrated
@@ -345,7 +345,7 @@ Editing the status issue notifies no one. So each need that blocks until the mai
 
 - **Which need.** An issue's body starts with the hidden marker `<!-- sdlc-need: <category> <key> -->`, where the key is a hash of the need's category and what it concerns (a unit, a guard setting, or the release PR's number). Only the machine account's issues count.
 - **What a run does.** For each need, by the last issue with its key: none, or one the factory closed, opens one (`opened`); an open one is left as it is, with nothing written (`open`); one closed by someone else, as the maintainer does, stays closed and none is opened again for that need (`closed_by_maintainer`), while the status issue still lists the need. An open need issue whose need is gone or doesn't block, as one an earlier run opened for a review escalation, is closed by the factory (`closed`), but not one whose need this run couldn't establish: of a unit left out without a result (`deferred`, `verify_unknown`, `refusals_unknown`), or of approval when the release PR's CI wasn't read. Those stay open (`open`). Of two open issues with one key, the older is closed.
-- **Closing one yourself.** On the fork, only the machine account and collaborators with triage access can close an issue. Until the maintainer has that access on the fork, the factory is the only one that closes need issues.
+- **Closing one yourself.** On the fork, only the machine account and its collaborators can close an issue. The maintainer is a collaborator with write access on both forks, `alanta-factory/azure-egress-proxy` and `alanta-factory/azure-egress-proxy-scratch`, and closes need issues there; a personal account can't grant triage access, so write it is. To grant it, the machine account invites the maintainer as a collaborator with write access on the fork (the fork's Settings, Collaborators, "Add people"), and the maintainer accepts the invitation.
 - **What it says.** The title is `Needs you: <category>, <what it concerns>`, the body the mention, the need in fixed text, what happens until it is met, and a link to the status issue. Like the status issue, nothing else of the record reaches it: no reason, evidence or upstream text, and names are neutralised so that they mention no one else.
 - **When it can't.** Every page of the fork's issues, and who closed a need's last issue, are read before anything is written. When one can't be read, such as with issues off on the fork, nothing is opened or closed (`not_done`). A write that fails stops the rest (`failed`), and the needs done so far are recorded. `needs` in `prepare.json` lists each need's key, category, issue and action.
 
