@@ -1197,7 +1197,7 @@
         },
         "needs_review": {
           "type": "boolean",
-          "description": "Whether the change needs review: it changes a path the diff policy names, raises a go.mod version directive, or has a target Go's version selection raised."
+          "description": "Whether the change needs review: it changes a path the diff policy names, raises a go.mod version directive, has a target Go's version selection or NuGet's resolution raised past its planned version, raises an MSBuild SDK or a central version an SDK raise forces, or pins a locked-only NuGet package."
         },
         "review_paths": {
           "$ref": "#/$defs/paths",
@@ -1282,20 +1282,53 @@
         },
         "derived_targets": {
           "$ref": "#/$defs/derived_targets",
-          "description": "The declarations of the Go toolchain that a go directive raise in this change moves to the new line, as the check worked them out from its own base inventory and the raises it accepted."
+          "description": "The declarations the change moves beyond its targets, as the check worked them out from its own base inventory: the Go toolchain's after a go directive raise it accepted, an MSBuild SDK raise, and the central versions that raise forces."
+        },
+        "pins": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Present when the change pins locked-only NuGet packages: each central declaration it adds, at the pinned version, with the projects that gain a reference without a version.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dependency",
+              "version",
+              "projects",
+              "central"
+            ],
+            "properties": {
+              "dependency": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The id of the central declaration the pin adds: nuget:<central>:<package>."
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "projects": {
+                "$ref": "#/$defs/projects"
+              },
+              "central": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The central package file the declaration is added to."
+              }
+            }
+          }
         },
         "raised_targets": {
           "type": "array",
           "minItems": 1,
-          "description": "Present when the check accepted a Go module target that Go's version selection raised past its planned version (#78): a tagged release in the planned version's major, at or above every fix the target was selected for, and exactly what the go.mod of another Go module target of the unit, in the same go.mod and reached, requires at that target's version, read with Go's own tooling and verified against the checksum database.",
+          "description": "Present when the check accepted a target that ended above its planned version. Required: Go's version selection (#78) raised a Go module target to exactly what the go.mod of another Go module target of the unit, in the same go.mod and reached, requires at that target's version, read with Go's own tooling and verified against the checksum database; or NuGet's resolution raised a locked target to exactly the highest minimum a package of its lock file records. Both need review. Superseded (#37): the unit moves the declaration that governs a locked target's package, and the lock file resolves it at that declaration's new version; the declaration's move is what is reviewed.",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
               "dependency",
               "planned",
-              "version",
-              "required_by"
+              "version"
             ],
             "properties": {
               "dependency": {
@@ -1311,12 +1344,40 @@
                 "minLength": 1
               },
               "required_by": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "dependency",
+                      "version"
+                    ],
+                    "properties": {
+                      "dependency": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "version": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "description": "For a Go module target: the target whose go.mod requires the version, at its version."
+                  },
+                  {
+                    "$ref": "#/$defs/lock_requirement",
+                    "description": "For a locked NuGet target: the lock-file package that records the minimum it resolved at."
+                  }
+                ]
+              },
+              "superseded_by": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
                   "dependency",
                   "version"
                 ],
+                "description": "The declaration that governs the package, which the unit moves, and its new version.",
                 "properties": {
                   "dependency": {
                     "type": "string",
@@ -1328,7 +1389,23 @@
                   }
                 }
               }
-            }
+            },
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "required_by"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "superseded_by"
+                    ]
+                  }
+                ]
+              }
+            ]
           }
         }
       },
@@ -2034,12 +2111,15 @@
             "breaking",
             "agent",
             "directive_raise",
+            "sdk_raise",
+            "forced_raise",
             "pseudo_version",
             "raised_target",
+            "pin",
             "path",
             "transitive_modules"
           ],
-          "description": "A breaking unit, a step by the agent, a Go directive raise, a pseudo-version target, a Go module target that Go's version selection raised past its planned version, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
+          "description": "A breaking unit, a step by the agent, a Go directive raise, an MSBuild SDK raise, a central version an SDK raise forces, a pseudo-version target, a target Go's version selection or NuGet's resolution raised past its planned version, a pin of a locked-only NuGet package, a path the diff policy flags, or modules the change adds transitively (listed for review, not held: the maintainer's decision 5)."
         },
         "path": {
           "type": "string",
@@ -2063,7 +2143,15 @@
         "version": {
           "type": "string",
           "minLength": 1,
-          "description": "For raised_target: the version Go's version selection raised the target to."
+          "description": "For raised_target: the version Go's version selection or NuGet's resolution raised the target to. For sdk_raise and forced_raise: the declaration's new version. For pin: the pinned version."
+        },
+        "required_by": {
+          "$ref": "#/$defs/lock_requirement",
+          "description": "For forced_raise: the lock-file package that requires the version."
+        },
+        "projects": {
+          "$ref": "#/$defs/projects",
+          "description": "For pin: the projects that gain a reference."
         }
       },
       "allOf": [
@@ -2094,7 +2182,10 @@
               "kind": {
                 "enum": [
                   "pseudo_version",
-                  "raised_target"
+                  "raised_target",
+                  "sdk_raise",
+                  "forced_raise",
+                  "pin"
                 ]
               }
             }
@@ -2137,7 +2228,12 @@
           "if": {
             "properties": {
               "kind": {
-                "const": "raised_target"
+                "enum": [
+                  "raised_target",
+                  "sdk_raise",
+                  "forced_raise",
+                  "pin"
+                ]
               }
             }
           },
@@ -2150,6 +2246,48 @@
             "not": {
               "required": [
                 "version"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "forced_raise"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "required_by"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "required_by"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "pin"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "projects"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "projects"
               ]
             }
           }
@@ -3916,15 +4054,14 @@
     },
     "derived_targets": {
       "type": "array",
-      "description": "Declarations of the Go toolchain that a go directive raise moves to the new line (integrated-release, design decision 5), each with the raise it follows.",
+      "description": "Declarations a unit's change moves beyond its targets (integrated-release, design decision 5; transitive-nuget, design decision 6), each with exactly one cause: the go directive raise a declaration of the Go toolchain follows (raise), the targets an MSBuild SDK raise reaches (sets), or the minimum a lock-file package records, which an SDK raise forces on a central version (required_by).",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "dependency",
           "current",
-          "version",
-          "raise"
+          "version"
         ],
         "properties": {
           "dependency": {
@@ -3962,8 +4099,43 @@
                 "minLength": 1
               }
             }
+          },
+          "sets": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "For an MSBuild SDK raise: the ids of the unit's targets it reaches.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required_by": {
+            "$ref": "#/$defs/lock_requirement",
+            "description": "For a central version an SDK raise forces: the minimum it was raised to, which equals its version, and the lock-file package that records it."
           }
-        }
+        },
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "required": [
+                  "raise"
+                ]
+              },
+              {
+                "required": [
+                  "sets"
+                ]
+              },
+              {
+                "required": [
+                  "required_by"
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     "stage": {
@@ -4040,6 +4212,40 @@
           ],
           "description": "opened: this run opened its issue. open: it was open already. closed_by_maintainer: the maintainer closed it; it isn't opened again. closed: the need is gone and the factory closed its issue."
         }
+      }
+    },
+    "lock_requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "package",
+        "version"
+      ],
+      "description": "A minimum a NuGet lock file records: the lock file, the package of it whose dependencies record the minimum, and that minimum.",
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "Project files, sorted.",
+      "items": {
+        "type": "string",
+        "minLength": 1
       }
     }
   }

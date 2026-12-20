@@ -508,11 +508,8 @@ def check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> li
         if kind in ("other_dependency_changed", "declaration_added") and dep_id in own:
             problems.append(f"{path}.failures[{j}]: {dep_id!r} is a target of the unit")
 
-    raised = {(r["file"], r["to"]) for r in check["directive_raises"] if r["directive"] == "go"}
-    for j, target in enumerate(check["derived_targets"]):
-        cause = target["raise"]
-        if (cause["file"], cause["to"]) not in raised:
-            problems.append(f"{path}.derived_targets[{j}].raise: not a go raise the check lists")
+    problems += _cause_problems(check, targets, path)
+    problems += _pin_problems(check, path)
 
     listed: set[str] = set()
     for j, moved in enumerate(check["transitive_changes"]):
@@ -539,17 +536,83 @@ def check_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> li
     ):
         problems.append(f"{path}.review_paths: not the changed paths that need review")
     raises = check["directive_raises"]
-    if check["needs_review"] != bool(
-        check["review_paths"] or raises or check.get("raised_targets")
-    ):
+    if check["needs_review"] != bool(check["review_paths"] or raises or move_reasons(check)):
         problems.append(
-            f"{path}.needs_review: disagrees with review_paths, directive_raises and raised_targets"
+            f"{path}.needs_review: disagrees with review_paths, directive_raises, the required "
+            "raised_targets, the SDK and forced raises, and pins"
         )
     seen: set[tuple[str, str]] = set()
     for j, raised_one in enumerate(raises):
         problems += _raise_problems(raised_one, check, seen, f"{path}.directive_raises[{j}]")
         if raised_one["to"] is None:
             problems += _removal_problems(raised_one, raises, f"{path}.directive_raises[{j}]")
+    return problems
+
+
+# The review reasons `move_reasons` gives.
+MOVE_KINDS = ("sdk_raise", "forced_raise", "raised_target", "pin")
+
+
+def move_reasons(check: dict[str, Any]) -> list[dict[str, Any]]:
+    """The review reasons the declarations a change moves beyond its plan give: each MSBuild
+    SDK raise, each central version that raise forces, each target raised past its planned
+    version because another package requires it, and each pin. A target superseded by its
+    declaration's move gives none of its own: the declaration's move is what is reviewed."""
+    reasons: list[dict[str, Any]] = []
+    for d in check["derived_targets"]:
+        moved = {"dependency": d["dependency"], "version": d["version"]}
+        if "sets" in d:
+            reasons.append({"kind": "sdk_raise", **moved})
+        if "required_by" in d:
+            reasons.append({"kind": "forced_raise", **moved, "required_by": d["required_by"]})
+    reasons += [
+        {"kind": "raised_target", "dependency": r["dependency"], "version": r["version"]}
+        for r in check.get("raised_targets", [])
+        if "required_by" in r
+    ]
+    reasons += [
+        {
+            "kind": "pin",
+            "dependency": p["dependency"],
+            "version": p["version"],
+            "projects": p["projects"],
+        }
+        for p in check.get("pins", [])
+    ]
+    return reasons
+
+
+def _cause_problems(check: dict[str, Any], targets: set[str], path: str) -> list[str]:
+    """Each derived target follows a cause the change shows: a go raise the check lists, an
+    SDK raise that reaches targets of the unit, or a minimum it was raised to exactly."""
+    problems = []
+    raised = {(r["file"], r["to"]) for r in check["directive_raises"] if r["directive"] == "go"}
+    for j, target in enumerate(check["derived_targets"]):
+        where = f"{path}.derived_targets[{j}]"
+        cause = target.get("raise")
+        if cause is not None and (cause["file"], cause["to"]) not in raised:
+            problems.append(f"{where}.raise: not a go raise the check lists")
+        if not set(target.get("sets", [])) <= targets:
+            problems.append(f"{where}.sets: not targets of the unit")
+        minimum = target.get("required_by")
+        if minimum is not None and minimum["version"] != target["version"]:
+            problems.append(f"{where}.required_by: not the minimum it was raised to")
+    return problems
+
+
+def _pin_problems(check: dict[str, Any], path: str) -> list[str]:
+    """Each pin adds a declaration to its central file, and the change changes that file and
+    each of its projects, which are listed sorted."""
+    problems = []
+    changed = set(check["changed_paths"])
+    for j, pin in enumerate(check.get("pins", [])):
+        where = f"{path}.pins[{j}]"
+        if not pin["dependency"].startswith(f"nuget:{pin['central']}:"):
+            problems.append(f"{where}.dependency: not a declaration in its central file")
+        if pin["projects"] != sorted(pin["projects"]):
+            problems.append(f"{where}.projects: not sorted")
+        if not {pin["central"], *pin["projects"]} <= changed:
+            problems.append(f"{where}: its central file and projects aren't all changed paths")
     return problems
 
 
@@ -702,8 +765,8 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
 def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
     """Each reason the unit needs review is one the record shows, and each it shows is
     listed: a breaking unit, an agent step, a pseudo-version target, and, where its check is
-    recorded, a Go directive raise, a target Go's version selection raised, and each path the
-    diff policy flags."""
+    recorded, a Go directive raise, the raises and pins it found (`move_reasons`), and each path
+    the diff policy flags."""
     if "review" not in unit:
         return []
     kinds = [r["kind"] for r in unit["review"]]
@@ -723,12 +786,12 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
         problems.append(f"{path}.review: not the unit's pseudo-version targets")
     check = unit.get("check")
     if check is not None:
-        raised = {(r["dependency"], r["version"]) for r in check.get("raised_targets", [])}
-        listed_raised = {
-            (r["dependency"], r["version"]) for r in unit["review"] if r["kind"] == "raised_target"
+        moves = {json.dumps(r, sort_keys=True) for r in move_reasons(check)}
+        listed_moves = {
+            json.dumps(r, sort_keys=True) for r in unit["review"] if r["kind"] in MOVE_KINDS
         }
-        if raised != listed_raised:
-            problems.append(f"{path}.review: not the targets its check found raised")
+        if moves != listed_moves:
+            problems.append(f"{path}.review: not the raises and pins its check found")
         problems += _raised_problems(unit, check, path)
         if ("directive_raise" in kinds) != bool(check["directive_raises"]):
             problems.append(f"{path}.review: directive_raise is listed exactly when it holds")
@@ -742,22 +805,36 @@ def _review_problems(unit: dict[str, Any], path: str) -> list[str]:
 
 
 def _raised_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
-    """Each target the check found raised is a target of the unit, at its planned version,
-    required by another of its targets at that target's version, and neither has a failure."""
+    """Each target the check found raised is a target of the unit, at its planned version and
+    without a failure, raised for its cause: required by another of its targets at that
+    target's version (Go), at exactly the minimum another package of its lock file records
+    (NuGet), or superseded by a declaration the unit moves to the version it ended at."""
     planned = {t["dependency"]: t["version"] for t in unit["targets"]}
+    moved = planned | {d["dependency"]: d["version"] for d in check["derived_targets"]}
     failed = {f.get("dependency") for f in check["failures"]}
     problems = []
     for i, raised in enumerate(check.get("raised_targets", [])):
-        by = raised["required_by"]
-        if (
-            planned.get(raised["dependency"]) != raised["planned"]
-            or by["dependency"] == raised["dependency"]
-            or planned.get(by["dependency"]) != by["version"]
-            or {raised["dependency"], by["dependency"]} & failed
-        ):
+        dependency = raised["dependency"]
+        by = raised.get("required_by")
+        if by is None:
+            new = raised["superseded_by"]
+            holds = moved.get(new["dependency"]) == new["version"] == raised["version"]
+        elif "package" in by:
+            lock = f"locked:{by['file']}:"
+            holds = (
+                dependency.startswith(lock)
+                and dependency != lock + by["package"]
+                and by["version"] == raised["version"]
+            )
+        else:
+            holds = (
+                by["dependency"] != dependency
+                and planned.get(by["dependency"]) == by["version"]
+                and by["dependency"] not in failed
+            )
+        if not holds or planned.get(dependency) != raised["planned"] or dependency in failed:
             problems.append(
-                f"{path}.check.raised_targets[{i}]: not a target raised by another target the "
-                "change reached"
+                f"{path}.check.raised_targets[{i}]: not a target raised for the cause it names"
             )
     return problems
 

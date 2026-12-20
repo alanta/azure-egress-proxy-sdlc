@@ -265,14 +265,28 @@ def directive_on(text: str, line: int) -> str | None:
 
 
 def _derived_stop(stop: "_Stop", target: dict[str, Any], edits: list[_Edit]) -> "_Stop":
-    """A derived target's stop, named as the unit's target whose module was raised, as the
-    record names what stopped a unit; where, and the detail, name the derived declaration."""
-    cause = next(e for e in edits if e.file == target["raise"]["file"])
+    """A derived target's stop, named as the unit's target behind its cause, as the record
+    names what stopped a unit: the one whose go.mod raised its go directive, the first an SDK
+    raise sets, or the first locked in the lock file that requires a forced raise, else the
+    first. Where, and the detail, name the derived declaration."""
+    if "raise" in target:
+        file = target["raise"]["file"]
+        behind = next(e.target for e in edits if e.file == file)
+        cause = f"the go directive raise in {file}"
+    elif "sets" in target:
+        behind = next(e.target for e in edits if e.target["dependency"] == target["sets"][0])
+        cause = f"the MSBuild SDK raise for {target['sets'][0]}"
+    else:
+        by = target["required_by"]
+        lock = f"locked:{by['file']}:"
+        behind = next(
+            (e.target for e in edits if e.target["dependency"].startswith(lock)), edits[0].target
+        )
+        cause = f"what {by['package']} requires in {by['file']}"
     return _Stop(
         stop.result.outcome,
-        f"derived from the go directive raise in {target['raise']['file']}: "
-        + stop.result.stopped["detail"],
-        cause.target,
+        f"derived from {cause}: " + stop.result.stopped["detail"],
+        behind,
         **{k: v for k, v in stop.result.stopped.items() if k in ("file", "line")},
     )
 

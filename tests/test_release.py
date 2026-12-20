@@ -563,3 +563,46 @@ def test_a_raised_target_is_said_to_be_raised_by_gos_version_selection():
     said = release.review_text(reason, set())
     assert "gomod:go.mod:x/crypto" in said and "v0.60.0" in said
     assert "Go's version selection" in said
+
+
+def test_the_body_says_each_raise_and_pin_beyond_the_plan():
+    record = prepared()
+    microsoft = next(u for u in record["units"] if u["name"] == "microsoft")
+    lock = "src/AppHost/packages.lock.json"
+    http = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
+    forced = {"file": lock, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+    microsoft["review"] = [
+        {"kind": "sdk_raise", "dependency": ASPIRE, "version": "13.6.5"},
+        {"kind": "forced_raise", "dependency": http, "version": "10.0.14", "required_by": forced},
+        {"kind": "raised_target", "dependency": f"locked:{lock}:MessagePack", "version": "2.5.307"},
+        {
+            "kind": "pin",
+            "dependency": "nuget:Directory.Packages.props:Microsoft.Bcl.Cryptography",
+            "version": "10.0.16",
+            "projects": [
+                "src/ControlPlane/ControlPlane.csproj",
+                "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+            ],
+        },
+    ]
+    microsoft["check"]["derived_targets"] = [
+        target(ASPIRE, "13.5.4", "13.6.5", sets=[f"locked:{lock}:Aspire.Hosting"]),
+        target(http, "10.0.12", "10.0.14", required_by=forced),
+    ]
+    body = release.body(record, scan())
+    assert (
+        "- microsoft: raises the MSBuild SDK Aspire.AppHost.Sdk to 13.6.5; raises the central "
+        "version of Microsoft.Extensions.Http to 10.0.14, required by Aspire.Hosting.AppHost in "
+        f"{lock}; locked:{lock}:MessagePack went past its target to 2.5.307: NuGet's resolution "
+        "raised it, since another package of its lock file requires that version; pins "
+        "Microsoft.Bcl.Cryptography 10.0.16 in src/ControlPlane/ControlPlane.csproj and "
+        "src/ControlPlane.Tests/ControlPlane.Tests.csproj"
+    ) in body
+    assert (
+        f"- **Derived target:** {ASPIRE} 13.5.4 to 13.6.5, the MSBuild SDK raise that sets "
+        f"locked:{lock}:Aspire.Hosting"
+    ) in body
+    assert (
+        f"- **Derived target:** {http} 10.0.12 to 10.0.14, the minimum Aspire.Hosting.AppHost "
+        f"requires in {lock}"
+    ) in body

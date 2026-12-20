@@ -7,7 +7,16 @@ from pathlib import Path
 import pytest
 
 from sdlc import derive
-from sdlc.apply import APPLY_FAILED, NO_APPLIER_YET, Applied, Stopped, lines
+from sdlc.apply import (
+    APPLY_FAILED,
+    NO_APPLIER_YET,
+    Applied,
+    Stopped,
+    _derived_stop,
+    _Edit,
+    _Stop,
+    lines,
+)
 from sdlc.apply import apply_unit as apply_with
 from sdlc.branch import BranchError, _valid, parse
 from sdlc.subject import SubjectError
@@ -775,3 +784,33 @@ def test_a_go_directive_that_isnt_a_go_version_stops_go_mod_tidy(toolchain, monk
     assert result.outcome == "apply_failed"
     assert "isn't a Go version" in result.stopped["detail"]
     assert git(path, "status", "--porcelain") == ""
+
+
+APPHOST_LOCK = "src/AppHost/packages.lock.json"
+ASPIRE_HOSTING = f"locked:{APPHOST_LOCK}:Aspire.Hosting"
+FORCED_BY = {"file": APPHOST_LOCK, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+
+
+@pytest.mark.parametrize(
+    "cause, said",
+    [
+        ({"sets": [ASPIRE_HOSTING]}, f"the MSBuild SDK raise for {ASPIRE_HOSTING}"),
+        (
+            {"required_by": FORCED_BY},
+            f"what Aspire.Hosting.AppHost requires in {APPHOST_LOCK}",
+        ),
+    ],
+)
+def test_a_nuget_derived_targets_stop_names_the_target_behind_its_cause(cause, said):
+    other = target("locked:src/ControlPlane/packages.lock.json:MessagePack", "2.5.302", "2.5.303")
+    hosting = target(ASPIRE_HOSTING, "13.5.4", "13.6.5")
+    derived = {"dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http"}
+    stop = _Stop(APPLY_FAILED, "no line to edit", derived | cause, file="Directory.Packages.props")
+    edits = [_Edit(other, "src/ControlPlane/ControlPlane.csproj", 1), _Edit(hosting, "x", 1)]
+
+    named = _derived_stop(stop, derived | cause, edits).result
+    assert named.stopped == {
+        "detail": f"derived from {said}: no line to edit",
+        "dependency": ASPIRE_HOSTING,
+        "file": "Directory.Packages.props",
+    }

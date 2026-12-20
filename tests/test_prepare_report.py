@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+from test_prepare_record import nuget_unit
+
 from sdlc.prepare_record import schema
 from sdlc.prepare_report import render
 from sdlc.report import text
@@ -61,8 +64,11 @@ def free_text_paths(value: Any, node: dict[str, Any], path: tuple = ()) -> list[
     return []
 
 
-def test_untrusted_text_is_escaped_in_every_free_text_field():
+# The fixture, and the fixture with a NuGet unit's raises and pins beyond its plan.
+@pytest.mark.parametrize("extend", [lambda record: None, nuget_unit])
+def test_untrusted_text_is_escaped_in_every_free_text_field(extend):
     record = json.loads(FIXTURE.read_text())
+    extend(record)
     paths = free_text_paths(record, {"type": "object", "properties": SCHEMA["properties"]})
     assert len(paths) > 100  # a walk that found nothing would prove nothing
     hostile = copy.deepcopy(record)

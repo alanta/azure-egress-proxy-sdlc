@@ -9,7 +9,7 @@ from collections import Counter
 from typing import Any
 
 from sdlc import fork_ci
-from sdlc.prepare_record import FAILED_ATTEMPTS
+from sdlc.prepare_record import FAILED_ATTEMPTS, MOVE_KINDS, move_reasons
 from sdlc.report import count, text
 
 CLOSERS = {
@@ -92,6 +92,15 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
     return lines
 
 
+# Why a change needs review, for each kind of `move_reasons`.
+MOVES_NEED_REVIEW = {
+    "sdk_raise": "the MSBuild SDK raise",
+    "forced_raise": "the forced raise",
+    "raised_target": "the raised target",
+    "pin": "the pin",
+}
+
+
 def _check(check: dict[str, Any]) -> list[str]:
     lines = [f"- Check: {check['result']}; compared {_paths(check['compared'])}"]
     for f in check["failures"]:
@@ -114,18 +123,74 @@ def _check(check: dict[str, Any]) -> list[str]:
         said = "Go directive" if r["to"] is None else "Go directive raised"
         lines.append(f"  - {said}: {raise_text(r, check['directive_raises'])}")
     for r in check.get("raised_targets", []):
+        lines.append(f"  - {_raised(r)}")
+    for p in check.get("pins", []):
         lines.append(
-            f"  - raised past target by Go's version selection: {text(r['dependency'])} "
-            f"{text(r['planned'])} \u2192 {text(r['version'])}, which "
-            f"{text(r['required_by']['dependency'])} at {text(r['required_by']['version'])} "
-            "requires"
+            f"  - pin: {text(p['dependency'])} at {text(p['version'])} in {_and(p['projects'])}, "
+            f"declared in {text(p['central'])}"
         )
     if check["needs_review"]:
         why = [_paths(check["review_paths"])] if check["review_paths"] else []
         why += ["the Go directive raise"] if check["directive_raises"] else []
-        why += ["the raised target"] if check.get("raised_targets") else []
+        moves = {r["kind"] for r in move_reasons(check)}
+        why += [MOVES_NEED_REVIEW[k] for k in MOVE_KINDS if k in moves]
         lines.append(f"  - needs review: {'; '.join(why)}")
     return lines
+
+
+def _raised(raised: dict[str, Any]) -> str:
+    """A target the check accepted above its planned version, with its cause."""
+    move = (
+        f"{text(raised['dependency'])} {text(raised['planned'])} \u2192 {text(raised['version'])}"
+    )
+    if "superseded_by" in raised:
+        new = raised["superseded_by"]
+        return (
+            f"raised past target, superseded by {text(new['dependency'])}'s move to "
+            f"{text(new['version'])}: {move}"
+        )
+    by = raised["required_by"]
+    if "package" in by:
+        return (
+            f"raised past target by NuGet's resolution: {move}, the minimum "
+            f"{text(by['package'])} requires in {text(by['file'])}"
+        )
+    return (
+        f"raised past target by Go's version selection: {move}, which "
+        f"{text(by['dependency'])} at {text(by['version'])} requires"
+    )
+
+
+def move_text(reason: dict[str, Any]) -> str:
+    """A review reason of `move_reasons` as the report and the PR body say it, escaped. A
+    target's ecosystem says what raised it: a lock file's package is NuGet's, else Go's."""
+    kind = reason["kind"]
+    name = text(reason["dependency"].split(":", 2)[-1])
+    version = text(reason["version"])
+    if kind == "sdk_raise":
+        return f"raises the MSBuild SDK {name} to {version}"
+    if kind == "forced_raise":
+        by = reason["required_by"]
+        return (
+            f"raises the central version of {name} to {version}, required by "
+            f"{text(by['package'])} in {text(by['file'])}"
+        )
+    if kind == "pin":
+        return f"pins {name} {version} in {_and(reason['projects'])}"
+    if reason["dependency"].startswith("locked:"):
+        return (
+            f"{text(reason['dependency'])} went past its target to {version}: NuGet's "
+            "resolution raised it, since another package of its lock file requires that version"
+        )
+    return (
+        f"{text(reason['dependency'])} went past its target to {version}: Go's version "
+        "selection raised it, since another target requires that version"
+    )
+
+
+def _and(items: list[str]) -> str:
+    shown = [text(i) for i in items]
+    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
 
 
 def raise_text(raised: dict[str, Any], raises: list[dict[str, Any]]) -> str:
@@ -492,7 +557,7 @@ def _unit(unit: dict[str, Any]) -> list[str]:
         detail = f": {text(m['detail'])}" if "detail" in m else ""
         lines.append(f"- Marker ({m['outcome'].replace('_', ' ')}): {MARKERS[m['state']]}{detail}")
     if unit.get("review"):
-        lines.append("- Needs review: " + ", ".join(text(_evidence(r)) for r in unit["review"]))
+        lines.append("- Needs review: " + "; ".join(_evidence(r) for r in unit["review"]))
     if "repair" in unit:
         r = unit["repair"]
         detail = f": {text(r['detail'])}" if "detail" in r else ""
@@ -514,19 +579,26 @@ def _unit(unit: dict[str, Any]) -> list[str]:
 
 
 def _derived(targets: list[dict[str, Any]]) -> list[str]:
-    return [
-        f"  - derived target: {text(d['dependency'])} {text(d['current'])} to "
-        f"{text(d['version'])}, after go in {text(d['raise']['file'])} went to "
-        f"{text(d['raise']['to'])}"
-        for d in targets
-    ]
+    return [f"  - derived target: {derived_text(d)}" for d in targets]
+
+
+def derived_text(derived: dict[str, Any]) -> str:
+    """A derived target with its cause, as the report and the PR body say it, escaped."""
+    move = f"{text(derived['dependency'])} {text(derived['current'])} to {text(derived['version'])}"
+    if "sets" in derived:
+        return f"{move}, the MSBuild SDK raise that sets {_and(derived['sets'])}"
+    if "required_by" in derived:
+        by = derived["required_by"]
+        return f"{move}, the minimum {text(by['package'])} requires in {text(by['file'])}"
+    cause = derived["raise"]
+    return f"{move}, after go in {text(cause['file'])} went to {text(cause['to'])}"
 
 
 def _evidence(reason: dict[str, Any]) -> str:
     if reason["kind"] == "transitive_modules":
         modules = reason["modules"]
-        return f"review: supply chain ({count(len(modules), 'module')}: {', '.join(modules)})"
-    if reason["kind"] == "raised_target":
-        return f"raised by Go's version selection to {reason['version']} ({reason['dependency']})"
+        return text(f"review: supply chain ({count(len(modules), 'module')}: {', '.join(modules)})")
+    if reason["kind"] in MOVE_KINDS:
+        return move_text(reason)
     detail = reason.get("path") or reason.get("dependency")
-    return f"{reason['kind']} ({detail})" if detail else reason["kind"]
+    return text(f"{reason['kind']} ({detail})" if detail else reason["kind"])

@@ -136,8 +136,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record.py": {
-    "size": 1177,
-    "why": "the prepare record's one validator: its shared policy and the checks that hold the record to what the design says follows from what; checks of the integration were not yet reviewed"
+    "size": 1254,
+    "why": "the prepare record's one validator: its shared policy and the checks that hold the record to what the design says follows from what, including the review reasons a check's raises and pins give (move_reasons), which the report shares; checks of the integration were not yet reviewed"
   },
   "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
@@ -150,6 +150,10 @@
   "src/sdlc/prepare_record.py::check_problems": {
     "size": 66,
     "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_report.py": {
+    "size": 604,
+    "why": "the prepare report's one renderer, a function per part of the record, and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body shares, so both say them alike"
   },
   "src/sdlc/prepare_report.py::render": {
     "size": 76,
