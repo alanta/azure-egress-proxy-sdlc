@@ -75,6 +75,27 @@ def is_project(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower().endswith(PROJECT_FILES)
 
 
+def versioned_sdks(text: bytes) -> list[tuple[str, str]]:
+    """The name and version of each SDK the project declares with a version: in the `Sdk`
+    attribute of `Project`, which may list several (`A/1.0;B`), in an `Sdk` element, or in an
+    `Import` that names an SDK and its version. An SDK without a version, which global.json or
+    the .NET SDK resolves, isn't one. Raises NotAProject when the text can't be read safely."""
+    root = _parse(text).root
+    if root is None or _local(root.tag) != "Project":
+        raise NotAProject("not an MSBuild project")
+    found = []
+    for sdk in root.get("Sdk", "").split(";"):
+        name, slash, version = (part.strip() for part in sdk.partition("/"))
+        if name and slash and version:
+            found.append((name, version))
+    for element in root.iter():
+        named = {"Sdk": "Name", "Import": "Sdk"}.get(_local(element.tag))
+        name, version = (element.get(key, "").strip() for key in (named or "", "Version"))
+        if named and name and version:
+            found.append((name, version))
+    return found
+
+
 def changed_beyond(base: bytes, new: bytes, lines: Mapping[int, Iterable[tuple[str, str]]]) -> bool:
     """Whether the project changed beyond its references, its plain properties, and its
     targets' versions (`lines`: by the base's line a target is recorded on, each current

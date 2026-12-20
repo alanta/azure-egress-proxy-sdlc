@@ -94,6 +94,7 @@ from sdlc import (
     integration_branch,
     pseudo,
     renovate,
+    semver,
     shown,
 )
 from sdlc.coverage import tracked_files
@@ -123,8 +124,6 @@ LOCK_DETAILS = ("requested", "contentHash", "dependencies")
 DIRECTIVES = {"golang": "go", "toolchain": "toolchain"}
 # go.mod's version directives, which Go's tooling raises when an updated module needs a newer Go.
 VERSION_DIRECTIVES = tuple(DIRECTIVES.values())
-# A version as NuGet and Go write them: numbers, a pre-release and build metadata.
-SEMVER = re.compile(r"^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 # What Renovate reports about a declaration that says where or how it is written rather than
 # what it declares: its line moves when a line is added above it, and its text holds the
@@ -1539,26 +1538,12 @@ def _transitive_problem(before: Entry | None, after: Entry | None) -> str | None
 def _downward(where: str, old: Any, new: Any) -> str | None:
     if old == new:
         return None
-    keys = _version_key(old), _version_key(new)
+    keys = semver.key(old), semver.key(new)
     if keys[0] is None or keys[1] is None:
         return f"{where} moved from {old} to {new}, which can't be told apart as up or down"
     if keys[1] < keys[0]:
         return f"{where} moved down from {old} to {new}"
     return None
-
-
-def _version_key(value: Any) -> tuple | None:
-    """A version's order as SemVer gives it, for NuGet's and Go's versions: numbers (with
-    NuGet's fourth), then a release above its pre-releases, compared by identifier."""
-    found = SEMVER.match(value) if isinstance(value, str) else None
-    if not found:
-        return None
-    numbers = tuple(int(n) for n in found[1].split("."))
-    numbers += (0,) * (4 - len(numbers))
-    if found[2] is None:
-        return (numbers, 1, ())
-    identifiers = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in found[2].split("."))
-    return (numbers, 0, identifiers)
 
 
 def _details(where: str, framework: str, was: Pin, now: Pin) -> str:
