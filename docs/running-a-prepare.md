@@ -215,7 +215,9 @@ gh workflow run factory.yml --repo alanta/azure-egress-proxy-sdlc \
   -f repository=alanta/azure-egress-proxy-scratch -f max-agent-units=0
 ```
 
-Only one run per subject works at a time: the workflow's concurrency group is named after the subject, and a second run waits. A run that waits on the subject's CI is never cancelled, so a new run waits for it to finish. This holds for the workflow only. From now on, run a prepare from the laptop against the scratch repository alone, so that the subject is prepared by one place.
+Only one run per subject works at a time: the workflow's concurrency group is named after the subject, and a second run waits. A run that waits on the subject's CI is never cancelled, so a new run waits for it to finish. At most one run waits: a newer one replaces it, so a dispatched run that is still waiting gives way to the next scheduled run. This holds for the workflow only. From now on, run a prepare from the laptop against the scratch repository alone, so that the subject is prepared by one place.
+
+GitHub disables a scheduled workflow in a public repository after 60 days without activity in it; enable it again under Actions, Factory.
 
 ### Setting it up
 

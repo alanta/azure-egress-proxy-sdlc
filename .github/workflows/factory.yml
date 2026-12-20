@@ -52,6 +52,8 @@ jobs:
       - name: Install from the lock file
         run: uv sync --locked
       - name: Prepare
+        # Below the job's 240, so the search and the upload always get time to run.
+        timeout-minutes: 225
         env:
           SDLC_GITHUB_TOKEN: ${{ secrets.SDLC_GITHUB_TOKEN }}
           SDLC_MACHINE_TOKEN: ${{ secrets.SDLC_MACHINE_TOKEN }}
