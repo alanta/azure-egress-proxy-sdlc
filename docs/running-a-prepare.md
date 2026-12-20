@@ -198,7 +198,7 @@ The scratch repository is a copy of the subject, so the subject's trial policies
 
 `--date` is for the scratch repository: batch units (the policy's groups of routine updates) are selected only in days 1 to 7 of a month, so add `--date YYYY-MM-DD` with a date inside that window to see them selected. Release ages are still measured against the earlier of the two dates, so the option never makes a release old enough sooner. On the subject, don't pass it.
 
-The scratch repository and its fork are not clean: earlier runs may have left `sdlc/*` branches, markers and release PRs there, and a run reuses them. To start over, close the release PR and delete the `sdlc/*` branches on the fork.
+The scratch repository and its fork are not clean: earlier runs may have left `sdlc/*` branches, markers and release PRs there, and a run reuses them. To start over, delete the `sdlc/*` branches on the fork and give the scratch repository a new commit, such as a refresh from the subject. Closing the release PR alone doesn't start over: a release PR closed without merging counts as the maintainer's no, and no new one opens while the tip holds the same units for the same targets.
 
 ## Running it on GitHub Actions
 
