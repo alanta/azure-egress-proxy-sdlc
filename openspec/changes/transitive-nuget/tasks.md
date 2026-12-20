@@ -4,7 +4,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 1. The decisions
 
-- [ ] 1.1 Add `msbuild.versioned_sdks(text)`, which returns the `(name, version)` of each versioned SDK a project file declares: `Sdk="Name/Version"` on `Project` and `<Sdk Name Version>` elements, read with `msbuild.py`'s existing hardened parser. Add `nuget_transitive.py`, which is pure and has no I/O (design decisions 1 and 2):
+- [x] 1.1 Add `msbuild.versioned_sdks(text)`, which returns the `(name, version)` of each versioned SDK a project file declares: `Sdk="Name/Version"` on `Project` and `<Sdk Name Version>` elements, read with `msbuild.py`'s existing hardened parser. Add `nuget_transitive.py`, which is pure and has no I/O (design decisions 1 and 2):
   - `plan(targets, inventory, locks, projects)`: per project, the SDK-set targets, the SDK raise as a derived target with `sets`, the lock-drift targets whose package a declaration governs (reached by restore, never pinned), and the targets left for pinning. It raises `Undecidable` with the reason when the SDK or its version can't be told, or when a lock file has no single project file beside it.
   - `required_minimum(lock, package)`: the highest minimum the lock file's `dependencies` record for a package, and which package records it.
 
