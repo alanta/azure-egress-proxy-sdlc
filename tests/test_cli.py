@@ -963,7 +963,7 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
     assert prepared["schema_version"] == "3"
-    assert validate_prepare_record(prepared, "3") == []
+    assert validate_prepare_record(prepared) == []
     assert prepared["verification_policy"] == {"source": "none"}
     # Nothing joined: the integration is the scanned commit, and the fork has nothing to replace.
     integration = prepared["integration"]
@@ -1266,7 +1266,7 @@ def test_prepare_keeps_the_status_issue_from_its_valid_record(
 
     def keep(record, token, tokens, send):
         # The record given passed validation, and says the issue isn't kept yet.
-        assert validate_prepare_record(record, "3") == []
+        assert validate_prepare_record(record) == []
         given.append((record["status_issue"]["state"], token, tokens))
         failed = {"state": "failed", "reason": "GitHub answered 403."}
         return {"status_issue": failed, "needs": {"state": "done", "needs": []}}

@@ -495,7 +495,7 @@ def test_a_passs_spending_is_its_own(before, spent, cap, pass_spent):
 
 
 def test_the_report_says_what_the_next_pass_waits_for():
-    record = json.loads((RECORDS / "prepare.v3.valid.json").read_text())
+    record = json.loads((RECORDS / "prepare.valid.json").read_text())
     record["follow"] = {"pass": 2, "stage": "ci", "seconds": 120, "spent_usd": None, "cap_usd": 5}
     shown = prepare_report.render(record)
     assert "pass 2, after 120 seconds: the next pass waits for ci." in shown

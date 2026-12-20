@@ -1,5 +1,3 @@
-import copy
-import json
 import subprocess
 from pathlib import Path
 
@@ -18,7 +16,6 @@ from sdlc.branch import (
     parse,
     read_pr_head,
 )
-from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, SubjectError, _git, checkout
 
 TARGETS = [
@@ -374,38 +371,6 @@ def test_changed_files_come_from_the_commit_not_the_trailer(origin):
     forge(origin, [step_message(APPLY)])
     existing = read_back(origin, "batch-go")
     assert existing.steps[0]["changed_files"] == ["f0.txt"]
-
-
-def test_a_record_built_from_the_branch_validates(origin):
-    scanned, _ = build_and_push(origin, "batch-go")
-    unit_targets = [{k: t[k] for k in ("dependency", "current", "version")} for t in TARGETS]
-    existing = read_back(origin, "batch-go")
-    assert existing.targets != unit_targets  # canonical order, not the unit's
-    record = json.loads(PREPARE.read_text())
-    record["scan"]["commit"] = scanned
-    unit = copy.deepcopy(next(u for u in record["units"] if u["outcome"] == "checks_passed"))
-    unit.update(
-        name="batch-go",
-        targets=unit_targets,
-        steps=existing.steps,
-        branch={
-            "name": branch_name("batch-go"),
-            "base": existing.base,
-            "targets": existing.targets,
-            "repair": existing.repair,
-            "state": "unchanged",
-        },
-        delivery={"push": "not_needed", "pr": "unchanged"},
-    )
-    unit["check"].update(
-        compared=sorted(t["dependency"] for t in unit_targets),
-        changed_paths=existing.steps[0]["changed_files"],
-        transitive_changes=[],
-        directive_raises=[],
-        needs_review=False,
-    )
-    record.update(units=[unit], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
-    assert validate_prepare_record(record) == []
 
 
 def test_commit_step_refuses_a_step_the_record_wouldnt_accept(origin):

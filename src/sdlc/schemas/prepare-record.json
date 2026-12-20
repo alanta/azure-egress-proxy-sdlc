@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.v3.json",
-  "title": "Prepare record, version 3",
+  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.json",
+  "title": "Prepare record",
   "description": "What one prepare run did: each selected unit's position and outcome, the integration branch on the fork with its CI, repair, search and dry run, whether it is releasable, the release PR, what needs the maintainer, the run's agent spending, how a followed run went, and the issues that tell the maintainer where things stand. It references the scan record rather than copying it. Every state is explicit: a result that couldn't be read is unknown, never passed or pending.",
   "type": "object",
   "additionalProperties": false,

@@ -71,7 +71,7 @@ def respected(checkout: Path, reader: Reader, unit_name: str, targets: list) -> 
     """Why the unit is left alone for a PR the maintainer closed, or None when it is handled as
     usual."""
     try:
-        prs = _prs(reader, unit_name)
+        prs = _prs(reader, branch.branch_name(unit_name))
     except Unavailable as error:
         return _unknown_listing(reader, f"its PRs couldn't all be listed: {error}")
     if any(pr["state"] == "open" for pr in prs) or not prs:
@@ -117,12 +117,11 @@ def _unknown_listing(reader: Reader, why: str) -> Respected:
     return Respected(None, UNKNOWN, None, deliver.redact(detail, *reader.tokens))
 
 
-def _prs(reader: Reader, unit_name: str) -> list[dict[str, Any]]:
-    """The unit's PRs into the base, opened by the machine account from its branch, each with
+def _prs(reader: Reader, name: str) -> list[dict[str, Any]]:
+    """The PRs into the base from the branch `name`, opened by the machine account, each with
     its number, state, whether it was merged and its head commit. Raises Unavailable."""
     if not reader.token:
         raise Unavailable("No token in SDLC_GITHUB_TOKEN; reading PRs needs one.")
-    name = branch.branch_name(unit_name)
     head = f"{reader.account}:{name}"
     query = urllib.parse.urlencode(
         {"state": "all", "head": head, "base": reader.base, "per_page": 100}

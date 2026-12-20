@@ -168,7 +168,7 @@ def write(
     `<name>.md`, next to the scan's record at `record_path`, saying where with `say`, standard
     output by default; or say why not on standard error, keeping an invalid record as
     `<name>.invalid.json` for whoever looks into it. Whether it was written."""
-    problems = validate_prepare_record(prepared, RECORD_VERSION)
+    problems = validate_prepare_record(prepared)
     if problems:
         print("error: the prepare record fails its schema:", file=sys.stderr)
         for problem in problems:
@@ -240,7 +240,7 @@ class Records:
         if self.last is None:
             return False
         prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
-        if keep is not None and not validate_prepare_record(prepared, RECORD_VERSION):
+        if keep is not None and not validate_prepare_record(prepared):
             prepared |= keep(prepared)
         for unit in prepared["units"]:
             print(f"{unit['name']}: {unit['outcome']}")

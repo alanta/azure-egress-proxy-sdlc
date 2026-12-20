@@ -41,7 +41,8 @@ CLOSED_BY_MAINTAINER = "closed_by_maintainer"
 MAX_AGENT_UNITS = 2
 
 
-# The version of the prepare record a run writes: the integration's (integrated-release).
+# What a run writes as the prepare record's `schema_version`: a marker of the one schema, which
+# changes with the code.
 RECORD_VERSION = "3"
 
 

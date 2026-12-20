@@ -232,7 +232,7 @@ def body(record: dict[str, Any], scan: dict[str, Any]) -> str:
     if left:
         lines += ["## Left out", ""]
         lines += [
-            f"- {text(u['name'])}: {prepare_report.OUTCOMES_V2[u['outcome']]}"
+            f"- {text(u['name'])}: {prepare_report.OUTCOMES[u['outcome']]}"
             for u in sorted(left, key=lambda u: u["position"])
         ]
         lines.append("")
@@ -445,7 +445,7 @@ def _declined(checkout: Path, run: Any, tip: str) -> str | None:
     same units for the same targets as the tip. Unknown is respected."""
     reader = run.closed_reader()
     try:
-        prs = closed._prs(reader, NAME)
+        prs = closed._prs(reader, BRANCH)
     except closed.Unavailable as error:
         return f"Whether the maintainer closed the last release PR isn't known: {error}"
     if not prs:

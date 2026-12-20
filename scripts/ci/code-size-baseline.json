@@ -135,31 +135,23 @@
     "size": 115,
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
-  "src/sdlc/prepare_record_v1.py::_unit_problems": {
-    "size": 74,
-    "why": "version 1's validator, moved unchanged from prepare_record.py; version 1 is frozen"
+  "src/sdlc/prepare_record.py": {
+    "size": 1177,
+    "why": "the prepare record's one validator: its shared policy and the checks that hold the record to what the design says follows from what; checks of the integration were not yet reviewed"
   },
-  "src/sdlc/prepare_record_v2.py": {
-    "size": 869,
-    "why": "existing before the budget; not yet reviewed"
-  },
-  "src/sdlc/prepare_record_v2.py::_integration_problems": {
+  "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
     "why": "existing before the budget; not yet reviewed"
   },
-  "src/sdlc/prepare_record_v2.py::_unit_problems": {
+  "src/sdlc/prepare_record.py::_unit_problems": {
     "size": 82,
     "why": "existing before the budget; not yet reviewed"
   },
-  "src/sdlc/prepare_record_v2.py::check_problems": {
+  "src/sdlc/prepare_record.py::check_problems": {
     "size": 66,
     "why": "existing before the budget; not yet reviewed"
   },
-  "src/sdlc/prepare_report.py": {
-    "size": 735,
-    "why": "the report of every record version; grew by the lines of a followed pass (factory-visibility)"
-  },
-  "src/sdlc/prepare_report.py::render_integration": {
+  "src/sdlc/prepare_report.py::render": {
     "size": 76,
     "why": "reads top to bottom as the report's sections; grew by the followed-pass line"
   },

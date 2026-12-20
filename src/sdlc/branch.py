@@ -50,7 +50,7 @@ KEYS = (BASE, TARGETS, REASONS, REPAIR, STEP)
 # come from the commit itself, what the sandbox's proxy refused the agent, which is the agent's
 # text and stays in the run's record, the budget this run gave the step, and the agent's log
 # and tool calls of this run (factory-visibility, design decision 5): a step read back from a
-# branch is held to version 2's step, which has neither.
+# branch has neither.
 DERIVED = ("this_run", "changed_files", "refused_hosts", "budget_usd", "log", "tool_calls")
 
 # The system's own placeholder identity: no person's name or address. In a prepare run, only
@@ -371,7 +371,8 @@ def _commit_all(
             raise BranchError("the step changed nothing")
         full = {k: v for k, v in step.items() if k not in DERIVED}
         full |= {"this_run": True, "changed_files": changed}
-        if not _valid(full, "step"):
+        # The branch holds the step as an earlier run's: without what only this run knows.
+        if not _valid(full | {"this_run": False}, "step"):
             raise BranchError(f"not a step the prepare record accepts: {_line(step)[:200]}")
         commit_as(
             checkout,

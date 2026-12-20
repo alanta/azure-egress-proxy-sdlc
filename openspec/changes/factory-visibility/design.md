@@ -9,7 +9,7 @@ What a prepare does and shows today, on `main` after `integrated-release` and `s
 - **The terminal** shows the scan, then `<unit>: <outcome>` through `report=print` as each unit ends, then the record's paths. `cli.prepare` passes no reporter.
 - **The agent:** `agent.command` runs `claude -p ... --output-format json`; `sandbox.Sandbox.run` captures its output with `_bounded_run`, redacts every token, and hands back the JSON result for `agent.parse_result`. The turns are never kept.
 - **Escalations:** the record's `escalations` (`prepare/records.escalations`) are ADR-0003's "Needs the maintainer" list, with a category and what they concern. ADR-0003 names a status issue on the subject as the channel that carries them.
-- **The record:** v2 (`schemas/prepare-record.v2.json`), validated by `prepare_record_v2`, which imports v1's helpers from `prepare_record`, which imports v2 back lazily to dispatch by version.
+- **The record:** versioned (`schemas/prepare-record.v1.json` and `.v2.json`), v2 validated by `prepare_record_v2`, which imports v1's helpers from `prepare_record`, which imports v2 back lazily to dispatch by version.
 - **The machine account** `alanta-factory` has a classic token with `repo` and `workflow`. It is no collaborator on the subject, so on the public subject it can open, edit and comment on its own issues, but can't set labels. It owns its fork, `alanta-factory/azure-egress-proxy`, where issues are off, as GitHub sets them on a new fork.
 - **The fork guard** (`fork_guard`) reads the fork's Actions settings, workflows, secrets, variables, environments and the token's scopes. It doesn't read whether issues are enabled.
 - **Code size:** `cli.py` (602 lines), `cli.prepare` (100), `cli.build_parser` (88), `sandbox.py` (853) and `Sandbox.run` (82) are in `scripts/ci/code-size-baseline.json`, and an entry may not grow past its size without a reason.
@@ -55,7 +55,7 @@ A wait sleeps `FOLLOW_INTERVAL` and makes another pass, unless the time limit wo
 - **`not_started`:** CI with no check runs yet on a tip, on the fork, on the release PR or on the search's prefix, or a dry run the run dispatched that GitHub doesn't list yet. Right after a push or a dispatch that is normal, so `follow` waits on it, but only for `START_LIMIT` from the first pass that saw it on that commit; after that it is `unknown` and the run stops. A dry run dispatched in an earlier pass isn't dispatched again (`Run.dispatched`). Without `--follow` it is reported as today.
 - **What each pass does:** exactly what a run does today. A pass that finds the integration on the fork keeps its groups without building them again (91 groups were kept in the real runs so far), so a pass that only waits changes nothing and spends nothing. The guard is read again in each pass, as it is before each push.
 - **The cap and the agent limit count over the whole run** (decision 3): a repair in a later pass gets what is left of the run's cap.
-- **Each pass writes its own record,** as it ends, exactly as a run without `--follow` writes its one: its units, its own agent steps, and its own spending, whose cap is what the earlier passes left of the run's (none once their cost is unknown, since no step starts then). So every record holds version 2's checks unchanged, and no pass's evidence is lost when a later pass keeps a group or finds a unit already attempted. The records are `prepare.pass-<n>.json` and `.md` in the run directory, and the last is also `prepare.json` and `prepare.md`. Each has `follow`: the pass's number, the stage the next pass waits for or why the run stopped and on which stage, the seconds so far, and the run's spending so far against its cap, so a reader needn't add the passes up. The report shows the last pass as before, with a line per earlier pass naming its record. The status issue and the need issues (decisions 7 and 8) are written once, after the last pass.
+- **Each pass writes its own record,** as it ends, exactly as a run without `--follow` writes its one: its units, its own agent steps, and its own spending, whose cap is what the earlier passes left of the run's (none once their cost is unknown, since no step starts then). So every record is held to the same checks, and no pass's evidence is lost when a later pass keeps a group or finds a unit already attempted. The records are `prepare.pass-<n>.json` and `.md` in the run directory, and the last is also `prepare.json` and `prepare.md`. Each has `follow`: the pass's number, the stage the next pass waits for or why the run stopped and on which stage, the seconds so far, and the run's spending so far against its cap, so a reader needn't add the passes up. The report shows the last pass as before, with a line per earlier pass naming its record. The status issue and the need issues (decisions 7 and 8) are written once, after the last pass.
 - **The clock and the sleep are injected,** so the tests run a whole followed run on the fake GitHub without waiting.
 
 **Alternative:** wait inside each stage (`_on_fork`, `_dry_run`, the release PR). That threads polling through three stages, each with its own time limit, and a stage that waits can't let the next pass build again when the fork moved. The outer loop is about a hundred lines and leaves the pass as it is (architecture review, proposal 4).
@@ -94,13 +94,12 @@ What one pass reads moves into a `Pass` dataclass that `Run` holds as `run.this_
 
 **Alternative:** keep `--output-format json` and follow the container with `podman logs -f`. Two readers of one container, and the result and the log would come from different streams.
 
-### 6. Prepare record v3 has one owner; v1 and v2 are frozen
+### 6. The prepare record has one schema and one owner
 
-- **`prepare_record.py`** keeps only what is the same for every version and what the builder uses: the diff policy, `canonical_targets`, `DETAIL_LENGTH`, loading a schema, and `validate_prepare_record(record, version)`, which picks the version's module. It holds no version's validator.
-- **`prepare_record_v1.py`** takes v1's validator, as it is. **`prepare_record_v2.py`** stays as it is. Both are frozen: they validate old records and change only to fix how they read them. Neither imports a newer version's module, so the cycle goes.
-- **`prepare_record_v3.py`** owns v3: its schema's validator and the checks of its new parts. A helper both v2 and the builder use (`added_modules`, `agent_steps`) moves to `prepare_record.py`, so the builder never imports a frozen module. v3 is v2 plus new parts, so its validator runs v2's checks on the part that is unchanged and adds checks for the new parts only. A new check is added only when it guards what is published or rendered (the status issue and the need issues, decisions 7 and 8); none re-proves what the builder already guarantees.
-- **v3's new parts:** `follow` (when the run followed: `passes`, `stop`, `stage`, `seconds`); `integration.releasable.stages`; on an agent step, `log` (relative, no `..`, under `logs/`) and `tool_calls`; `status_issue` (decision 7); and `needs` (decision 8). The run writes v3 from the first task that adds a part, and each later task adds its part to it within this change.
-- **Pruning v2's existing checks** is left out: it is a restructuring of its own, which the maintainer chooses.
+- **One schema, `schemas/prepare-record.json`, which changes with the code.** No record is stored outside the run that wrote it, so an old record has no reader, and a version number would only keep code for formats nobody reads. Old records are not read, and nothing converts them. A versioned history, with a schema per version, starts once records are stored outside a run (for example to compare runs over months). `schema_version` stays in the record as a marker.
+- **`prepare_record.py`** owns it: the diff policy, `canonical_targets`, `DETAIL_LENGTH`, loading the schema, `validate_prepare_record(record)`, and the checks a schema can't express. There is no version parameter and no dispatch. `added_modules` and `agent_steps`, which the builder uses, live there too. The earlier versions' validators, schemas, fixtures and tests, and the report's code for the first version, are deleted.
+- **The new parts** are `follow` (when the run followed: `passes`, `stop`, `stage`, `seconds`); `integration.releasable.stages`; on an agent step, `log` (relative, no `..`, under `logs/`) and `tool_calls`; `status_issue` (decision 7); and `needs` (decision 8). Each task that adds one adds it to the schema and its checks. A new check is added only when it guards what is published or rendered (the status issue and the need issues, decisions 7 and 8); none re-proves what the builder already guarantees.
+- **Pruning the existing checks** is left out: it is a restructuring of its own, which the maintainer chooses.
 
 ### 7. The status issue: found by author and marker, its body replaced each run
 
@@ -155,7 +154,7 @@ Each new module goes into `docs/code-map.md` in the task that adds it:
 - `prepare/run.py`: `Pass`.
 - `progress.py`: `safe` and the reporter. `agent_log.py`: reading and rendering the stream, and the tool counts.
 - `status_issue.py`: rendering and writing the status issue, and keeping both kinds of issue in order; `need_issues.py`: the needs and their issues; `issues.py`: finding, opening and editing the machine account's own issues, which both use. One module for all three passed the module budget once a need whose state is unknown had to stay open.
-- `prepare_record_v1.py`, `prepare_record_v3.py`: decision 6. `prepare/records.py` builds the v3 record and keeps writing it.
+- `prepare_record.py`: decision 6, the record's one validator. `prepare/records.py` builds the record and keeps writing it.
 - `cli.py`: `--follow`, `--follow-timeout` and `--no-status-issue` are added to `build_parser` and passed through `cli.prepare`. Both are in the size baseline; their entries are raised by the lines the options take, with a `why` that says so (`build_parser` is one linear list of options; `cli.prepare` reads top to bottom as the prepare command's steps). Splitting them only to stay under the number would be the metric-driven split AGENTS.md warns against. `cli.prepare`'s record validation and writing moves to `prepare/records.py` as `write` because the status issue needs it twice, not for size. No new module is over the budget.
 
 ## Risks / Trade-offs
@@ -174,9 +173,9 @@ Each new module goes into `docs/code-map.md` in the task that adds it:
 
 ## Migration Plan
 
-- No flag beyond `--follow`: the first run after the change writes record v3, the progress lines and the agent logs, and opens the status issue, on the scratch repository first, then the subject.
+- No flag beyond `--follow`: the first run after the change writes the record with its new parts, the progress lines and the agent logs, and opens the status issue, on the scratch repository first, then the subject.
 - Setup: enable issues on the fork and the scratch fork (decision 8) before the first run.
-- Rollback: reverting the change returns to v2, which the old code writes as before. `--no-status-issue` stops the issues for a run. A status issue or need issue left behind can be closed.
+- Rollback: reverting the change returns to the record without the new parts, which the old code writes as before. `--no-status-issue` stops the issues for a run. A status issue or need issue left behind can be closed.
 
 ## Decisions the maintainer took
 

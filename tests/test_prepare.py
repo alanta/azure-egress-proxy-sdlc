@@ -317,7 +317,7 @@ def run_whole(
         found = prepare.record(
             run, units, integration, scan_path="record.json", prepared_at=AT, follow=followed
         )
-        assert validate_prepare_record(found, prepare.RECORD_VERSION) == []
+        assert validate_prepare_record(found) == []
         kept.append(copy.deepcopy(found))
 
     with checkout(revision, url=str(repo), history=True) as path:
@@ -681,10 +681,10 @@ def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
     assert on_fork(fork_path, "sdlc/integration") is None
     # Only a guard found again lets the markers before it stand.
     del guard["rechecked"]
-    [problem] = validate_prepare_record(record, prepare.RECORD_VERSION)
+    [problem] = validate_prepare_record(record)
     assert "pushed, yet nothing may be pushed" in problem
     guard.update(state="passed", problems=[], rechecked=True)
-    assert validate_prepare_record(record, prepare.RECORD_VERSION)
+    assert validate_prepare_record(record)
 
 
 def test_a_guard_setting_is_escalated_once_with_each_problem():

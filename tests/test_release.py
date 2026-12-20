@@ -30,7 +30,7 @@ def target(dependency, current, version, **extra):
 def prepared():
     """The v2 prepare fixture made releasable, holding go-proxy and microsoft from the scan
     fixture, with a unit left out and one held."""
-    record = json.loads((RECORDS / "prepare.v2.valid.json").read_text())
+    record = json.loads((RECORDS / "prepare.valid.json").read_text())
     selected = {u["name"]: u for u in scan()["selection"]["units"]}
     units = {u["name"]: u for u in record["units"]}
     go_proxy = units["go-proxy"]

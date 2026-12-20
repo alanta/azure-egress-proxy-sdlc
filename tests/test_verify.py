@@ -11,8 +11,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from sdlc import verify
-from sdlc.prepare_record import schema
-from sdlc.prepare_record_v2 import verification_problems
+from sdlc.prepare_record import schema, verification_problems
 from sdlc.prepare_report import verification as render
 from sdlc.sandbox import Lingering, Result, SandboxError
 from sdlc.verify_policy import NO_POLICY, VerifyPolicy, load_trial, parse
@@ -22,7 +21,7 @@ TRIAL = load_trial(Path(__file__).parents[1] / "policies" / "azure-egress-proxy.
 IMAGE = "localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
 TOKEN = "sk-ant-oat01-not-a-real-token"  # noqa: S105 - a stand-in
 SCRIPT = "scripts/ci/check-go-toolchain.py"
-VERIFICATION = Draft202012Validator({"$ref": "#/$defs/verification", "$defs": schema("2")["$defs"]})
+VERIFICATION = Draft202012Validator({"$ref": "#/$defs/verification", "$defs": schema()["$defs"]})
 
 
 def git(cwd, *args):

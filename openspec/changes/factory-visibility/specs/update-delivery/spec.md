@@ -1,3 +1,24 @@
+## MODIFIED Requirements
+
+### Requirement: Report every unit's outcome
+
+Each run SHALL produce a prepare record conforming to the prepare record's one schema, which changes with the code and has no version history until records are stored outside a run, and a Markdown report rendered from it. For each selected unit, they SHALL give its position and outcome: integrated, apply failed, check failed, verification failed, verification unknown, refused hosts unknown, CI failed, no applier yet, already attempted, deferred, held or closed by the maintainer, and for an integrated unit whether it was kept, carried or built. They SHALL give the integration's tip, its CI with the failed checks grouped as new or base unknown, pre-existing and unreadable, the integration repair, the search, the dry run, whether it is releasable and why not, the release PR and what the run did with it, and the escalations. A held unit without its escalation, or a CI-failed unit without the search that found it, SHALL make the record invalid. A push or PR that failed SHALL be recorded as delivery failed, with the error, never as delivered.
+
+#### Scenario: A run with mixed outcomes
+
+- **WHEN** a run integrates one unit, leaves out another whose check failed, and finds no applier for a third
+- **THEN** the record and the report list all three, each with its position and outcome
+
+#### Scenario: The PR can't be opened
+
+- **WHEN** `sdlc/release` is pushed, but GitHub refuses to open the PR
+- **THEN** the record and the report give the release PR as delivery failed, with GitHub's answer, and the next run tries again
+
+#### Scenario: A unit that fails verification
+
+- **WHEN** a unit's change fails `go build ./...` in its verification, and its repair fails too
+- **THEN** the record and the report give the unit as verification failed, with the failed command and the repair
+
 ## ADDED Requirements
 
 ### Requirement: Follow the integration through GitHub's stages in one run

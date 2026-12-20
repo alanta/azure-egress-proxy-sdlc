@@ -26,7 +26,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
 - `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record, and an issue on the fork for each, mentioning the maintainer. `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
-- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's), and its report. `prepare_record` — what every version shares (the diff policy, CI states, step order, `added_modules`, `agent_steps`) and `validate_prepare_record`, which picks the version's module. `prepare_record_v3` — the version a run writes: version 2's checks on the unchanged part, and its own on the new parts. `prepare_record_v1`, `prepare_record_v2` — frozen: they validate older records and import no newer version.
+- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's), and its report. `prepare_record` — the record's one validator, `validate_prepare_record`, of `schemas/prepare-record.json`: the checks a schema can't express, and what the builder shares with it (the diff policy, CI states, step order, `added_modules`, `agent_steps`).
 
 ## For X, read Y
 
@@ -36,7 +36,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - Why the integration isn't releasable, and the state of each stage: `prepare/fork.py` (`releasable`, `ci_stage`).
 - Why a followed run stopped or waits: `prepare/follow.py` (`decide`).
 - Spending and the agent's budget: `prepare/run.py` (`Run.spend`, `counted_runner`) and `prepare/reasons.py`.
-- A field of the prepare record: `src/sdlc/schemas/prepare-record.v3.json`, then `prepare/records.py`, `prepare_record_v3.py`, and for the part version 2 had, `prepare_record_v2.py`.
+- A field of the prepare record: `src/sdlc/schemas/prepare-record.json`, then `prepare/records.py` and `prepare_record.py`.
 
 ## Design citations
 

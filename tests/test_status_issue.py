@@ -11,7 +11,7 @@ from sdlc import need_issues, status_issue
 from sdlc.dependabot import API, Response
 from sdlc.prepare_record import validate_prepare_record
 
-FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.v3.valid.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
 SUBJECT = "alanta/azure-egress-proxy"
 FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
@@ -200,7 +200,7 @@ def test_the_result_is_a_valid_part_of_the_record(record):
     github = FakeIssues()
     for _ in range(2):
         kept = status_issue.keep(record, TOKEN, send=github)
-        assert validate_prepare_record(record | kept, "3") == []
+        assert validate_prepare_record(record | kept) == []
 
 
 # Rendering
@@ -388,7 +388,7 @@ def test_said_names_each_result():
 
 def test_every_enumerated_value_has_its_text():
     schema = json.loads(
-        (Path(__file__).parents[1] / "src/sdlc/schemas/prepare-record.v3.json").read_text()
+        (Path(__file__).parents[1] / "src/sdlc/schemas/prepare-record.json").read_text()
     )
     defs = schema["$defs"]
     assert set(status_issue.OUTCOMES) == set(defs["unit"]["properties"]["outcome"]["enum"])

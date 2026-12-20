@@ -26,7 +26,7 @@ def calm(record):
 
 def valid(kept):
     """Whether the parts are valid in a record, the fixture's."""
-    return validate_prepare_record(json.loads(FIXTURE.read_text()) | kept, "3") == []
+    return validate_prepare_record(json.loads(FIXTURE.read_text()) | kept) == []
 
 
 def need_marker(category, concerns):

@@ -1,25 +1,31 @@
+"""The prepare record: the integration, the release PR, escalations, spending, a followed run,
+the stage states, the agent's log and tool calls, the status issue and the need issues."""
+
 import copy
 import json
 from pathlib import Path
 
 import pytest
 
-from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_record import STAGES, validate_prepare_record
+from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
 OUTCOMES = [
-    "checks_passed",
-    "checks_failed",
-    "checks_pending",
-    "checks_unknown",
+    "integrated",
     "apply_failed",
     "check_failed",
+    "verify_failed",
+    "verify_unknown",
+    "refusals_unknown",
+    "ci_failed",
     "no_applier_yet",
-    "delivery_failed",
     "already_attempted",
     "deferred",
+    "held",
     "closed_by_maintainer",
 ]
+TIP = "5" * 40
 
 
 @pytest.fixture
@@ -27,1242 +33,1399 @@ def record():
     return json.loads(FIXTURE.read_text())
 
 
-def unit(record, outcome):
-    return next(u for u in record["units"] if u["outcome"] == outcome)
-
-
-def broken(record, change):
-    record = copy.deepcopy(record)
-    change(record)
+def validate(record):
     return validate_prepare_record(record)
 
 
+def unit(record, name):
+    return next(u for u in record["units"] if u["name"] == name)
+
+
+def releasable(record):
+    """The fixture's integration once CI and the dry run passed on its tip, with the
+    culprit's marker found by the next run."""
+    integration = record["integration"]
+    del integration["search"], integration["repair"]
+    culprit = unit(record, "npm-minor-patch")
+    culprit.update(outcome="already_attempted", steps=[])
+    culprit["marker"]["state"] = "found"
+    integration["ci"] = {
+        "state": "passed",
+        "head": TIP,
+        "check_runs": [
+            {"name": "CI result", "status": "completed", "conclusion": "success"},
+            {"name": "Proxy image", "status": "completed", "conclusion": "skipped"},
+        ],
+        "failed_checks": [],
+    }
+    integration["dry_run"] = {
+        "state": "passed",
+        "head": TIP,
+        "dispatched": False,
+        "run": "https://github.com/alanta-factory/azure-egress-proxy/actions/runs/49166236782",
+        "outputs": ["binaries", "images"],
+    }
+    integration["releasable"] = {
+        "value": True,
+        "waits_for": [],
+        "stages": [{"stage": stage, "state": "passed"} for stage in STAGES],
+    }
+    record["release_pr"] = {
+        "action": "updated",
+        "pr": {"number": 151, "url": "https://github.com/alanta/azure-egress-proxy/pull/151"},
+        "head": TIP,
+    }
+    return record
+
+
+# The release PR's CI on the subject while its workflow runs await approval.
+PENDING_RELEASE_CI = {
+    "state": "pending",
+    "head": TIP,
+    "check_runs": [],
+    "awaiting_approval": True,
+    "reason": "awaiting approval",
+    "failed_checks": [],
+}
+
+
 def test_valid_record_passes(record):
-    assert validate_prepare_record(record) == []
+    assert validate(record) == []
 
 
-def test_the_fixture_has_every_outcome(record):
-    assert sorted(u["outcome"] for u in record["units"]) == sorted(OUTCOMES)
+def test_the_fixture_has_every_outcome_and_way_of_joining(record):
+    assert sorted({u["outcome"] for u in record["units"]}) == sorted(OUTCOMES)
+    assert {u.get("joined") for u in record["units"]} == {None, "kept", "built"}
+    assert {u["marker"]["state"] for u in record["units"] if "marker" in u} == {"pushed", "found"}
 
 
-@pytest.mark.parametrize("outcome", OUTCOMES)
-def test_a_record_with_each_outcome_passes(record, outcome):
-    record["units"] = [unit(record, outcome)]
-    assert validate_prepare_record(record) == []
+def test_a_releasable_integration_passes(record):
+    assert validate(releasable(record)) == []
 
 
-@pytest.mark.parametrize(
-    "closing", [{"state": "not_done"}, {"state": "done", "reason": "x"}, {"state": "maybe"}]
-)
-def test_closing_says_why_exactly_when_it_wasnt_done(record, closing):
-    record.update(closing=closing, closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
-    assert validate_prepare_record(record) != []
+def carried(record):
+    """The fixture after main moved: go-proxy's commits carried onto the new scanned commit,
+    checked and verified there, without starting the agent."""
+    record["integration"]["found"]["state"] = "moved"
+    go = unit(record, "go-proxy")
+    actions = unit(record, "actions-minor-patch")
+    go["joined"] = "carried"
+    go["check"] = copy.deepcopy(actions["check"]) | {
+        "compared": [t["dependency"] for t in go["targets"]],
+        "changed_paths": go["steps"][0]["changed_files"],
+        "review_paths": [".github/workflows/ci.yml", "proxy/Dockerfile"],
+    }
+    go["verification"] = copy.deepcopy(actions["verification"])
+    return record
 
 
-@pytest.mark.parametrize(
-    ("directive", "old", "new"),
-    [
-        ("go", "1.25.14", "1.26.0"),
-        ("go", "1.9.0", "1.10"),  # Go's order, where a string comparison says otherwise
-        ("go", "1.26", "1.26rc1"),
-        ("toolchain", None, "go1.26.0"),
-        ("toolchain", "go1.26rc2", "go1.26.0"),
-    ],
-)
-def test_a_go_directive_raise_in_gos_order_passes(record, directive, old, new):
-    raised = unit(record, "checks_failed")["check"]["directive_raises"][0]
-    raised.update(directive=directive, to=new, **{"from": old})
-    assert validate_prepare_record(record) == []
+def test_a_carried_unit_passes(record):
+    assert validate(carried(record)) == []
 
 
-def test_a_toolchain_removed_as_go_reaches_it_passes(record):
-    # The reproduced case: go mod tidy raises go to 1.24.0 and drops toolchain go1.22.3.
-    raises = unit(record, "checks_failed")["check"]["directive_raises"]
-    raises[0].update({"from": "1.21.0", "to": "1.24.0"})
-    raises.append({"file": "go.mod", "directive": "toolchain", "from": "go1.22.3", "to": None})
-    assert validate_prepare_record(record) == []
-    # The go raise may come after the removal in the list.
-    raises.reverse()
-    assert validate_prepare_record(record) == []
+def test_a_kept_units_verification_needs_no_tools_of_this_run(record):
+    """A kept change was verified by an earlier run, in an image this run may not have."""
+    kept = unit(record, "go-proxy")
+    kept["verification"] = unit(record, "actions-minor-patch")["verification"] | {
+        "image": "localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
+    }
+    assert not [p for p in validate(record) if p.startswith("$.tools")]
 
 
-@pytest.mark.parametrize(
-    ("removed", "go_to", "problem"),
-    [
-        (
-            {"directive": "toolchain", "from": "go1.24.1", "to": None},
-            "1.24.0",
-            "needs the go directive of 'go.mod' raised to at least the toolchain",
-        ),
-        (
-            {"directive": "toolchain", "from": "go1.24.0", "to": None},
-            "1.24",
-            "needs the go directive of 'go.mod' raised to at least the toolchain",
-        ),
-        (
-            {"directive": "toolchain", "from": "go1.24.0-custom", "to": None},
-            "1.24.0",
-            "not a toolchain directive's version in Go's order",
-        ),
-        (
-            {"directive": "toolchain", "from": None, "to": None},
-            "1.24.0",
-            "None is not of type 'string'",
-        ),
-    ],
-)
-def test_a_toolchain_removal_go_doesnt_reach_fails(record, removed, go_to, problem):
-    raises = unit(record, "checks_failed")["check"]["directive_raises"]
-    raises[0].update({"from": "1.21.0", "to": go_to})
-    raises.append({"file": "go.mod"} | removed)
-    assert any(problem in p for p in validate_prepare_record(record))
+def test_a_carried_unit_is_checked_and_verified_again(record):
+    del unit(carried(record), "go-proxy")["verification"]
+    assert any("'verification' is a required property" in p for p in validate(record))
 
 
-def test_a_removal_needs_a_go_raise_in_the_same_file(record):
-    raises = unit(record, "checks_failed")["check"]["directive_raises"]
-    raises[0].update(directive="toolchain", to=None, **{"from": "go1.22.3"})
-    assert any(
-        "needs the go directive of 'go.mod' raised" in p for p in validate_prepare_record(record)
+def test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record):
+    """Unknown is reported as unknown: the unit is left out without a marker, never as
+    verify_failed, and its repair isn't remembered."""
+    gomod = unit(record, "gomod-minor-patch")
+    del gomod["steps"][1]["failed"]
+    gomod.update(
+        outcome="verify_unknown",
+        verification={
+            "result": "unknown",
+            "image": gomod["verification"]["image"],
+            "commands": [],
+            "go": [],
+            "refused_hosts": None,
+            "reason": "The verification container didn't start.",
+        },
+        repair={**gomod["repair"], "state": "not_remembered"},
     )
+    del gomod["marker"]
+    assert validate(record) == []
 
 
-def test_only_a_toolchain_line_may_be_removed(record):
-    raises = unit(record, "checks_failed")["check"]["directive_raises"]
-    raises[0].update(to=None)
-    assert any("None is not of type 'string'" in p for p in validate_prepare_record(record))
+def held_without_its_escalation(r):
+    r["escalations"] = [e for e in r["escalations"] if e["category"] != "supply_chain"]
 
 
-def test_an_empty_run_passes(record):
-    record.update(units=[], closed_prs=[], batch_prs_left_open=[], prs_not_closed=[])
-    assert validate_prepare_record(record) == []
+def verify_failed_without_verification(r):
+    del unit(r, "gomod-minor-patch")["verification"]
 
 
-@pytest.mark.parametrize("outcome", ["apply_failed", "check_failed", "no_applier_yet"])
-def test_a_unit_that_wasnt_delivered_needs_no_pr(record, outcome):
-    assert "pr" not in unit(record, outcome)
-    assert validate_prepare_record(record) == []
+def ci_failed_without_search(r):
+    del r["integration"]["search"]
+
+
+def not_releasable(r, change):
+    releasable(r)
+    change(r["integration"])
+
+
+def ci_failed_on_the_tip(integration):
+    integration["ci"]["check_runs"][0]["conclusion"] = "failure"
+    integration["ci"]["state"] = "failed"
+    integration["ci"]["failed_checks"] = [
+        {"name": "CI result", "conclusion": "failure", "base": "new", "readable": False}
+    ]
+    integration["ci"]["base"] = {"state": "read"}
 
 
 @pytest.mark.parametrize(
     ("description", "change", "expected"),
     [
         (
-            "unknown outcome",
-            lambda r: unit(r, "checks_passed").update(outcome="merged"),
-            "is not one of",
-        ),
-        *[
-            (
-                f"{outcome} without a PR link",
-                lambda r, outcome=outcome: unit(r, outcome).pop("pr"),
-                "'pr' is a required property",
-            )
-            for outcome in OUTCOMES[:4]
-        ],
-        (
-            "delivered unit without its CI state",
-            lambda r: unit(r, "checks_passed").pop("ci"),
-            "'ci' is a required property",
+            "a held unit without its escalation",
+            held_without_its_escalation,
+            "it is held, yet no escalation holds it",
         ),
         (
-            "outcome that isn't the CI state",
-            lambda r: unit(r, "checks_passed")["ci"].update(state="pending", check_runs=[]),
-            "'passed' was expected",
+            "a verify_failed unit without a verification",
+            verify_failed_without_verification,
+            "'verification' is a required property",
         ),
         (
-            "unknown CI state without a reason",
-            lambda r: unit(r, "checks_unknown")["ci"].pop("reason"),
-            "'reason' is a required property",
+            "a ci_failed unit without the search that found it",
+            ci_failed_without_search,
+            "'npm-minor-patch' is left out for CI, yet no search found it",
         ),
         (
-            "known CI state with a reason",
-            lambda r: unit(r, "checks_passed")["ci"].update(reason="why"),
+            "a releasable integration whose CI failed",
+            lambda r: not_releasable(r, ci_failed_on_the_tip),
+            "releasable, yet CI didn't pass on the tip",
+        ),
+        (
+            "a releasable integration whose CI is of another commit",
+            lambda r: not_releasable(r, lambda i: i["ci"].update(head="9" * 40)),
+            "releasable, yet CI didn't pass on the tip",
+        ),
+        (
+            "a releasable integration whose dry run is pending",
+            lambda r: not_releasable(r, lambda i: i["dry_run"].update(state="pending")),
+            "releasable, yet the dry run didn't pass on the tip",
+        ),
+        (
+            "a releasable integration whose dry run is of another commit",
+            lambda r: not_releasable(r, lambda i: i["dry_run"].update(head="9" * 40)),
+            "releasable, yet the dry run didn't pass on the tip",
+        ),
+        (
+            "a releasable integration without a unit",
+            lambda r: not_releasable(
+                r,
+                lambda i: (
+                    i.update(groups=[], tip=r["scan"]["commit"]),
+                    i["ci"].update(head=r["scan"]["commit"]),
+                    i["dry_run"].update(head=r["scan"]["commit"]),
+                    [
+                        (
+                            u.update(outcome="deferred", stopped={"detail": "x"}),
+                            u.pop("joined"),
+                            u.pop("review"),
+                        )
+                        for u in r["units"]
+                        if "joined" in u
+                    ],
+                ),
+            ),
+            "releasable, yet no unit is on the branch",
+        ),
+    ],
+)
+def test_the_rules_of_decision_14(record, description, change, expected):
+    change(record)
+    problems = validate(record)
+    assert any(expected in p for p in problems), (description, problems)
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a unit named integration",
+            lambda r: unit(r, "dotnet-major").update(name="integration"),
             "should not be valid",
         ),
         (
-            "delivered unit whose check failed",
-            lambda r: unit(r, "checks_passed")["check"].update(
-                result="failed",
-                failures=[{"kind": "lock_drift", "file": "go.sum", "detail": "drift"}],
-            ),
+            "a unit named after the release branch",
+            lambda r: unit(r, "dotnet-major").update(name="release"),
+            "should not be valid",
+        ),
+        (
+            "an integrated unit without how it joined",
+            lambda r: unit(r, "go-proxy").pop("joined"),
+            "'joined' is a required property",
+        ),
+        (
+            "a unit left out with how it joined",
+            lambda r: unit(r, "dotnet-major").update(joined="kept"),
+            "should not be valid",
+        ),
+        (
+            "a built unit whose verification failed",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(result="failed"),
             "'passed' was expected",
         ),
         (
-            "unit that wasn't delivered and doesn't say why",
-            lambda r: unit(r, "apply_failed").pop("stopped"),
-            "'stopped' is a required property",
+            "a check_failed unit with a verification",
+            lambda r: unit(r, "microsoft").update(
+                verification=unit(r, "actions-minor-patch")["verification"]
+            ),
+            "should not be valid",
         ),
         (
-            "no applier yet without the target that stopped it",
-            lambda r: unit(r, "no_applier_yet")["stopped"].pop("dependency"),
-            "'dependency' is a required property",
+            "a ci_failed unit without a marker",
+            lambda r: unit(r, "npm-minor-patch").pop("marker"),
+            "'marker' is a required property",
         ),
         (
-            "check failed without the check",
-            lambda r: unit(r, "check_failed").pop("check"),
-            "'check' is a required property",
+            "an already attempted unit whose marker is this run's",
+            lambda r: unit(r, "pypi-minor-patch")["marker"].update(state="pushed"),
+            "'found' was expected",
         ),
         (
-            "failed check without failures",
-            lambda r: unit(r, "check_failed")["check"].update(failures=[]),
-            "should be non-empty",
+            "a failed command without its excerpt",
+            lambda r: unit(r, "gomod-minor-patch")["verification"]["commands"][0].pop("excerpt"),
+            "'excerpt' is a required property",
         ),
         (
-            "failure that names no dependency",
-            lambda r: unit(r, "check_failed")["check"]["failures"][0].pop("dependency"),
-            "'dependency' is a required property",
+            "a failed command with exit code 0",
+            lambda r: unit(r, "gomod-minor-patch")["verification"]["commands"][0].update(
+                exit_code=0
+            ),
+            "should not be valid",
         ),
         (
-            "agent step without its model",
-            lambda r: unit(r, "check_failed")["steps"][0].pop("model"),
+            "an excerpt longer than 8,000 characters",
+            lambda r: unit(r, "gomod-minor-patch")["verification"]["commands"][0].update(
+                excerpt="x" * 8001
+            ),
+            "is too long",
+        ),
+        (
+            "a verification image not pinned by digest",
+            lambda r: unit(r, "gomod-minor-patch")["verification"].update(
+                image="sdlc-agent:latest"
+            ),
             "is not valid under any of the given schemas",
         ),
         (
-            "agent step with a malformed prompt hash",
-            lambda r: unit(r, "check_failed")["steps"][0].update(prompt_sha256="abc"),
+            "an agent step of this run without its budget",
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].pop("budget_usd"),
             "is not valid under any of the given schemas",
         ),
         (
-            "delivered unit without its check",
-            lambda r: unit(r, "checks_passed").pop("check"),
-            "'check' is a required property",
+            "a releasable integration that says what it waits for",
+            lambda r: r["integration"]["releasable"].update(value=True),
+            "is expected to be empty",
         ),
         (
-            "CI state without a PR",
-            lambda r: unit(r, "check_failed").update(ci=unit(r, "checks_passed")["ci"]),
-            "'pr' is a dependency of 'ci'",
+            "a held escalation that concerns a setting",
+            lambda r: r["escalations"][0].update(concerns={"setting": "x"}),
+            "'unit' is a required property",
         ),
         (
-            "abbreviated CI head",
-            lambda r: unit(r, "checks_passed")["ci"].update(head="1111111"),
-            "does not match",
+            "a permissions escalation that holds a unit",
+            lambda r: r["escalations"][0].update(
+                category="permissions", concerns={"setting": "deploy.yml"}
+            ),
+            "'pushes' was expected",
         ),
         (
-            "agent step without its image",
-            lambda r: unit(r, "check_failed")["steps"][0].pop("image"),
+            "a release PR opened without its PR",
+            lambda r: r.update(release_pr={"action": "opened", "head": TIP}),
+            "'pr' is a required property",
+        ),
+        (
+            "unknown spending without its reason",
+            lambda r: r["spending"].update(spent_usd=None),
+            "'reason' is a required property",
+        ),
+        (
+            "a search found without its culprit",
+            lambda r: r["integration"]["search"].pop("culprit"),
+            "'culprit' is a required property",
+        ),
+        (
+            "a group of a unit with a bad name",
+            lambda r: r["integration"]["groups"][0].update(unit="Go Proxy"),
             "is not valid under any of the given schemas",
-        ),
-        (
-            "agent image not pinned by digest",
-            lambda r: unit(r, "check_failed")["steps"][0].update(image="sdlc-agent:latest"),
-            "is not valid under any of the given schemas",
-        ),
-        (
-            "agent step without its Claude Code version",
-            lambda r: unit(r, "check_failed")["steps"][0].pop("claude_code_version"),
-            "is not valid under any of the given schemas",
-        ),
-        (
-            "agent result that is neither a summary nor an error",
-            lambda r: unit(r, "check_failed")["steps"][0].update(result={"turns": 3}),
-            "is not valid under any of the given schemas",
-        ),
-        (
-            "step without this_run",
-            lambda r: unit(r, "checks_passed")["steps"][0].pop("this_run"),
-            "is not valid under any of the given schemas",
-        ),
-        (
-            "abbreviated scanned commit",
-            lambda r: r["scan"].update(commit="064aa09"),
-            "does not match",
         ),
     ],
 )
 def test_schema_rejects(record, description, change, expected):
-    problems = broken(record, change)
+    change(record)
+    problems = validate(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
-def pushed_branch(record, name):
-    targets = unit_named(record, name)["targets"]
-    return {
-        "name": f"sdlc/{name}",
-        "base": record["scan"]["commit"],
-        "targets": targets,
-        "repair": False,
-        "state": "pushed",
+def unknown_verification(r):
+    verification = unit(r, "gomod-minor-patch")["verification"]
+    command = verification["commands"][0]
+    del command["excerpt"]
+    command.update(state="unknown", exit_code=None, reason="The time limit was reached.")
+    verification["result"] = "unknown"
+
+
+def unknown_proxy_log(r):
+    verification = unit(r, "docker-minor-patch")["verification"]
+    verification.update(refused_hosts=None, reason="The proxy's log couldn't be read.")
+    command = verification["commands"][0]
+    del command["reason"]
+    command.update(state="passed", exit_code=0, duration_s=1.5)
+
+
+def guard_failed_but_pushed(r):
+    r["integration"]["guard"] = {
+        "state": "failed",
+        "problems": [{"setting": "deploy.yml", "detail": "active"}],
     }
 
 
-def unit_named(record, name):
-    return next(u for u in record["units"] if u["name"] == name)
+def a_permissions_escalation(r):
+    r["escalations"].append(
+        {
+            "category": "permissions",
+            "concerns": {"setting": "deploy.yml"},
+            "reason": "deploy.yml is active on the fork.",
+            "evidence": ["state: active"],
+            "holds": "pushes",
+        }
+    )
 
 
 @pytest.mark.parametrize(
     ("description", "change", "expected"),
     [
         (
-            "timestamp without a zone",
-            lambda r: r.update(prepared_at="2026-12-04T09:30:00"),
-            "has no time zone",
+            "positions out of order",
+            lambda r: r["units"].reverse(),
+            "$.units[0].position: 13, but it is unit 1 in order",
         ),
         (
-            "fork not owned by the machine account",
-            lambda r: r["fork"].update(repository="someone/azure-egress-proxy"),
-            "not owned by the machine account",
+            "groups that aren't the integrated units",
+            lambda r: r["integration"]["groups"].reverse(),
+            "$.integration.groups: not the integrated units in order",
         ),
         (
-            "PR link to another repository",
-            lambda r: unit(r, "checks_passed")["pr"].update(
-                url="https://github.com/someone/else/pull/101"
+            "a tip that isn't the top group",
+            lambda r: r["integration"].update(tip="9" * 40),
+            "$.integration.tip: not the top of its last group",
+        ),
+        (
+            "a unit built on another commit than the group below it",
+            lambda r: unit(r, "actions-minor-patch").update(built_on="9" * 40),
+            "$.units[4].built_on: not the integration's state below it",
+        ),
+        (
+            "a kept unit with a step of this run",
+            lambda r: unit(r, "go-proxy")["steps"][0].update(
+                this_run=True, refused_hosts=[], budget_usd=1.5
             ),
-            "not PR 101 of alanta/azure-egress-proxy",
+            "it was kept, yet this run took a step",
         ),
         (
-            "duplicate unit name",
-            lambda r: unit(r, "apply_failed").update(name="azure-identity"),
-            "duplicate unit name",
-        ),
-        (
-            "branch not named after its unit",
-            lambda r: unit(r, "checks_passed")["branch"].update(name="sdlc/other"),
-            "not sdlc/azure-identity",
-        ),
-        (
-            "branch built on another commit",
-            lambda r: unit(r, "checks_passed")["branch"].update(base="0" * 40),
-            "not the scanned commit",
-        ),
-        (
-            "branch with other targets",
-            lambda r: unit(r, "checks_passed")["branch"]["targets"][0].update(version="9.9.9"),
-            "not the unit's targets",
-        ),
-        (
-            "unchanged delivered branch with a step of this run",
-            lambda r: unit(r, "checks_failed")["steps"][1].update(this_run=True),
-            "yet this run's change passed",
-        ),
-        (
-            "pushed branch with no step of this run",
-            lambda r: unit(r, "checks_passed")["steps"][0].update(this_run=False),
-            "yet this run made no change",
-        ),
-        (
-            "pushed branch of a unit that wasn't delivered",
-            lambda r: unit(r, "check_failed").update(branch=pushed_branch(r, "serilog")),
-            "yet it wasn't delivered",
-        ),
-        (
-            "earlier step after a step of this run",
-            lambda r: unit(r, "checks_pending")["steps"].reverse(),
-            "an earlier step follows",
-        ),
-        (
-            "a repair with nothing before it",
-            lambda r: unit(r, "checks_pending")["steps"].pop(0),
-            "nothing before it to repair",
-        ),
-        (
-            "two applies",
-            lambda r: unit(r, "checks_failed")["steps"][1].update(role="apply"),
-            "more than one apply",
-        ),
-        (
-            "two applier steps",
-            lambda r: unit(r, "checks_failed")["steps"].insert(
-                1, {"kind": "applier", "this_run": False, "changed_files": []}
+            "a deferred unit with a marker",
+            lambda r: unit(r, "dotnet-major").update(
+                marker={"state": "pushed", "outcome": "apply_failed", "repair": False}
             ),
-            "more than one apply",
+            "this run's marker, yet the unit is deferred",
         ),
         (
-            "a rebuild that lists earlier steps",
-            lambda r: unit(r, "checks_pending")["steps"][1].update(role="apply"),
-            "yet it lists earlier steps",
+            "a marker that remembers another outcome",
+            lambda r: unit(r, "microsoft")["marker"].update(outcome="apply_failed"),
+            "'apply_failed', but the unit is check_failed",
         ),
         (
-            "two repairs",
-            lambda r: unit(r, "checks_pending")["steps"][0].update(role="repair"),
-            "more than one repair",
+            "a marker that doesn't say a repair was spent",
+            lambda r: unit(r, "gomod-minor-patch")["marker"].update(repair=False),
+            "$.units[5].marker.repair: disagrees with the steps",
         ),
         (
-            "repair flag without a repair step",
-            lambda r: unit(r, "checks_pending")["branch"].update(repair=False),
-            "branch.repair: disagrees with the steps",
+            "a verify_failed unit whose verification is unknown",
+            unknown_verification,
+            "'failed' was expected",
         ),
         (
-            "repair step without the repair flag",
-            lambda r: unit(r, "checks_passed")["steps"].append(
-                {**unit(r, "checks_pending")["steps"][1], "changed_files": []}
+            "a verify_unknown unit with a marker",
+            lambda r: unit(r, "docker-minor-patch").update(
+                marker={"state": "pushed", "outcome": "verify_failed", "repair": False}
             ),
-            "branch.repair: disagrees with the steps",
+            "should not be valid",
         ),
         (
-            "check failed with no change made this run",
-            lambda r: unit(r, "check_failed")["steps"][0].update(this_run=False),
-            "yet this run made no change",
-        ),
-        (
-            "no applier yet, yet a step this run",
-            lambda r: unit(r, "no_applier_yet")["steps"].append(
-                {"kind": "applier", "this_run": True, "changed_files": []}
+            "a verify_unknown unit whose verification failed",
+            lambda r: unit(r, "docker-minor-patch").update(
+                verification=unit(r, "gomod-minor-patch")["verification"]
             ),
-            "yet this run took a step",
+            "'unknown' was expected",
         ),
         (
-            "stopped by a dependency that isn't a target",
-            lambda r: unit(r, "no_applier_yet")["stopped"].update(dependency="nuget:Other"),
-            "stopped.dependency: not a target",
+            "a refusals_unknown unit with a marker",
+            lambda r: unit(r, "lifecycle-golang-1.24").update(
+                marker={"state": "pushed", "outcome": "apply_failed", "repair": False}
+            ),
+            "should not be valid",
         ),
         (
-            "changed paths that aren't the steps' files",
-            lambda r: unit(r, "check_failed")["check"]["changed_paths"].append("go.mod"),
-            "no step changed 'go.mod'",
+            "a refusals_unknown unit that doesn't say why",
+            lambda r: unit(r, "lifecycle-golang-1.24").pop("stopped"),
+            "'stopped' is a required property",
         ),
         (
-            "target the check didn't compare",
-            lambda r: unit(r, "checks_passed")["check"].update(compared=[]),
-            "wasn't compared",
+            "a verification in an image the tools don't name",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(
+                image="localhost/sdlc-agent:0123456789abcdef@sha256:" + "ab" * 32
+            ),
+            "$.tools: no python3 named for the image localhost/sdlc-agent:0123456789abcdef",
         ),
         (
-            "other dependency blamed that is a target",
-            lambda r: unit(r, "check_failed")["check"]["failures"][0].update(
-                dependency="nuget:Serilog"
+            "a tool named twice for its image",
+            lambda r: r["tools"].append(r["tools"][1] | {"version": "1.27.5"}),
+            "$.tools[6]: go is named twice for its image",
+        ),
+        (
+            "an agent step in an image whose Claude Code isn't named",
+            lambda r: r["tools"].pop(0),
+            "$.tools: no claude-code named for the image ghcr.io/alanta/sdlc-agent@sha256:",
+        ),
+        (
+            "tools without the interpreter's package",
+            lambda r: r["tools"].pop(4),
+            "$.tools: no python3.12 named for the image ghcr.io/alanta/sdlc-agent@sha256:",
+        ),
+        (
+            "tools without python3",
+            lambda r: r["tools"].pop(3),
+            "$.tools: no python3 named for the image ghcr.io/alanta/sdlc-agent@sha256:",
+        ),
+        (
+            "a refusals_unknown unit whose agent step's proxy log was read",
+            lambda r: unit(r, "lifecycle-golang-1.24")["steps"][0].update(refused_hosts=[]),
+            "yet the last step of this run isn't an agent step that says so",
+        ),
+        (
+            "a refusals_unknown unit whose proxy refused a known host",
+            lambda r: unit(r, "lifecycle-golang-1.24")["steps"].insert(
+                0,
+                unit(r, "lifecycle-golang-1.24")["steps"][0] | {"refused_hosts": ["evil.example"]},
+            ),
+            "so it is held, not refusals_unknown",
+        ),
+        (
+            "a marked unit whose agent step's proxy log couldn't be read",
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].update(refused_hosts=None),
+            "what the sandbox's proxy refused is unknown, yet the unit is apply_failed",
+        ),
+        (
+            "a step after an agent step whose proxy log couldn't be read",
+            lambda r: (
+                unit(r, "gomod-minor-patch")["steps"][1].update(refused_hosts=None)
+                or unit(r, "gomod-minor-patch")["steps"].append(
+                    unit(r, "gomod-minor-patch")["steps"][1] | {"refused_hosts": []}
+                )
+            ),
+            "what the sandbox's proxy refused is unknown, yet the unit took another step",
+        ),
+        (
+            "a verification passed though the proxy's log couldn't be read",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(refused_hosts=None),
+            "'passed', but its commands show 'unknown'",
+        ),
+        (
+            "a verification whose result isn't its commands'",
+            lambda r: unit(r, "gomod-minor-patch")["repair"]["before"]["verification"].update(
+                result="unknown"
+            ),
+            "'unknown', but its commands show 'failed'",
+        ),
+        (
+            "a repair whose state isn't the unit's outcome",
+            lambda r: unit(r, "gomod-minor-patch")["repair"].update(state="deferred"),
+            "'deferred', yet the unit is verify_failed",
+        ),
+        (
+            "a repair for a verification after a failed check",
+            lambda r: unit(r, "gomod-minor-patch")["repair"]["before"]["check"].update(
+                result="failed",
+                failures=[{"kind": "unknown", "detail": "x"}],
+            ),
+            "follows a passed check and a verification that failed",
+        ),
+        (
+            "a ci_failed unit the search didn't blame",
+            lambda r: r["integration"]["search"].update(culprit="go-proxy"),
+            "the units left out for CI are ['npm-minor-patch']",
+        ),
+        (
+            "a culprit that isn't the first failing prefix",
+            lambda r: r["integration"]["search"]["prefixes"][0].update(result="fails"),
+            "not the top of the first failing prefix",
+        ),
+        (
+            "a marker that names a check the search didn't look for",
+            lambda r: unit(r, "npm-minor-patch")["marker"].update(checks=["Lint"]),
+            "not among the checks the search looked for",
+        ),
+        (
+            "a search for a pre-existing failure",
+            lambda r: r["integration"]["ci"]["failed_checks"][0].update(base="pre_existing"),
+            "a pre-existing failure starts no search",
+        ),
+        (
+            "failed checks that aren't the failed runs",
+            lambda r: r["integration"]["ci"]["failed_checks"].pop(),
+            "$.integration.ci.failed_checks: not the failed check runs",
+        ),
+        (
+            "another app's check called readable",
+            lambda r: r["integration"]["ci"]["check_runs"][0].update(app="aikido"),
+            "only a GitHub Actions check run is readable",
+        ),
+        (
+            "a classified check without the base's CI",
+            lambda r: r["integration"]["ci"].update(
+                base={"state": "unknown", "reason": "unreadable"}
+            ),
+            "the base's CI wasn't read, so it is base_unknown",
+        ),
+        (
+            "an integration repair given an unreadable check",
+            lambda r: (
+                r["integration"]["ci"]["failed_checks"][0].update(readable=False)
+                or r["integration"]["ci"]["check_runs"][0].update(app="aikido")
+            ),
+            "not readable failed checks that are new or base unknown",
+        ),
+        (
+            "an escalation that holds an integrated unit",
+            lambda r: r["escalations"].append(
+                {
+                    "category": "spending",
+                    "concerns": {"unit": "go-proxy"},
+                    "reason": "x",
+                    "evidence": [],
+                    "holds": "unit",
+                }
+            ),
+            "it holds 'go-proxy', which is integrated",
+        ),
+        (
+            "a unit that needs review without its escalation",
+            lambda r: r["escalations"].pop(),
+            "needs review, yet no review escalation lists it",
+        ),
+        (
+            "a review without the agent's step",
+            lambda r: unit(r, "go-proxy")["review"].pop(1),
+            "agent is listed exactly when it holds",
+        ),
+        (
+            "a review without the modules its check adds transitively",
+            lambda r: unit(r, "actions-minor-patch")["check"]["transitive_changes"].append(
+                {
+                    "dependency": "gosum:.github/workflows/ci.yml:golang.org/x/sync",
+                    "name": "golang.org/x/sync",
+                    "file": ".github/workflows/ci.yml",
+                    "from": None,
+                    "to": "v0.10.0",
+                }
+            ),
+            "not the modules its check adds transitively",
+        ),
+        (
+            "a review without the pseudo-version target",
+            lambda r: unit(r, "go-proxy")["review"].pop(2),
+            "not the unit's pseudo-version targets",
+        ),
+        (
+            "a review without a flagged path",
+            lambda r: unit(r, "actions-minor-patch")["review"].pop(),
+            "not the paths its check flags",
+        ),
+        (
+            "a held unit for supply chain without a marker",
+            lambda r: unit(r, "security-docker-alpine").pop("marker"),
+            "a unit held for supply chain keeps a marker",
+        ),
+        (
+            "a guard that failed while the branch was pushed",
+            lambda r: (guard_failed_but_pushed(r), a_permissions_escalation(r)),
+            "$.integration.push: pushed or tried, yet nothing may be pushed",
+        ),
+        (
+            "a guard that failed without its escalation",
+            lambda r: (
+                guard_failed_but_pushed(r),
+                r["integration"]["push"].update(state="not_attempted"),
+                r["integration"]["base_branch"].update(state="not_attempted"),
+            ),
+            "'deploy.yml' isn't escalated as permissions",
+        ),
+        (
+            "a release PR updated while the integration isn't releasable",
+            lambda r: r["release_pr"].update(action="updated", head=TIP),
+            "$.release_pr.action: the integration isn't releasable",
+        ),
+        (
+            "a release PR on another commit than the tip",
+            lambda r: releasable(r)["release_pr"].update(head="9" * 40),
+            "$.release_pr.head: not the integration's tip",
+        ),
+        (
+            "CI on the subject for a release PR that was closed",
+            lambda r: r.update(
+                release_pr={
+                    "action": "closed",
+                    "pr": r["release_pr"]["pr"],
+                    "reason": "gone",
+                    "ci": PENDING_RELEASE_CI,
+                }
+            ),
+            "$.release_pr.ci: only an open release PR has CI on the subject",
+        ),
+        (
+            "CI on the subject of another commit than the release PR's head",
+            lambda r: releasable(r)["release_pr"].update(
+                ci=PENDING_RELEASE_CI | {"head": "9" * 40}
+            ),
+            "$.release_pr.ci.head: not the release PR's head",
+        ),
+        (
+            "spending that isn't the steps' costs",
+            lambda r: r["spending"].update(spent_usd=1.0),
+            "$.spending.spent_usd: 1.0, but this run's steps cost",
+        ),
+        (
+            "a step's budget over the step budget",
+            lambda r: unit(r, "lifecycle-alpine-3.20")["steps"][0].update(budget_usd=5),
+            "agent step 1 had a budget of 5, not 1.50",
+        ),
+        (
+            "a fork PR of the subject",
+            lambda r: r["integration"]["fork_pr"]["pr"].update(
+                url="https://github.com/alanta/azure-egress-proxy/pull/3"
+            ),
+            "not PR 3 of alanta-factory/azure-egress-proxy",
+        ),
+        (
+            "a derived target failure of a dependency the check didn't derive",
+            lambda r: unit(r, "microsoft")["check"]["failures"].append(
+                {"kind": "derived_target_not_reached", "dependency": "x", "detail": "behind"}
+            ),
+            "'x' isn't a derived target",
+        ),
+        (
+            "an added declaration that is a target",
+            lambda r: unit(r, "microsoft")["check"]["failures"][0].update(
+                dependency="nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk"
             ),
             "is a target of the unit",
-        ),
-        (
-            "workflow change without the review mark",
-            lambda r: unit(r, "checks_pending")["check"].update(
-                needs_review=False, review_paths=[]
-            ),
-            "review_paths: not the changed paths that need review",
-        ),
-        (
-            "review mark that disagrees with its paths",
-            lambda r: unit(r, "checks_pending")["check"].update(needs_review=False),
-            "disagrees with review_paths",
-        ),
-        (
-            "Go directive raise without the review mark",
-            lambda r: unit(r, "checks_failed")["check"].update(needs_review=False),
-            "disagrees with review_paths and directive_raises",
-        ),
-        (
-            "Go directive raise that lowers it",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
-                {"from": "1.26.0", "to": "1.26"}
-            ),
-            "'1.26.0' to '1.26' isn't a raise",
-        ),
-        (
-            "go directive raise from no go line",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
-                {"from": None}
-            ),
-            "None is not of type 'string'",
-        ),
-        (
-            "raise of a directive Go's tooling doesn't raise",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
-                directive="godebug"
-            ),
-            "is not one of",
-        ),
-        (
-            "Go directive raise to a version Go doesn't order",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(to="1.26.x"),
-            "not a go directive's version in Go's order",
-        ),
-        (
-            "toolchain raise without go in front",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
-                directive="toolchain", to="1.26.0", **{"from": None}
-            ),
-            "not a toolchain directive's version in Go's order",
-        ),
-        (
-            "Go directive raise of a file that didn't change",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"][0].update(
-                file="proxy/go.mod"
-            ),
-            "isn't a changed go.mod",
-        ),
-        (
-            "Go directive raise listed twice",
-            lambda r: unit(r, "checks_failed")["check"]["directive_raises"].append(
-                dict(unit(r, "checks_failed")["check"]["directive_raises"][0])
-            ),
-            "is listed twice",
-        ),
-        (
-            "closed PR of a selected unit",
-            lambda r: r["closed_prs"][0].update(unit="azure-identity"),
-            "is a selected unit",
-        ),
-        (
-            "PR left open of a selected unit",
-            lambda r: r["prs_not_closed"][0].update(unit="azure-identity"),
-            "is a selected unit",
-        ),
-        (
-            "PRs listed when closing wasn't done",
-            lambda r: r.update(closing={"state": "not_done", "reason": "no list"}),
-            "yet closing says it wasn't done",
         ),
     ],
 )
 def test_consistency_rejects(record, description, change, expected):
-    problems = broken(record, change)
+    change(record)
+    problems = validate(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
-def test_the_fork_owner_is_compared_without_case(record):
-    record["fork"]["repository"] = "Alanta-SDLC-Bot/azure-egress-proxy"
-    assert validate_prepare_record(record) == []
+def test_a_derived_target_follows_a_go_raise_the_check_lists(record):
+    check = unit(record, "gomod-minor-patch")["check"]
+    raised = {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+    derived = {
+        "dependency": "regex:.github/workflows/release.yml:go",
+        "current": "1.25",
+        "version": "1.26",
+        "raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"},
+    }
+    check["compared"].append(derived["dependency"])
+    check["derived_targets"].append(derived)
+    broken = copy.deepcopy(record)
+    assert any("not a go raise the check lists" in p for p in validate(broken))
+    check["directive_raises"].append(raised)
+    check["needs_review"] = True
+    assert validate(record) == []
 
 
-def test_an_errored_agent_step_records_the_error(record):
-    unit(record, "check_failed")["steps"][0]["result"] = {"error": "no JSON result: exit 137"}
-    assert validate_prepare_record(record) == []
+def integration_repair_kept(record):
+    """A releasable integration whose top group is the integration's repair, kept from the
+    run that built it."""
+    releasable(record)
+    actions = copy.deepcopy(unit(record, "actions-minor-patch"))
+    kept = unit(record, "actions-minor-patch")
+    kept.update(joined="kept")
+    kept["steps"][0]["this_run"] = False
+    del kept["check"], kept["verification"]
+    record["integration"]["groups"].append(
+        {"unit": "integration", "top": "8" * 40, "commits": 1, "repair": True}
+    )
+    record["integration"]["tip"] = "8" * 40
+    record["integration"]["ci"]["head"] = "8" * 40
+    record["integration"]["dry_run"]["head"] = "8" * 40
+    record["release_pr"]["head"] = "8" * 40
+    step = copy.deepcopy(unit(record, "go-proxy")["steps"][0]) | {"role": "repair"}
+    record["integration"]["repair"] = {
+        "state": "passed",
+        "joined": "kept",
+        "failed_checks": ["Build and test .NET solution"],
+        "step": step,
+        "check": copy.deepcopy(actions["check"])
+        | {"compared": [], "review_paths": [], "needs_review": False},
+        "verification": copy.deepcopy(actions["verification"]),
+    }
+    record["integration"]["repair"]["check"]["changed_paths"] = []
+    return record
 
 
-def test_a_repaired_unit_lists_the_earlier_apply_and_this_runs_repair(record):
-    steps = unit(record, "checks_pending")["steps"]
-    assert [(s["role"], s["this_run"]) for s in steps] == [("apply", False), ("repair", True)]
-    assert unit(record, "checks_pending")["branch"]["repair"] is True
+def test_a_kept_integration_repair_under_green_ci_passes(record):
+    assert validate(integration_repair_kept(record)) == []
 
 
-def unrepaired(r):
-    """The checks_failed unit as delivered before any repair: its applier step only."""
-    failed = unit(r, "checks_failed")
-    failed["branch"]["repair"] = False
-    failed["steps"].pop()
-    failed["check"]["changed_paths"] = ["go.mod", "go.sum"]
-    return failed
+def test_an_integration_repair_built_this_run_follows_a_failed_ci(record):
+    repair = integration_repair_kept(record)["integration"]["repair"]
+    repair["joined"] = "built"
+    assert "$.integration.repair.joined: built, yet its step is an earlier run's" in validate(
+        record
+    )
+    repair["step"] |= {"this_run": True, "refused_hosts": [], "budget_usd": 1.5}
+    assert any("follows a CI that failed" in p for p in validate(record))
 
 
-def repair_step(record, **changes):
-    step = {**unit(record, "checks_pending")["steps"][1], "changed_files": ["go.sum"]}
-    return step | changes
+def integration_repair_built(record):
+    """The fixture's integration, whose CI failed on a readable new check, repaired this run:
+    the repair on top of the units, and CI not yet run on it."""
+    integration = record["integration"]
+    below = integration["tip"]
+    integration["ci"]["head"] = below
+    record["spending"]["spent_usd"] = record["follow"]["spent_usd"] = 4.4  # with the repair's step
+    step = copy.deepcopy(unit(record, "go-proxy")["steps"][0]) | {"role": "repair"}
+    step |= {"this_run": True, "refused_hosts": [], "budget_usd": 1.5}
+    actions = unit(record, "actions-minor-patch")
+    integration["repair"] = {
+        "state": "passed",
+        "joined": "built",
+        "failed_checks": ["Build and test .NET solution"],
+        "step": step,
+        "check": copy.deepcopy(actions["check"])
+        | {"compared": [], "review_paths": [], "needs_review": False, "changed_paths": []},
+        "verification": copy.deepcopy(actions["verification"]),
+    }
+    integration["groups"].append(
+        {"unit": "integration", "top": "8" * 40, "commits": 1, "repair": True}
+    )
+    integration["tip"] = "8" * 40
+    integration["dry_run"] = {
+        "state": "not_started",
+        "dispatched": False,
+        "outputs": [],
+        "reason": "CI runs again on the repaired tip",
+    }
+    return record
 
 
-TRIED = {"failed_checks": [{"name": "test", "conclusion": "failure"}], "output": "unavailable"}
+def test_an_integration_repair_built_this_run_passes(record):
+    assert validate(integration_repair_built(record)) == []
 
 
-def failed_repair(r, **changes):
-    """This run's repair of the unrepaired unit failed its check; its marker was pushed."""
-    failed = unrepaired(r)
-    failed["steps"].append(repair_step(r, failed="check_failed", changed_files=[]))
-    failed["branch"] |= {"repair": True, "state": "marked"}
-    failed["marker"] = {"state": "pushed"}
-    failed["repair"] = {
-        "state": "failed",
-        "detail": "the repaired change failed its check",
-        "check": failed["check"]
-        | {
-            "result": "failed",
-            "failures": [
-                {
-                    "kind": "other_dependency_changed",
-                    "dependency": "go:golang.org/x/net",
-                    "detail": "v0.30.0 became v0.31.0",
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (
+            lambda r: r["integration"]["ci"].update(head="9" * 40),
+            "the repair on the branch follows the CI of the commit below it",
+        ),
+        (
+            lambda r: r["integration"]["repair"].update(failed_checks=["Lint workflows"]),
+            "not readable failed checks that are new or base unknown",
+        ),
+        (
+            lambda r: r["integration"]["repair"].pop("failed_checks"),
+            "failed_checks",
+        ),
+        (
+            lambda r: r["integration"]["repair"].pop("verification"),
+            "verification",
+        ),
+        (
+            lambda r: r["integration"]["repair"].update(joined="carried"),
+            "kept or carried, yet its step is this run's",
+        ),
+    ],
+)
+def test_an_integration_repair_built_this_run_is_checked(record, change, problem):
+    integration_repair_built(record)
+    change(record)
+    assert any(problem in p for p in validate(record))
+
+
+def test_a_kept_integration_repair_needs_no_check_or_failed_checks(record):
+    repair = integration_repair_kept(record)["integration"]["repair"]
+    for key in ("failed_checks", "check", "verification"):
+        del repair[key]
+    assert validate(record) == []
+
+
+def test_a_verify_failure_with_an_unread_proxy_log_is_neither_marked_nor_repaired(record):
+    gomod = unit(record, "gomod-minor-patch")
+    gomod["verification"]["refused_hosts"] = None
+    assert any("is unknown, yet it is marked" in p for p in validate(record))
+    del gomod["marker"]
+    gomod["repair"]["before"]["verification"]["refused_hosts"] = None
+    assert any("the failed verification isn't repaired" in p for p in validate(record))
+
+
+def test_a_held_unit_keeps_the_verification_it_was_held_on(record):
+    held = unit(record, "security-docker-alpine")
+    held["verification"] = copy.deepcopy(unit(record, "actions-minor-patch")["verification"])
+    held["verification"]["refused_hosts"] = ["dl.example.org"]
+    assert validate(record) == []
+
+
+def test_the_integration_repair_held_for_spending_passes(record):
+    record["integration"]["repair"] = {
+        "state": "held",
+        "failed_checks": ["Build and test .NET solution"],
+        "detail": "Too little was left of the spending cap.",
+    }
+    record["spending"].update(cap_usd=3.4)
+    # The last agent step of the run started with $1.10 left of the lower cap.
+    unit(record, "lifecycle-golang-1.24")["steps"][0]["budget_usd"] = 1.1
+    record["escalations"].append(
+        {
+            "category": "spending",
+            "concerns": {"unit": "integration"},
+            "reason": "$0.20 was left of the $3.40 cap, under the $0.50 a step needs.",
+            "evidence": ["spent: 3.20"],
+            "holds": "unit",
+        }
+    )
+    lifecycle = unit(record, "lifecycle-alpine-3.20")["steps"][0]
+    assert lifecycle["budget_usd"] == 1.5
+    assert validate(record) == []
+    record["escalations"].pop()
+    assert any("no spending escalation holds it" in p for p in validate(record))
+
+
+def nothing_may_be_pushed(r):
+    r["integration"]["guard"] = {
+        "state": "unknown",
+        "problems": [{"setting": "default workflow permissions", "detail": "unreadable"}],
+    }
+    a_permissions_escalation(r)
+    r["escalations"][-1]["concerns"] = {"setting": "default workflow permissions"}
+    r["integration"]["push"] = {"state": "not_attempted"}
+    r["integration"]["base_branch"] = {"state": "not_attempted"}
+    for u in r["units"]:
+        if u.get("marker", {}).get("state") == "pushed":
+            u["marker"] = {**u["marker"], "state": "not_pushed", "detail": "Nothing is pushed."}
+
+
+def test_a_repair_whose_proxy_log_couldnt_be_read_passes(record):
+    """The repair is spent but not remembered: the next run tries the unit again."""
+    left = unit(record, "lifecycle-golang-1.24")
+    apply = left["steps"][0]
+    # The step's $0.90 split over the apply and its repair, so the run's spending is the same.
+    left["steps"] = [
+        apply | {"refused_hosts": [], "result": apply["result"] | {"cost_usd": 0.8}},
+        apply | {"role": "repair", "result": apply["result"] | {"cost_usd": 0.1}},
+    ]
+    left["repair"] = {
+        "state": "not_remembered",
+        "trigger": "verification",
+        "detail": "What the sandbox's proxy refused the repair is unknown.",
+        "before": unit(record, "gomod-minor-patch")["repair"]["before"],
+    }
+    assert validate(record) == []
+
+
+def test_a_run_that_may_push_nothing_passes(record):
+    nothing_may_be_pushed(record)
+    assert validate(record) == []
+
+
+def first_built_then_kept(r):
+    carried(r)["integration"]["found"]["state"] = "same_scan"
+    unit(r, "go-proxy")["joined"] = "built"
+    unit(r, "go-proxy")["steps"][0].update(this_run=True, refused_hosts=[], budget_usd=1.5)
+    unit(r, "actions-minor-patch")["joined"] = "kept"
+    unit(r, "actions-minor-patch")["steps"][0]["this_run"] = False
+
+
+@pytest.mark.parametrize(
+    ("description", "change", "expected"),
+    [
+        (
+            "a marker pushed when nothing may be pushed",
+            lambda r: (
+                (nothing_may_be_pushed(r), unit(r, "microsoft")["marker"].pop("detail"))
+                and unit(r, "microsoft")["marker"].update(state="pushed")
+            ),
+            "$.units[6].marker.state: pushed, yet nothing may be pushed this run",
+        ),
+        (
+            "sdlc/trial moved when nothing may be pushed",
+            lambda r: (
+                nothing_may_be_pushed(r),
+                r["integration"]["search"].update(
+                    state="testing",
+                    testing={"unit": "go-proxy", "commit": "1" * 40, "result": "untested"},
+                ),
+                r["integration"]["search"].pop("culprit"),
+                unit(r, "npm-minor-patch").update(outcome="deferred"),
+                unit(r, "npm-minor-patch").pop("marker"),
+            ),
+            "sdlc/trial moved, yet nothing may be pushed",
+        ),
+        (
+            "a dry run dispatched when nothing may be pushed",
+            lambda r: (
+                nothing_may_be_pushed(r),
+                r["integration"]["dry_run"].update(
+                    state="pending", dispatched=True, head=TIP, reason=None
+                ),
+                r["integration"]["dry_run"].pop("reason"),
+            ),
+            "dry_run.dispatched: yet nothing may be pushed",
+        ),
+        (
+            "a step after one whose cost couldn't be read",
+            lambda r: (
+                unit(r, "lifecycle-alpine-3.20")["steps"][0].update(
+                    result={"error": "No JSON result."}
+                ),
+                r["spending"].update(spent_usd=None, reason="A step's cost couldn't be read."),
+            ),
+            "agent step 2 started after a step whose cost couldn't be read",
+        ),
+        (
+            "a step started under the minimum",
+            lambda r: (
+                r["spending"].update(cap_usd=1.2),
+                unit(r, "lifecycle-alpine-3.20")["steps"][0].update(budget_usd=1.2),
+            ),
+            "agent step 2 started with 0.30 left, under the minimum",
+        ),
+        (
+            "a spending hold while enough was left",
+            lambda r: (
+                r["escalations"].append(
+                    {
+                        "category": "spending",
+                        "concerns": {"unit": "dotnet-major"},
+                        "reason": "x",
+                        "evidence": [],
+                        "holds": "unit",
+                    }
+                )
+                or unit(r, "dotnet-major").update(outcome="held")
+            ),
+            "spending is held, yet enough was left for a step",
+        ),
+        (
+            "a kept group above a built one",
+            first_built_then_kept,
+            "$.units[4].joined: kept, yet it isn't in the bottom of the branch as found",
+        ),
+        (
+            "a carried unit on a branch of the same scanned commit",
+            lambda r: carried(r)["integration"]["found"].update(state="same_scan"),
+            "carried, yet the branch wasn't found on an earlier commit",
+        ),
+        (
+            "a kept unit on a branch of an earlier scanned commit",
+            lambda r: r["integration"]["found"].update(state="moved"),
+            "kept, yet it isn't in the bottom of the branch as found",
+        ),
+        (
+            "an integrated unit whose verification met a refused host",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(
+                refused_hosts=["dl.example.org"]
+            ),
+            "integrated, yet the sandbox's proxy refused 'dl.example.org'",
+        ),
+        (
+            "an integrated unit whose verification's proxy log couldn't be read",
+            lambda r: unit(r, "actions-minor-patch")["verification"].update(refused_hosts=None),
+            "integrated, yet what the sandbox's proxy refused is unknown",
+        ),
+        (
+            "an integrated unit whose agent step's proxy log couldn't be read",
+            lambda r: (
+                unit(carried(r), "go-proxy")["steps"][0].update(
+                    this_run=True, refused_hosts=None, budget_usd=1.5
+                ),
+                unit(r, "go-proxy").update(joined="built"),
+            ),
+            "integrated, yet what the sandbox's proxy refused is unknown",
+        ),
+        (
+            "a releasable tip whose release PR's CI failed readably",
+            lambda r: releasable(r)["release_pr"].update(
+                ci={
+                    "state": "failed",
+                    "head": TIP,
+                    "check_runs": [
+                        {
+                            "name": "CI result",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "app": "github-actions",
+                        }
+                    ],
+                    "failed_checks": [
+                        {
+                            "name": "CI result",
+                            "conclusion": "failure",
+                            "base": "new",
+                            "readable": True,
+                        }
+                    ],
+                    "base": {"state": "read"},
                 }
-            ],
-        },
-        **TRIED,
-    } | changes
-    return failed
-
-
-def test_a_failed_repair_is_remembered_on_top_of_the_delivered_change(record):
-    assert broken(record, failed_repair) == []
-
-
-def test_a_repair_that_may_be_transient_leaves_the_branch_as_delivered(record):
-    def transient(r):
-        failed = unrepaired(r)
-        failed["steps"].append(repair_step(r, changed_files=[]))
-        failed["repair"] = {"state": "not_remembered", "detail": "the sandbox failed", **TRIED}
-
-    assert broken(record, transient) == []
-
-
-@pytest.mark.parametrize(
-    ("description", "change", "expected"),
-    [
-        (
-            "an outcome other than the failed CI",
-            lambda r: failed_repair(r).update(
-                outcome="checks_unknown",
-                ci={"state": "unknown", "head": "1" * 40, "check_runs": [], "reason": "x"},
             ),
-            "outcome: not what its failed attempt says",
+            "releasable, yet the release PR's CI failed on the tip",
         ),
         (
-            "no marker said",
-            lambda r: failed_repair(r).pop("marker"),
-            "marker: only and always for a failed attempt of this run",
+            "a passed dry run that names nothing it built",
+            lambda r: releasable(r)["integration"]["dry_run"].update(outputs=[]),
+            "the dry run passed, yet it names nothing it built",
         ),
         (
-            "a step that didn't fail",
-            lambda r: failed_repair(r)["steps"][-1].pop("failed"),
-            "it failed, yet its step doesn't say so",
+            "a held marker found for a unit held for spending",
+            lambda r: r["escalations"][0].update(category="spending"),
+            "only a unit held for supply chain keeps a marker",
         ),
         (
-            "other failed checks than CI shows",
-            lambda r: failed_repair(r, failed_checks=[{"name": "build", "conclusion": "failure"}]),
-            "not the failed checks CI shows",
+            "a unit left out built on another state than the one below it",
+            lambda r: unit(r, "microsoft").update(built_on="1" * 40),
+            "$.units[6].built_on: not the integration's state below it",
         ),
         (
-            "a second repair",
-            lambda r: unit(r, "checks_failed")["steps"].append(repair_step(r)),
-            "more than one repair",
-        ),
-        (
-            "a repair the record doesn't explain",
-            lambda r: unit(r, "checks_pending").pop("repair"),
-            "this run repaired the change, yet says nothing of it",
-        ),
-        (
-            "a repair said to have run, without its step",
-            lambda r: unrepaired(r).update(
-                repair={"state": "not_remembered", "detail": "x", **TRIED}
-            ),
-            "but this run's steps say otherwise",
-        ),
-        (
-            "a deferred repair on a branch that has one",
-            lambda r: unit(r, "checks_failed").update(repair={"state": "deferred", "detail": "x"}),
-            "no repair was made, yet the steps list one",
-        ),
-        (
-            "a passed repair that wasn't pushed",
-            lambda r: unit(r, "checks_pending")["delivery"].update(push="not_needed"),
-            "the repaired change wasn't pushed or tried",
-        ),
-        (
-            "a repair of a unit that wasn't delivered",
-            lambda r: unit(r, "deferred").update(repair={"state": "deferred", "detail": "x"}),
-            "only a delivered change is repaired",
+            "a group whose repair disagrees with its steps",
+            lambda r: r["integration"]["groups"][0].update(repair=True),
+            "'go-proxy''s repair disagrees with its steps",
         ),
     ],
 )
-def test_consistency_rejects_a_repair(record, description, change, expected):
-    assert any(expected in p for p in broken(record, change)), description
-
-
-@pytest.mark.parametrize(
-    "repair",
-    [
-        {"state": "passed", "detail": "x", **TRIED},
-        {"state": "passed"},
-        {"state": "failed", "detail": "x"},
-        {"state": "deferred", "detail": "x", **TRIED},
-        {"state": "not_run"},
-        {
-            "state": "failed",
-            "detail": "x",
-            "output": "maybe",
-            "failed_checks": TRIED["failed_checks"],
-        },
-        {
-            "state": "passed",
-            "output": "read",
-            "failed_checks": [{"name": "x", "conclusion": "success"}],
-        },
-    ],
-)
-def test_schema_rejects_a_repair(record, repair):
-    assert broken(record, lambda r: unit(r, "checks_pending").update(repair=repair)) != []
-
-
-@pytest.mark.parametrize("outcome", ["apply_failed", "check_failed"])
-def test_a_failed_rebuild_leaves_an_older_branch_and_its_pr(record, outcome):
-    stale = unit(record, outcome)
-    stale["branch"] = {
-        "name": f"sdlc/{stale['name']}",
-        "base": "2" * 40,
-        "targets": [{**stale["targets"][0], "version": "0.0.1"}],
-        "repair": False,
-        "state": "unchanged",
-    }
-    stale["pr"] = {"number": 7, "url": "https://github.com/alanta/azure-egress-proxy/pull/7"}
-    if "marker" in stale:  # an agent attempt keeps the PR's change, and pushes no marker
-        stale["marker"] = {"state": "not_pushed", "detail": "the unit has an open PR"}
-    assert validate_prepare_record(record) == []
-
-
-def failed_attempt(record):
-    return unit(record, "check_failed")
-
-
-@pytest.mark.parametrize(
-    ("description", "change", "expected"),
-    [
-        (
-            "a failed attempt without its marker",
-            lambda r: failed_attempt(r).pop("marker"),
-            "marker: only and always for a failed attempt of this run",
-        ),
-        (
-            "a marker without a failed attempt",
-            lambda r: unit(r, "apply_failed").update(marker={"state": "failed", "detail": "x"}),
-            "marker: only and always for a failed attempt of this run",
-        ),
-        (
-            "a failed attempt whose outcome disagrees",
-            lambda r: failed_attempt(r)["steps"][0].update(failed="refused"),
-            "outcome: not what its failed attempt says",
-        ),
-        (
-            "a marked branch whose marker wasn't pushed",
-            lambda r: failed_attempt(r).update(marker={"state": "failed", "detail": "x"}),
-            "marked only and always when its marker is pushed",
-        ),
-        (
-            "a marker on another commit",
-            lambda r: failed_attempt(r)["branch"].update(base="2" * 40),
-            "a marker is pushed on the scanned commit and targets",
-        ),
-        (
-            "a failed attempt before another step",
-            lambda r: unit(r, "checks_pending")["steps"][0].update(failed="refused"),
-            "a failed attempt isn't the last step",
-        ),
-        (
-            "already attempted without a marker",
-            lambda r: unit(r, "already_attempted")["steps"][0].pop("failed"),
-            "already attempted, yet it keeps no marker",
-        ),
-        (
-            "already attempted on another commit",
-            lambda r: unit(r, "already_attempted")["branch"].update(base="2" * 40),
-            "already attempted, yet it keeps no marker",
-        ),
-        (
-            "a deferred unit with a step of this run",
-            lambda r: unit(r, "deferred")["steps"].append(failed_attempt(r)["steps"][0]),
-            "it is deferred, yet this run took a step",
-        ),
-    ],
-)
-def test_consistency_rejects_a_failed_attempt(record, description, change, expected):
-    problems = broken(record, change)
-    assert any(expected in p for p in problems), problems
-
-
-@pytest.mark.parametrize(
-    ("change", "expected"),
-    [
-        (lambda r: failed_attempt(r)["steps"][0].update(failed="it broke"), "failed"),
-        (lambda r: unit(r, "apply_failed")["stopped"].update(detail="x" * 1001), "detail"),
-        (lambda r: failed_attempt(r).update(marker={"state": "not_pushed"}), "marker"),
-        (lambda r: unit(r, "deferred").update(check=failed_attempt(r)["check"]), ""),
-    ],
-)
-def test_schema_rejects_a_failed_attempt(record, change, expected):
-    problems = broken(record, change)
-    assert problems and any(expected in p for p in problems), problems
-
-
-def run(status, conclusion=None, app=None):
-    return {"name": "build", "status": status, "conclusion": conclusion} | (
-        {"app": app} if app else {}
-    )
-
-
-SCANNER = "aikido-pr-checks"
-
-
-@pytest.mark.parametrize(
-    ("state", "runs"),
-    [
-        ("passed", [run("completed", "success"), run("completed", "skipped")]),
-        ("passed", [run("completed", "neutral"), run("completed", "success")]),
-        ("failed", [run("completed", "failure"), run("in_progress")]),
-        ("failed", [run("completed", "timed_out")]),
-        ("failed", [run("completed", "cancelled")]),
-        ("pending", [run("completed", "success"), run("queued")]),
-        ("unknown", []),
-        ("unknown", [run("completed", "neutral"), run("completed", "skipped")]),
-        ("pending", [run("completed", "action_required")]),
-        ("pending", [run("completed", "success"), run("completed", "action_required")]),
-        ("unknown", [run("completed", "stale"), run("completed", "success")]),
-        ("unknown", [run("completed", "stale"), run("queued")]),
-        ("failed", [run("completed", "startup_failure"), run("completed", "stale")]),
-        ("failed", [run("completed", "failure"), run("completed", "action_required")]),
-    ],
-)
-def test_the_ci_state_follows_the_check_runs(record, state, runs):
-    delivered = unit(record, "checks_passed")
-    ci = delivered["ci"]
-    delivered["outcome"] = f"checks_{state}"
-    ci.update(state=state, check_runs=runs)
-    if state == "unknown":
-        ci["reason"] = "no check runs yet"
-    if state == "failed":
-        delivered["repair"] = {"state": "deferred", "detail": "not given"}
-    assert validate_prepare_record(record) == []
-
-
-@pytest.mark.parametrize(
-    ("state", "runs", "expected"),
-    [
-        ("passed", [], "the check runs show 'unknown'"),
-        ("pending", [], "the check runs show 'unknown'"),
-        ("passed", [run("in_progress")], "the check runs show 'pending'"),
-        ("passed", [run("completed", "failure")], "the check runs show 'failed'"),
-        ("pending", [run("completed", "failure"), run("queued")], "show 'failed'"),
-        ("pending", [run("completed", "success")], "the check runs show 'passed'"),
-        ("failed", [run("completed", "success")], "the check runs show 'passed'"),
-        ("unknown", [run("completed", "success")], "the check runs show 'passed'"),
-        ("passed", [run("completed", "skipped")], "the check runs show 'unknown'"),
-        ("passed", [run("completed", "neutral")], "the check runs show 'unknown'"),
-        ("passed", [run("completed", "action_required")], "the check runs show 'pending'"),
-        ("failed", [run("completed", "action_required")], "the check runs show 'pending'"),
-        ("passed", [run("completed", "stale")], "the check runs show 'unknown'"),
-        ("pending", [run("completed", "stale"), run("queued")], "show 'unknown'"),
-        ("passed", [run("completed")], "exactly when it is completed"),
-        ("pending", [run("queued", "success")], "exactly when it is completed"),
-    ],
-)
-def test_a_ci_state_that_disagrees_with_its_check_runs_is_rejected(record, state, runs, expected):
-    ci = unit(record, "checks_passed")["ci"]
-    unit(record, "checks_passed")["outcome"] = f"checks_{state}"
-    ci.update(state=state, check_runs=runs)
-    if state == "unknown":
-        ci["reason"] = "unreadable"
-    problems = validate_prepare_record(record)
-    assert any(expected in p for p in problems), problems
-
-
-@pytest.mark.parametrize(
-    ("state", "runs"),
-    [
-        ("pending", []),
-        ("pending", [run("completed", "success")]),
-        ("pending", [run("completed", "failure", SCANNER)]),
-        ("pending", [run("completed", "failure", SCANNER), run("queued")]),
-        ("failed", [run("completed", "failure")]),  # no app known: the subject's own
-        ("failed", [run("completed", "failure", "github-actions")]),
-        ("failed", [run("completed", "failure", SCANNER), run("completed", "timed_out")]),
-        ("unknown", [run("completed", "stale")]),
-        ("unknown", [run("completed", "stale"), run("completed", "failure", SCANNER)]),
-    ],
-)
-def test_ci_awaiting_approval_follows_its_flag_and_says_so(record, state, runs):
-    delivered = unit(record, "checks_passed")
-    delivered["outcome"] = f"checks_{state}"
-    delivered["ci"].update(
-        state=state, check_runs=runs, awaiting_approval=True, reason="CI awaits approval"
-    )
-    if any(r["conclusion"] in ("failure", "timed_out") for r in runs) and state != "unknown":
-        delivered["repair"] = {"state": "deferred", "detail": "CI awaits approval"}
-    assert validate_prepare_record(record) == []
-
-
-@pytest.mark.parametrize(
-    ("change", "expected"),
-    [
-        (
-            {"state": "pending", "check_runs": [], "reason": "CI awaits approval"},
-            "should not be valid under {'required': ['reason']}",
-        ),
-        ({"state": "pending", "check_runs": [], "awaiting_approval": True}, "'reason' is a req"),
-        (
-            {"state": "passed", "awaiting_approval": True, "reason": "CI awaits approval"},
-            "the check runs show 'pending'",
-        ),
-        (
-            {"state": "pending", "awaiting_approval": False, "reason": "x"},
-            "True was expected",
-        ),
-        (
-            {
-                "state": "failed",
-                "check_runs": [run("completed", "failure", SCANNER)],
-                "awaiting_approval": True,
-                "reason": "CI awaits approval",
-            },
-            "the check runs show 'pending'",
-        ),
-    ],
-    ids=[
-        "pending-without-flag",
-        "flag-without-reason",
-        "passed-with-flag",
-        "flag-false",
-        "failed-with-flag",
-    ],
-)
-def test_ci_awaiting_approval_needs_its_flag_and_reason(record, change, expected):
-    delivered = unit(record, "checks_passed")
-    delivered["outcome"] = f"checks_{change['state']}"
-    delivered["ci"].update(change)
-    problems = validate_prepare_record(record)
-    assert any(expected in p for p in problems), problems
-
-
-FAILED_SCAN = run("completed", "failure", SCANNER)
-
-
-def test_a_repair_deferred_while_ci_awaits_approval_may_leave_the_unit_pending(record):
-    pending = unit(record, "checks_passed")
-    pending["outcome"] = "checks_pending"
-    pending["ci"].update(
-        state="pending",
-        check_runs=[FAILED_SCAN],
-        awaiting_approval=True,
-        reason="CI awaits approval",
-    )
-    pending["repair"] = {"state": "deferred", "detail": "CI awaits approval"}
-    assert validate_prepare_record(record) == []
-
-
-@pytest.mark.parametrize(
-    ("ci", "state"),
-    [
-        ({"check_runs": []}, "deferred"),  # nothing awaits approval
-        ({"check_runs": [], "awaiting_approval": True}, "deferred"),  # nothing failed
-        ({"check_runs": [FAILED_SCAN], "awaiting_approval": True}, "not_run"),
-    ],
-    ids=["not-awaiting", "nothing-failed", "not-deferred"],
-)
-def test_a_pending_unit_has_no_repair_but_one_deferred_for_approval(record, ci, state):
-    pending = unit(record, "checks_passed")
-    pending["outcome"] = "checks_pending"
-    runs = ci["check_runs"] or [{"name": "build", "status": "queued", "conclusion": None}]
-    reason = {"reason": "CI awaits approval"} if ci.get("awaiting_approval") else {}
-    pending["ci"].update(ci | {"state": "pending", "check_runs": runs} | reason)
-    pending["repair"] = {"state": state, "detail": "x"}
-    problems = validate_prepare_record(record)
-    assert any("the repair left the change whose CI failed" in p for p in problems), problems
-
-
-def test_a_kept_unit_awaiting_approval_with_a_failed_scan_must_record_the_deferral(record):
-    pending = unit(record, "checks_passed")
-    pending["outcome"] = "checks_pending"
-    pending["delivery"]["push"] = "not_needed"
-    pending["ci"].update(
-        state="pending",
-        check_runs=[FAILED_SCAN],
-        awaiting_approval=True,
-        reason="CI awaits approval",
-    )
-    problems = validate_prepare_record(record)
-    assert any("isn't recorded as deferred" in p for p in problems), problems
-
-
-def test_a_step_may_undo_an_earlier_steps_change(record):
-    pending = unit(record, "checks_pending")
-    pending["steps"][1]["changed_files"].append("go.sum")
-    pending["check"]["changed_paths"].remove("go.sum")
-    assert validate_prepare_record(record) == []
-
-
-def test_a_check_that_failed_as_unknown_may_have_compared_nothing(record):
-    unit(record, "check_failed")["check"].update(
-        compared=[],
-        failures=[{"kind": "unknown", "detail": "Renovate's extract couldn't run: exit 1"}],
-    )
-    assert validate_prepare_record(record) == []
-
-
-def test_a_check_that_failed_otherwise_still_compares_every_target(record):
-    unit(record, "check_failed")["check"].update(compared=[])
-    assert any("wasn't compared" in p for p in validate_prepare_record(record))
-
-
-def moved(record):
-    return unit(record, "checks_passed")["check"]["transitive_changes"]
-
-
-@pytest.mark.parametrize(
-    ("description", "change", "expected"),
-    [
-        (
-            "check without its transitive changes",
-            lambda r: unit(r, "checks_passed")["check"].pop("transitive_changes"),
-            "'transitive_changes' is a required property",
-        ),
-        (
-            "change from nothing to nothing",
-            lambda r: moved(r)[0].update(**{"from": None, "to": None}),
-            "should not be valid",
-        ),
-        (
-            "change that didn't move",
-            lambda r: moved(r)[0].update(to=moved(r)[0]["from"]),
-            "it didn't move",
-        ),
-        ("change listed twice", lambda r: moved(r).append(dict(moved(r)[0])), "listed twice"),
-        (
-            "change to a target",
-            lambda r: moved(r)[0].update(dependency="nuget:Azure.Identity"),
-            "is a target of the unit",
-        ),
-        (
-            "change in a file that didn't change",
-            lambda r: moved(r)[0].update(file="go.sum"),
-            "isn't a changed path",
-        ),
-    ],
-)
-def test_transitive_changes_are_checked(record, description, change, expected):
-    problems = broken(record, change)
+def test_consistency_rejects_after_review(record, description, change, expected):
+    change(record)
+    problems = validate(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
-def test_a_transitive_package_that_appeared_has_no_from(record):
-    moved(record)[0]["from"] = None
-    assert validate_prepare_record(record) == []
-
-
-def delivered(record):
-    return unit(record, "checks_passed")
-
-
-@pytest.mark.parametrize(
-    ("description", "change", "expected"),
-    [
-        (
-            "a delivered unit without its delivery",
-            lambda r: delivered(r).pop("delivery"),
-            "'delivery' is a required property",
-        ),
-        (
-            "a delivered unit whose push failed",
-            lambda r: delivered(r).update(
-                delivery={"push": "failed", "pr": "not_attempted", "error": "refused"}
-            ),
-            "'failed' is not one of",
-        ),
-        (
-            "a delivered unit whose PR failed",
-            lambda r: delivered(r).update(
-                delivery={"push": "pushed", "pr": "failed", "error": "refused"}
-            ),
-            "is not one of",
-        ),
-        (
-            "a failed delivery without its error",
-            lambda r: unit(r, "delivery_failed")["delivery"].pop("error"),
-            "'error' is a required property",
-        ),
-        (
-            "an error on a delivery that didn't fail",
-            lambda r: delivered(r)["delivery"].update(error="nothing went wrong"),
-            "should not be valid",
-        ),
-        (
-            "a PR after a failed push",
-            lambda r: unit(r, "delivery_failed").update(
-                delivery={"push": "failed", "pr": "opened", "error": "refused"}
-            ),
-            "'not_attempted' was expected",
-        ),
-        (
-            "no PR attempted after a push that worked",
-            lambda r: unit(r, "delivery_failed").update(
-                delivery={"push": "pushed", "pr": "not_attempted"}
-            ),
-            "should not be valid",
-        ),
-        (
-            "a failed delivery where nothing failed",
-            lambda r: unit(r, "delivery_failed").update(
-                delivery={"push": "pushed", "pr": "opened"}
-            ),
-            "is not valid under any of the given schemas",
-        ),
-        (
-            "a delivery for a unit whose check failed",
-            lambda r: unit(r, "check_failed").update(delivery={"push": "pushed", "pr": "opened"}),
-            "should not be valid",
-        ),
-        (
-            "an unknown push state",
-            lambda r: delivered(r)["delivery"].update(push="forced"),
-            "is not one of",
-        ),
-    ],
-)
-def test_schema_rejects_a_delivery(record, description, change, expected):
-    problems = broken(record, change)
-    assert any(expected in p for p in problems), (description, problems)
-
-
-@pytest.mark.parametrize(
-    ("description", "change", "expected"),
-    [
-        (
-            "a push the branch doesn't show",
-            lambda r: delivered(r)["branch"].update(state="unchanged"),
-            "delivery.push: 'pushed', but the branch says otherwise",
-        ),
-        (
-            "an unneeded push of a branch this run pushed",
-            lambda r: delivered(r)["delivery"].update(push="not_needed"),
-            "delivery.push: 'not_needed', but the branch says otherwise",
-        ),
-        (
-            "an unneeded push after a change this run made",
-            lambda r: unit(r, "checks_failed")["steps"][1].update(this_run=True),
-            "no push was needed, yet this run made a change",
-        ),
-    ],
-)
-def test_consistency_rejects_a_delivery(record, description, change, expected):
-    problems = broken(record, change)
-    assert any(expected in p for p in problems), (description, problems)
-
-
-def test_a_pushed_branch_whose_pr_failed_is_a_failed_delivery(record):
-    failed = unit(record, "delivery_failed")
-    assert failed["branch"]["state"] == "pushed"
-    assert failed["delivery"] == {
-        "push": "pushed",
-        "pr": "failed",
-        "error": failed["stopped"]["detail"],
-    }
-    assert validate_prepare_record(record) == []
-
-
-def test_a_failed_push_keeps_the_forks_branch_unchanged(record):
-    failed = unit(record, "delivery_failed")
-    failed["delivery"] = {"push": "failed", "pr": "not_attempted", "error": "refused"}
-    assert any("but the branch says otherwise" in p for p in validate_prepare_record(record))
-    failed["branch"]["state"] = "unchanged"
-    assert validate_prepare_record(record) == []
-    failed.pop("branch")
-    assert validate_prepare_record(record) == []
-
-
-def test_failed_ci_is_repaired_or_says_why_not(record):
-    problems = broken(record, unrepaired)
-    assert any("its CI failed, yet no repair was attempted" in p for p in problems)
-    for state in ("deferred", "not_run"):
-        why = {"state": state, "detail": "the run gives the agent only the units it names"}
-        assert broken(record, lambda r, why=why: unrepaired(r).update(repair=why)) == []
-
-
-def test_failed_ci_after_an_earlier_repair_is_reported_as_failed(record):
-    # The fixture's checks_failed unit carries an earlier repair: no further one is made.
-    assert unit(record, "checks_failed")["steps"][-1]["role"] == "repair"
-    assert validate_prepare_record(record) == []
-
-    def marked(r):
-        failed = unit(r, "checks_failed")
-        failed["steps"][-1] |= {"failed": "refused", "changed_files": []}
-        failed["check"]["changed_paths"] = ["go.mod", "go.sum"]
-
-    assert broken(record, marked) == []
-
-
-def kept_and_failed(r, **branch):
-    """The checks_failed unit's branch, checked again this run and failed."""
-    kept = unit(r, "checks_failed")
-    kept["outcome"] = "check_failed"
-    kept["stopped"] = {"detail": "the fork's branch carries a repair and failed its check"}
-    kept["check"] |= {
-        "result": "failed",
-        "failures": [{"kind": "unknown", "detail": "no inventory"}],
-    }
-    kept["branch"] |= branch
-    for key in ("pr", "ci", "delivery"):
-        del kept[key]
-
-
-def test_a_kept_branch_that_fails_its_check_again_is_recorded_as_kept(record):
-    assert broken(record, kept_and_failed) == []
-    problems = broken(record, lambda r: kept_and_failed(r, base="0" * 40))
-    assert any("yet this run made no change and kept no branch" in p for p in problems)
-
-
-@pytest.mark.parametrize("push", ["read_failed", "refused"])
-def test_a_branch_not_read_or_refused_is_a_failed_delivery_without_a_pr(record, push):
-    def failed(r):
-        u = unit(r, "delivery_failed")
-        del u["branch"]
-        u["delivery"] = {"push": push, "pr": "not_attempted", "error": "the fork said no"}
-
-    assert broken(record, failed) == []
-    problems = broken(
-        record,
-        lambda r: (failed(r), unit(r, "delivery_failed")["delivery"].update(pr="opened")),
-    )
-    assert problems
-
-
-def closed_unit(record):
-    return unit(record, "closed_by_maintainer")
+def test_a_sandbox_that_didnt_start_has_no_image(record):
+    gomod = unit(record, "gomod-minor-patch")
+    test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record)
+    gomod["verification"]["image"] = None
+    assert validate(record) == []
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        lambda u: u["closed_pr"].update(closed_by="unknown"),
-        lambda u: u["closed_pr"].update(targets=None),
-        lambda u: u["closed_pr"].update(closed_by="unknown", targets=None),
-        lambda u: u.update(closed_pr={"closed_by": "unknown", "targets": None}),
+        lambda v: v.pop("reason"),
+        lambda v: v.update(refused_hosts=[]),
+        lambda v: v.update(go=[{"module": "proxy", "version": "go1.27.4"}]),
+        lambda v: v["commands"].append(
+            {
+                "name": "go version",
+                "command": ["go", "version"],
+                "directory": "proxy",
+                "state": "passed",
+                "exit_code": 0,
+                "duration_s": 1,
+            }
+        ),
     ],
-    ids=["closer-unknown", "targets-unknown", "both-unknown", "not-listed"],
 )
-def test_a_closed_pr_respected_for_what_isnt_known_passes(record, change):
-    change(closed_unit(record))
-    assert validate_prepare_record(record) == []
+def test_no_image_is_only_a_sandbox_that_didnt_start(record, change):
+    gomod = unit(record, "gomod-minor-patch")
+    test_a_verification_that_couldnt_run_is_unknown_with_its_reason(record)
+    gomod["verification"]["image"] = None
+    change(gomod["verification"])
+    assert any("only when the sandbox didn't start" in p for p in validate(record))
+
+
+def test_a_passed_dry_run_names_its_run(record):
+    releasable(record)["integration"]["dry_run"].pop("run")
+    assert any("'run' is a required property" in p for p in validate(record))
+
+
+def test_a_proxy_log_that_couldnt_be_read_makes_verification_unknown(record):
+    """null is unknown, never "nothing refused": the verification is unknown, with its reason."""
+    unknown_proxy_log(record)
+    assert validate(record) == []
+
+
+def test_the_appliers_step_lists_the_derived_targets_it_moved(record):
+    """Decision 5: the step lists them; the check works out its own."""
+    derived = {
+        "dependency": "dockerfile:proxy/Dockerfile:docker.io/library/golang",
+        "current": "1.25-alpine",
+        "version": "1.26-alpine",
+        "raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"},
+    }
+    step = unit(record, "gomod-minor-patch")["steps"][0]
+    step["derived_targets"] = [derived]
+    assert validate(record) == []
+    step["derived_targets"] = []
+    assert any("is not valid under any of the given schemas" in p for p in validate(record))
+
+
+def test_a_guard_failing_right_before_the_release_push_keeps_earlier_pushes_valid(record):
+    found = releasable(record)
+    found["integration"]["push"] = {"state": "not_needed"}
+    problem = {"setting": "workflow .github/workflows/new.yml", "detail": "it would run"}
+    found["integration"]["guard"] = {"state": "failed", "problems": [problem], "rechecked": True}
+    found["escalations"].append(
+        {
+            "category": "permissions",
+            "concerns": {"setting": problem["setting"]},
+            "reason": "A setting of the fork's guard isn't met.",
+            "evidence": [problem["detail"]],
+            "holds": "pushes",
+        }
+    )
+    found["release_pr"] = {
+        "action": "none",
+        "reason": "Nothing is pushed while the guard isn't met.",
+    }
+    assert validate(found) == []
+    # Not read again: the push happened with the guard failing.
+    del found["integration"]["guard"]["rechecked"]
+    assert any("$.integration.push" in p for p in validate(found))
+    # A release PR opened or updated once the guard failed never passes.
+    found["integration"]["guard"]["rechecked"] = True
+    found["release_pr"] = {
+        "action": "updated",
+        "pr": {"number": 151, "url": "https://github.com/alanta/azure-egress-proxy/pull/151"},
+        "head": found["integration"]["tip"],
+    }
+    assert any("$.release_pr.action" in p for p in validate(found))
+
+
+CRYPTO = "gomod:proxy/go.mod:golang.org/x/crypto"
+RAISED = {
+    "dependency": CRYPTO,
+    "planned": "v0.58.1-0.20261009181718-2f1f834330b2",
+    "version": "v0.60.0",
+    "required_by": {"dependency": "gomod:proxy/go.mod:golang.org/x/net", "version": "v0.64.0"},
+}
+RAISED_REVIEW = {"kind": "raised_target", "dependency": CRYPTO, "version": "v0.60.0"}
+
+
+def raised_unit(record):
+    """actions-minor-patch, given the targets of #78 to raise one by another."""
+    actions = unit(record, "actions-minor-patch")
+    actions["targets"] += [
+        {"dependency": CRYPTO, "current": "v0.55.0", "version": RAISED["planned"]},
+        {
+            "dependency": RAISED["required_by"]["dependency"],
+            "current": "v0.58.0",
+            "version": "v0.64.0",
+        },
+    ]
+    actions["check"]["compared"] += [CRYPTO, RAISED["required_by"]["dependency"]]
+    return actions
+
+
+def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
+    actions = raised_unit(record)
+    actions["check"]["raised_targets"] = [RAISED]
+    actions["review"].insert(0, RAISED_REVIEW)
+    assert validate(record) == []
 
 
 @pytest.mark.parametrize(
-    ("change", "expected"),
+    "change, expected",
     [
-        (lambda u: u["closed_pr"].update(closed_by="system"), "is not one of"),
-        (lambda u: u.pop("closed_pr"), "'closed_pr' is a required property"),
-        (lambda u: u.pop("stopped"), "'stopped' is a required property"),
+        (lambda u: u["check"].update(raised_targets=[RAISED]), "not the targets its check found"),
+        (lambda u: u["review"].append(RAISED_REVIEW), "not the targets its check found"),
         (
-            lambda u: u.update(pr={"number": 31, "url": u["closed_pr"]["pr"]["url"]}),
-            "should not be valid",
+            lambda u: (
+                u["check"].update(raised_targets=[RAISED]),
+                u["review"].append(RAISED_REVIEW | {"version": "v0.61.0"}),
+            ),
+            "not the targets its check found",
+        ),
+        (lambda u: u["review"].append({"kind": "raised_target", "dependency": CRYPTO}), "version"),
+        (lambda u: u["review"].append({"kind": "breaking", "version": "v1.0.0"}), "version"),
+        (lambda u: u["check"].update(raised_targets=[]), "raised_targets"),
+        (
+            lambda u: (
+                u["check"].update(raised_targets=[RAISED | {"planned": "v0.59.0"}]),
+                u["review"].append(RAISED_REVIEW),
+            ),
+            "not a target raised by another target the change reached",
         ),
         (
-            lambda u: u.update(
-                branch={
-                    "name": "sdlc/polly",
-                    "base": "0" * 40,
-                    "targets": u["targets"],
-                    "repair": False,
-                    "state": "unchanged",
-                }
+            lambda u: (
+                u["check"].update(
+                    raised_targets=[
+                        RAISED | {"required_by": {"dependency": CRYPTO, "version": "v0.60.0"}}
+                    ]
+                ),
+                u["review"].append(RAISED_REVIEW),
             ),
-            "should not be valid",
-        ),
-        (lambda u: u.update(outcome="deferred"), "should not be valid"),
-        (
-            lambda u: u["steps"].append(
-                {"kind": "applier", "this_run": True, "changed_files": ["a"]}
-            ),
-            "",
+            "not a target raised by another target the change reached",
         ),
     ],
 )
-def test_schema_rejects_a_closed_pr(record, change, expected):
-    change(closed_unit(record))
-    problems = validate_prepare_record(record)
-    assert problems and any(expected in p for p in problems)
+def test_a_raised_target_is_listed_exactly_when_the_check_found_it(record, change, expected):
+    change(raised_unit(record))
+    problems = validate(record)
+    assert any(expected in p for p in problems), problems
+
+
+def test_the_report_says_which_target_go_raised_and_why(record):
+    from sdlc.prepare_report import render
+
+    test_a_target_gos_version_selection_raised_is_listed_for_review(record)
+    out = render(record)
+    assert (
+        "raised past target by Go's version selection: "
+        f"{CRYPTO} v0.58.1-0.20261009181718-2f1f834330b2 → v0.60.0, which "
+        "gomod:proxy/go.mod:golang.org/x/net at v0.64.0 requires"
+    ) in out
+    assert f"raised by Go's version selection to v0.60.0 ({CRYPTO})" in out
+
+
+def test_a_record_without_the_closing_sections_is_valid(record):
+    for section in ("closing", "closed_prs", "prs_not_closed"):
+        del record[section]
+    assert validate(record) == []
+    assert "Unit PRs not closed" not in render(record)
+
+
+def test_an_earlier_record_whose_closing_wasnt_done_still_reads_as_written(record):
+    record["closing"] = {"state": "not_done", "reason": "Not closed yet."}
+    record["closed_prs"] = record["prs_not_closed"] = []
+    assert validate(record) == []
+    assert "Unit PRs not closed: Not closed yet." in render(record)
+    record["closed_prs"] = [{"unit": "gone", "pr": record["release_pr"]["pr"], "reason": "gone"}]
+    assert "$.closed_prs: PRs are listed, yet closing says it wasn't done" in validate(record)
+
+
+def agent_step(record):
+    return next(
+        s for u in record["units"] for s in u["steps"] if s["kind"] == "agent" and s["this_run"]
+    )
+
+
+def test_a_record_with_every_new_part_filled_is_valid(record):
+    assert agent_step(record)["log"].startswith("logs/")
+    assert {"follow", "status_issue", "needs"} <= record.keys()
+    assert validate(record) == []
+
+
+def test_the_new_parts_other_than_the_stages_may_be_left_out(record):
+    for part in ("follow", "status_issue", "needs"):
+        del record[part]
+    for unit in record["units"]:
+        for step in unit["steps"]:
+            step.pop("log", None)
+            step.pop("tool_calls", None)
+    assert validate(record) == []
 
 
 @pytest.mark.parametrize(
-    ("change", "expected"),
+    ("change", "where"),
+    [
+        (lambda r: agent_step(r).update(log="runs/x.log"), "log"),
+        (lambda r: agent_step(r).update(log="/var/logs/x.log"), "log"),
+        (lambda r: agent_step(r).update(log="logs/../x.log"), "log"),
+        (lambda r: agent_step(r).update(log="logs/..x.log"), "log"),
+        (lambda r: agent_step(r).update(log="logs/a/b.log"), "log"),
+        (lambda r: agent_step(r).update(tool_calls={"<b>x</b>": 1}), "tool_calls"),
+        (lambda r: agent_step(r).update(tool_calls={"Bash": 0}), "tool_calls"),
+        (lambda r: r["follow"].update(stop="gave_up"), "follow"),
+        (lambda r: r["follow"].update({"pass": 0}), "follow"),
+        (lambda r: r["follow"].pop("spent_usd"), "follow"),
+        (lambda r: r["follow"].pop("stop") and r["follow"].pop("stage"), "follow"),
+        (lambda r: r["follow"].pop("stage"), "follow"),
+        (lambda r: r["follow"].update(stop="release_pr", stage="ci"), "follow"),
+        (lambda r: r["follow"].update(stop="nothing_to_release"), "follow"),
+        (lambda r: r["needs"].update(state="skipped"), "needs"),
+        (lambda r: r["integration"]["releasable"]["stages"][0].update(state="done"), "stages"),
+        (lambda r: r["integration"]["releasable"]["stages"][0].update(stage="build"), "stages"),
+        (lambda r: r["integration"]["releasable"].pop("stages"), "releasable"),
+        (lambda r: r["status_issue"].update(state="reopened"), "status_issue"),
+        (lambda r: r["status_issue"].update(state="failed"), "status_issue"),
+        (lambda r: r["status_issue"].update(reason="why"), "status_issue"),
+        (lambda r: r["needs"]["needs"][0].update(key="not a hash"), "needs"),
+        (lambda r: r["needs"]["needs"][0].update(category="other"), "needs"),
+        (lambda r: r["needs"]["needs"][0].update(action="reopened"), "needs"),
+    ],
+)
+def test_a_new_part_outside_its_schema_is_refused(record, change, where):
+    change(record)
+    problems = validate(record)
+    assert any(where in p for p in problems), problems
+
+
+def test_an_earlier_step_has_no_log(record):
+    earlier = next(
+        s for u in record["units"] for s in u["steps"] if s["kind"] == "agent" and not s["this_run"]
+    )
+    earlier["log"] = "logs/go-proxy-apply.log"
+    assert validate(record)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda s: s.__setitem__(slice(2, 4), [s[3], s[2]]),  # out of order
+        lambda s: s.__setitem__(2, s[3]),  # twice
+        lambda s: s.pop(2),  # one skipped
+        lambda s: s.pop(0),  # not from the first
+    ],
+)
+def test_the_stages_are_those_checked_in_order(record, change):
+    change(record["integration"]["releasable"]["stages"])
+    assert validate(record) == [
+        "$.integration.releasable.stages: not the stages in the order they are checked"
+    ]
+
+
+def test_each_need_is_listed_once_with_its_own_issue(record):
+    needs = record["needs"]["needs"]
+    needs[1]["key"] = needs[0]["key"]
+    assert validate(record) == ["$.needs.needs: a need is listed twice"]
+    needs[1]["key"], needs[1]["issue"] = "b" * 64, needs[0]["issue"]
+    assert validate(record) == ["$.needs.needs: two needs name the same issue"]
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
     [
         (
-            lambda u: u["closed_pr"]["targets"][0].update(version="9.0.0"),
-            "not the unit's, yet the closed PR is respected",
+            lambda r: r["spending"].update(cap_usd=r["follow"]["cap_usd"] + 1),
+            "$.spending.cap_usd: more than the run's cap",
         ),
         (
-            lambda u: u["closed_pr"].pop("pr"),
-            "no PR is named, yet who closed it or its targets are known",
+            lambda r: r["follow"].update(spent_usd=r["spending"]["spent_usd"] - 0.1),
+            "$.spending.spent_usd: more than the run spent so far",
         ),
         (
-            lambda u: u.update(closed_pr={"closed_by": "unknown", "targets": u["targets"]}),
-            "no PR is named, yet who closed it or its targets are known",
-        ),
-        (
-            lambda u: u["closed_pr"]["pr"].update(url="https://github.com/alanta/other/pull/31"),
-            "not PR 31 of alanta/azure-egress-proxy",
+            lambda r: r["follow"].update({"pass": 1, "spent_usd": r["follow"]["spent_usd"] + 1}),
+            "$.follow: the first pass's spending isn't the run's so far",
         ),
     ],
 )
-def test_consistency_rejects_a_closed_pr(record, change, expected):
-    change(closed_unit(record))
-    assert any(expected in p for p in validate_prepare_record(record))
+def test_a_pass_spends_within_the_run(record, change, problem):
+    change(record)
+    assert validate(record) == [problem]

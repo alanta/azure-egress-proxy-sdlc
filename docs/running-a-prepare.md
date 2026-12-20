@@ -358,7 +358,7 @@ GitHub holds the CI of a PR from a fork until the subject's owner approves it, f
 Beside the scan's record, in its run directory:
 
 ```
-prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.v3.json`
+prepare.json   the data, validated against `src/sdlc/schemas/prepare-record.json`
 prepare.md     the report, rendered from prepare.json
 prepare.pass-<n>.json, .md
                with --follow, each pass's record and report; the last is also prepare.json
