@@ -86,7 +86,7 @@ The prepare's own limit ends a run in an orderly way: records written, status is
 
 ### 7. Search the run directory for token values before uploading
 
-`scripts/ci/check-no-secrets.py <dir> <VARIABLE>...` reads each named variable's value from its environment and searches every regular file under `<dir>` for it, without following links. It prints each hit as the file's path and the variable's name, never the value, and exits 1 on a hit or when a variable is unset or empty ("not searched"), since an unsearched token is unknown, not absent. A missing directory has nothing to search. It uses only the standard library and runs with the runner's `python3`, like `check-code-size.py`.
+`scripts/ci/check-no-secrets.py <dir> <VARIABLE>...` reads each named variable's value from its environment, stripped of surrounding whitespace, and searches every regular file under `<dir>` for it as bytes. It prints each hit as the file's path and the variable's name, never the value, and exits 1 on a hit or on anything that leaves a token unsearched ("not searched"), since an unsearched token is unknown, not absent: a variable that is unset or empty, a file or directory that can't be read, a link or other entry that isn't a regular file or directory, and a `<dir>` that isn't a directory. A link fails rather than being skipped because the upload may follow it, and nothing a run writes is a link. A missing directory has nothing to search. It uses only the standard library and runs with the runner's `python3`, like `check-code-size.py`.
 
 The search runs `if: always()` after the prepare, and the upload only when it passed. On a hit, nothing is uploaded: a hit means redaction failed somewhere, and the same value may be elsewhere in a form the search doesn't match.
 
