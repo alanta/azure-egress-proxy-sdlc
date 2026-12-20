@@ -36,7 +36,7 @@ def confirm(record: dict[str, Any]) -> None:
     an issue opened as another account wouldn't be found again, and each run would open one
     more. The record names the commit identity only once `GET /user` gave the fork's account."""
     account = record["fork"]["account"]
-    name = deliver._at(record, "fork", "commit_identity", "name")
+    name = deliver.at(record, "fork", "commit_identity", "name")
     if not isinstance(name, str) or name.casefold() != account.casefold():
         raise Unavailable(f"The machine token wasn't confirmed to be {account}'s this run.")
 
@@ -48,7 +48,7 @@ def listed(repository: str, account: str, token: str, send: Send) -> list[Issue]
     query = urllib.parse.urlencode({"creator": account, "state": "all", "per_page": PAGE})
     url = f"{API}/repos/{repository}/issues?{query}"
     found = []
-    for item in ci._pages(_getter(send), url, token, "issues", PERMISSION, None):
+    for item in ci.pages(_getter(send), url, token, "issues", PERMISSION, None):
         if not isinstance(item, dict):
             raise Unavailable("GitHub's answer for the issues has one that isn't an object.")
         if "pull_request" in item or not _by(item, "user", account):
@@ -75,7 +75,7 @@ def closed_by(repository: str, number: int, account: str, token: str, send: Send
 def open_issue(repository: str, title: str, body: str, token: str, send: Send) -> int:
     """Open an issue, and its number. Raises DeliveryError."""
     url, issue = f"{API}/repos/{repository}/issues", {"title": title, "body": body}
-    number = _number(deliver._call(send, "POST", url, token, issue, ok=(201,)))
+    number = _number(deliver.call(send, "POST", url, token, issue, ok=(201,)))
     if number is None:
         raise deliver.DeliveryError("GitHub's answer to opening an issue has no number.")
     return number
@@ -83,7 +83,7 @@ def open_issue(repository: str, title: str, body: str, token: str, send: Send) -
 
 def edit(repository: str, number: int, change: dict[str, Any], token: str, send: Send) -> None:
     """Change an issue's body or state. Raises DeliveryError."""
-    deliver._call(send, "PATCH", f"{API}/repos/{repository}/issues/{number}", token, change)
+    deliver.call(send, "PATCH", f"{API}/repos/{repository}/issues/{number}", token, change)
 
 
 def not_kept(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
@@ -97,7 +97,7 @@ def not_kept(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _by(item: dict[str, Any], field: str, account: str) -> bool:
-    login = deliver._at(item, field, "login")
+    login = deliver.at(item, field, "login")
     return isinstance(login, str) and login.casefold() == account.casefold()
 
 

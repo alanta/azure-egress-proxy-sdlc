@@ -867,6 +867,6 @@ def test_a_text_over_the_limit_is_cut_at_a_line_with_a_note():
 
 
 def test_github_line_endings_dont_count_as_a_change():
-    assert deliver._same("a\r\nb", "a\nb\n")
-    assert not deliver._same("a\r\nc", "a\nb\n")
-    assert not deliver._same(None, "a\n")
+    assert deliver.same("a\r\nb", "a\nb\n")
+    assert not deliver.same("a\r\nc", "a\nb\n")
+    assert not deliver.same(None, "a\n")

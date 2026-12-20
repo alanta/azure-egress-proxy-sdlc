@@ -129,7 +129,7 @@ def _prs(reader: Reader, unit_name: str) -> list[dict[str, Any]]:
     )
     url = f"{API}/repos/{reader.subject}/pulls?{query}"
     found: dict[int, dict[str, Any]] = {}
-    for pr in ci._pages(reader.get, url, reader.token, "pull requests", ci.PULLS_PERMISSION, None):
+    for pr in ci.pages(reader.get, url, reader.token, "pull requests", ci.PULLS_PERMISSION, None):
         if not isinstance(pr, dict):
             raise Unavailable(
                 f"GitHub's answer for the PRs from {head} has one that isn't an object."
@@ -137,7 +137,7 @@ def _prs(reader: Reader, unit_name: str) -> list[dict[str, Any]]:
         if not _from(pr, reader, name):
             continue  # GitHub's filter is the same; a PR from another head isn't the unit's
         number, state = pr.get("number"), pr.get("state")
-        sha, merged = deliver._at(pr, "head", "sha"), pr.get("merged_at")
+        sha, merged = deliver.at(pr, "head", "sha"), pr.get("merged_at")
         if not (
             isinstance(number, int)
             and not isinstance(number, bool)
@@ -148,7 +148,7 @@ def _prs(reader: Reader, unit_name: str) -> list[dict[str, Any]]:
             and (merged is None or isinstance(merged, str))
         ):
             raise Unavailable(f"GitHub's answer for a PR from {head} is malformed.")
-        opened_by = deliver._at(pr, "user", "login")
+        opened_by = deliver.at(pr, "user", "login")
         if state == "closed" and not (
             isinstance(opened_by, str) and opened_by.casefold() == reader.account.casefold()
         ):
@@ -165,16 +165,16 @@ def _prs(reader: Reader, unit_name: str) -> list[dict[str, Any]]:
 def _from(pr: dict[str, Any], reader: Reader, name: str) -> bool:
     """Whether a PR is from the machine account's branch into the subject's base. A closed PR
     whose fork is gone has no head repository, so its head's user names the owner then."""
-    repo = deliver._at(pr, "head", "repo")
+    repo = deliver.at(pr, "head", "repo")
     owner = (
-        deliver._at(repo, "owner", "login")
+        deliver.at(repo, "owner", "login")
         if repo is not None
-        else deliver._at(pr, "head", "user", "login")
+        else deliver.at(pr, "head", "user", "login")
     )
-    into = deliver._at(pr, "base", "repo", "full_name")
+    into = deliver.at(pr, "base", "repo", "full_name")
     return (
-        deliver._at(pr, "head", "ref") == name
-        and deliver._at(pr, "base", "ref") == reader.base
+        deliver.at(pr, "head", "ref") == name
+        and deliver.at(pr, "base", "ref") == reader.base
         and isinstance(owner, str)
         and owner.casefold() == reader.account.casefold()
         and isinstance(into, str)
@@ -198,7 +198,7 @@ def _closer(reader: Reader, number: int) -> tuple[str, str] | None:
     issue = f"{API}/repos/{reader.subject}/issues/{number}"
     try:
         events = list(
-            ci._pages(
+            ci.pages(
                 reader.get,
                 f"{issue}/events?per_page=100",
                 reader.token or "",
@@ -210,7 +210,7 @@ def _closer(reader: Reader, number: int) -> tuple[str, str] | None:
     except Unavailable as error:
         return UNKNOWN, f"who closed it isn't known, as its events couldn't be read: {error}"
     closes = [e for e in events if isinstance(e, dict) and e.get("event") == "closed"]
-    actor = deliver._at(closes[-1], "actor", "login") if closes else None
+    actor = deliver.at(closes[-1], "actor", "login") if closes else None
     if not isinstance(actor, str) or not actor:
         return UNKNOWN, "who closed it isn't known, as its events name no one who closed it"
     if actor.casefold() != reader.account.casefold():
@@ -233,7 +233,7 @@ def _closer(reader: Reader, number: int) -> tuple[str, str] | None:
 def _closing_comment(reader: Reader, url: str) -> bool:
     """Whether the machine account's closing comment, with its hidden marker, is on the PR.
     Raises Unavailable."""
-    for each in ci._pages(
+    for each in ci.pages(
         reader.get,
         f"{url}?per_page=100",
         reader.token or "",
@@ -241,7 +241,7 @@ def _closing_comment(reader: Reader, url: str) -> bool:
         ci.PULLS_PERMISSION,
         None,
     ):
-        login = deliver._at(each, "user", "login")
+        login = deliver.at(each, "user", "login")
         body = each.get("body") if isinstance(each, dict) else None
         if (
             isinstance(login, str)

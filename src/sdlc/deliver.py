@@ -166,7 +166,7 @@ def _lower(headers: Any) -> dict[str, str]:
     return {k.lower(): v for k, v in headers.items()}
 
 
-def _call(
+def call(
     send: Send,
     method: str,
     url: str,
@@ -210,7 +210,7 @@ def _said(response: Response) -> str:
 def verify(fork: Fork, token: str, *, send: Send = send) -> Fork:
     """The fork, once GitHub confirms it is the machine account's fork of the subject, with
     its default branch. Raises DeliveryError otherwise."""
-    answer = _call(send, "GET", f"{API}/repos/{fork.repository}", token)
+    answer = call(send, "GET", f"{API}/repos/{fork.repository}", token)
     if not isinstance(answer, dict):
         raise DeliveryError(f"GitHub's answer for {fork.repository} isn't an object.")
     owner = (answer.get("owner") or {}).get("login")
@@ -238,7 +238,7 @@ def identity(fork: Fork, token: str, *, send: Send = send) -> tuple[str, str]:
     so a commit the factory pushes counts as the account's, never as an unknown author's.
     Raises WrongAccount when the token is another account's, and DeliveryError when the answer
     can't be read."""
-    answer = _call(send, "GET", f"{API}/user", token)
+    answer = call(send, "GET", f"{API}/user", token)
     if not isinstance(answer, dict):
         raise DeliveryError("GitHub's answer for the machine token's user isn't an object.")
     login, number = answer.get("login"), answer.get("id")
@@ -357,7 +357,7 @@ def cut(text: str, limit: int = BODY_LIMIT) -> str:
     return f"{kept}\n{CUT_NOTE}\n"
 
 
-def _same(found: Any, wanted: str) -> bool:
+def same(found: Any, wanted: str) -> bool:
     """GitHub may hand back a body with CRLF line ends or without its last newline."""
     if not isinstance(found, str):
         return False
@@ -375,7 +375,7 @@ def open_pr_from(
     there is none. Raises DeliveryError when the answer doesn't say, or names more than one."""
     head = f"{fork.account}:{branch}"
     query = urllib.parse.urlencode({"head": head, "base": base, "state": "open", "per_page": 100})
-    found = _call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
+    found = call(send, "GET", f"{API}/repos/{fork.subject}/pulls?{query}", token)
     if not isinstance(found, list):
         raise DeliveryError(f"GitHub's answer for the PRs from {head} isn't a list.")
     ours = [pr for pr in found if _from(pr, fork, branch, base)]
@@ -389,11 +389,11 @@ def _from(pr: Any, fork: Fork, branch: str, base_branch: str) -> bool:
     """Whether an answer's PR is from the fork's branch into the subject's base branch."""
     if not isinstance(pr, dict):
         return False
-    owner = _at(pr, "head", "repo", "owner", "login")
-    into = _at(pr, "base", "repo", "full_name")
+    owner = at(pr, "head", "repo", "owner", "login")
+    into = at(pr, "base", "repo", "full_name")
     return (
-        _at(pr, "head", "ref") == branch
-        and _at(pr, "base", "ref") == base_branch
+        at(pr, "head", "ref") == branch
+        and at(pr, "base", "ref") == base_branch
         and isinstance(owner, str)
         and owner.casefold() == fork.account.casefold()
         and isinstance(into, str)
@@ -401,7 +401,7 @@ def _from(pr: Any, fork: Fork, branch: str, base_branch: str) -> bool:
     )
 
 
-def _at(value: Any, *keys: str) -> Any:
+def at(value: Any, *keys: str) -> Any:
     """The value at a path of keys in an answer, or None where the path isn't objects."""
     for key in keys:
         if not isinstance(value, dict):
@@ -434,7 +434,7 @@ def close_pr_from(
     comment is already on the PR. Raises NotOurs when the PR isn't ours, CloseFailed when the
     PR isn't closed, saying whether the closing comment is on it."""
     url = f"{API}/repos/{fork.subject}/pulls/{number}"
-    pr = _call(send, "GET", url, token)
+    pr = call(send, "GET", url, token)
     why = _not_ours(pr, fork, branch, base, head)
     if why:
         raise NotOurs(f"PR #{number} isn't closed: {why}.")
@@ -446,11 +446,11 @@ def close_pr_from(
     if not commented:
         body = f"{CLOSING_MARKER}\n{comment}"
         try:
-            _call(send, "POST", comments, token, {"body": cut(body)}, ok=(201,))
+            call(send, "POST", comments, token, {"body": cut(body)}, ok=(201,))
         except DeliveryError as error:
             raise CloseFailed(str(error), commented=False) from error
     try:
-        closed = _call(send, "PATCH", url, token, {"state": "closed"})
+        closed = call(send, "PATCH", url, token, {"state": "closed"})
     except DeliveryError as error:
         raise CloseFailed(str(error), commented=True) from error
     if not isinstance(closed, dict) or closed.get("state") != "closed":
@@ -461,7 +461,7 @@ def _commented(send: Send, comments: str, token: str, account: str) -> bool:
     """Whether the machine account's closing comment is already on the PR. Raises
     DeliveryError when the comments can't all be read."""
     for page in range(1, COMMENT_PAGES + 1):
-        found = _call(send, "GET", f"{comments}?per_page=100&page={page}", token)
+        found = call(send, "GET", f"{comments}?per_page=100&page={page}", token)
         if not isinstance(found, list):
             raise DeliveryError("GitHub's answer for the PR's comments isn't a list.")
         for each in found:
@@ -484,15 +484,15 @@ def _not_ours(pr: Any, fork: Fork, branch: str, base: str, head: str) -> str | N
     """Why a PR isn't one the system may close, or None when it is."""
     if not _from(pr, fork, branch, base):
         return f"it isn't from {fork.account}:{branch} into {base}"
-    opened_by = _at(pr, "user", "login")
+    opened_by = at(pr, "user", "login")
     if not (isinstance(opened_by, str) and opened_by.casefold() == fork.account.casefold()):
         return f"{fork.account} didn't open it"
-    repo = _at(pr, "head", "repo", "full_name")
+    repo = at(pr, "head", "repo", "full_name")
     if not (isinstance(repo, str) and repo.casefold() == fork.repository.casefold()):
         return f"its head isn't on {fork.repository}"
     if pr.get("state") != "open":
         return "it isn't open"
-    if _at(pr, "head", "sha") != head:
+    if at(pr, "head", "sha") != head:
         return "its head moved since this run read it"
     return None
 
@@ -532,7 +532,7 @@ def ensure_fork_pr(
             "per_page": 100,
         }
     )
-    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    found = call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
     if not isinstance(found, list):
         raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
     ours = [pr for pr in found if _inside(pr, fork, head_branch)]
@@ -550,7 +550,7 @@ def ensure_fork_pr(
         "base": FORK_BASE,
     }
     url = f"{API}/repos/{fork.repository}/pulls"
-    created = _call(send, "POST", url, token, payload, ok=(201,))
+    created = call(send, "POST", url, token, payload, ok=(201,))
     if not isinstance(created, dict) or not _inside(created, fork, head_branch):
         raise DeliveryError(f"GitHub's answer to opening the PR from {head_branch} isn't it.")
     return fork_pr_link(fork, _number(created)), "opened"
@@ -558,12 +558,12 @@ def ensure_fork_pr(
 
 def _inside(pr: Any, fork: Fork, head_branch: str) -> bool:
     """Whether an answer's PR is from the fork's `head_branch` into the fork's `sdlc/base`."""
-    head_repo = _at(pr, "head", "repo", "full_name")
-    base_repo = _at(pr, "base", "repo", "full_name")
+    head_repo = at(pr, "head", "repo", "full_name")
+    base_repo = at(pr, "base", "repo", "full_name")
     return (
         isinstance(pr, dict)
-        and _at(pr, "head", "ref") == head_branch
-        and _at(pr, "base", "ref") == FORK_BASE
+        and at(pr, "head", "ref") == head_branch
+        and at(pr, "base", "ref") == FORK_BASE
         and isinstance(head_repo, str)
         and head_repo.casefold() == fork.repository.casefold()
         and isinstance(base_repo, str)
@@ -602,13 +602,13 @@ def close_fork_pr(fork: Fork, head_branch: str, token: str, *, send: Send = send
     query = urllib.parse.urlencode(
         {"head": f"{fork.account}:{head_branch}", "base": FORK_BASE, "state": "open"}
     )
-    found = _call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
+    found = call(send, "GET", f"{API}/repos/{fork.repository}/pulls?{query}", token)
     if not isinstance(found, list):
         raise DeliveryError(f"GitHub's answer for the PRs from {head_branch} isn't a list.")
     for pr in found:
         if not _inside(pr, fork, head_branch):
             continue
         url = f"{API}/repos/{fork.repository}/pulls/{_number(pr)}"
-        closed = _call(send, "PATCH", url, token, {"state": "closed"})
+        closed = call(send, "PATCH", url, token, {"state": "closed"})
         if not isinstance(closed, dict) or closed.get("state") != "closed":
             raise DeliveryError(f"GitHub didn't close PR #{_number(pr)} inside the fork.")

@@ -159,7 +159,7 @@ def _write(
     if status.body is None:
         return {"state": "left_closed", "issue": status.number}
     body = render(record, {n["key"]: n["issue"] for n in needs if n["action"] != "closed"})
-    same = deliver._same(status.body, body)
+    same = deliver.same(status.body, body)
     if not same:
         issues.edit(record["subject"]["repository"], status.number, {"body": body}, token, send)
     state = "opened" if status.opened else "unchanged" if same else "updated"

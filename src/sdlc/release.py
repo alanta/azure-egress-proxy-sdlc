@@ -286,7 +286,7 @@ def open_release_pr(run: Any) -> dict[str, Any] | None:
 
 def head_of(found: dict[str, Any]) -> str | None:
     """An open release PR's head commit, as GitHub's answer gives it, or None."""
-    head = deliver._at(found, "head", "sha")
+    head = deliver.at(found, "head", "sha")
     return head if isinstance(head, str) and COMMIT.match(head) else None
 
 
@@ -318,7 +318,7 @@ def deliver_release(
         pr = None if found is None else deliver.pr_link(fork.subject, deliver._number(found))
     except deliver.DeliveryError as error:
         return _failed(f"the open release PR couldn't be read: {error}", run)
-    head = None if found is None else deliver._at(found, "head", "sha")
+    head = None if found is None else deliver.at(found, "head", "sha")
     releasable = integration["releasable"]
     if not releasable["value"]:
         why = NOT_RELEASABLE.format(why="; ".join(releasable["waits_for"]) or "unknown")
@@ -349,12 +349,12 @@ def deliver_release(
             return {"action": "opened", "pr": pr, "head": tip}
         if (
             head == tip
-            and deliver._same(found.get("title"), pr_title)
-            and deliver._same(found.get("body"), pr_body)
+            and deliver.same(found.get("title"), pr_title)
+            and deliver.same(found.get("body"), pr_body)
         ):
             return {"action": "kept", "pr": pr, "reason": SAME}
         url = f"{deliver.API}/repos/{fork.subject}/pulls/{pr['number']}"
-        deliver._call(
+        deliver.call(
             run.send, "PATCH", url, run.machine_token, {"title": pr_title, "body": pr_body}
         )
     except deliver.DeliveryError as error:
@@ -393,7 +393,7 @@ def _open(run: Any, pr_title: str, pr_body: str) -> dict[str, Any]:
         "maintainer_can_modify": False,
     }
     url = f"{deliver.API}/repos/{fork.subject}/pulls"
-    created = deliver._call(run.send, "POST", url, run.machine_token, payload, ok=(201,))
+    created = deliver.call(run.send, "POST", url, run.machine_token, payload, ok=(201,))
     if not isinstance(created, dict):
         raise deliver.DeliveryError("GitHub's answer to opening the release PR isn't an object.")
     return deliver.pr_link(fork.subject, deliver._number(created))

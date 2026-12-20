@@ -43,7 +43,7 @@ UNREADABLE_WITHOUT = "No token in SDLC_GITHUB_TOKEN; reading check runs needs on
 Get = Callable[[str, str], Response]
 
 
-def _pages(
+def pages(
     get: Get,
     url: str,
     token: str,
@@ -178,7 +178,7 @@ def _awaiting_approval(repository: str, head: str, token: str, get: Get) -> bool
     read = 0
     awaiting = False
     totals: list[int] = []
-    for suite in _pages(get, url, token, "check suites", PERMISSION, "check_suites", totals):
+    for suite in pages(get, url, token, "check suites", PERMISSION, "check_suites", totals):
         if not isinstance(suite, dict):
             raise Unavailable("GitHub's answer has a check suite that isn't understood.")
         conclusion, app = suite.get("conclusion"), suite.get("app")
@@ -207,7 +207,7 @@ def _read_runs(repository: str, head: str, token: str | None, get: Get) -> list[
     totals: list[int] = []
     # Runs with the same name from different suites (two workflows that each have a `build`
     # job) are different checks: all are kept, and a failure in either is a failure.
-    for run in _pages(get, url, token, "check runs", PERMISSION, "check_runs", totals):
+    for run in pages(get, url, token, "check runs", PERMISSION, "check_runs", totals):
         name = run.get("name") if isinstance(run, dict) else None
         status, conclusion = run.get("status"), run.get("conclusion")
         if not (
