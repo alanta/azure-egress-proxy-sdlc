@@ -59,7 +59,7 @@ def workflow_runs(repository: str, head: str, token: str, *, get: ci.Get) -> lis
     runs = []
     totals: list[int] = []
     ids: list[int | None] = []
-    for run in ci._pages(
+    for run in ci.pages(
         get, url, token, "workflow runs", ACTIONS_PERMISSION, "workflow_runs", totals
     ):
         if not isinstance(run, dict):
@@ -145,7 +145,7 @@ def outputs(repository: str, run: WorkflowRun, token: str, *, get: ci.Get) -> li
     built = set()
     totals: list[int] = []
     ids: list[int | None] = []
-    for job in ci._pages(get, url, token, "jobs", ACTIONS_PERMISSION, "jobs", totals):
+    for job in ci.pages(get, url, token, "jobs", ACTIONS_PERMISSION, "jobs", totals):
         name = job.get("name") if isinstance(job, dict) else None
         conclusion = job.get("conclusion") if isinstance(job, dict) else None
         if not isinstance(name, str) or not (conclusion is None or isinstance(conclusion, str)):

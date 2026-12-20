@@ -129,7 +129,15 @@ class Fake:
     """A sandbox runner that edits the workspace as a test says, and answers as it says."""
 
     def __init__(
-        self, edit=None, *, stdout=None, returncode=0, refused=(), error=None, timed_out=False
+        self,
+        edit=None,
+        *,
+        stdout=None,
+        returncode=0,
+        refused=(),
+        error=None,
+        timed_out=False,
+        stream=None,
     ):
         self.edit = edit or bump
         self.timed_out = timed_out
@@ -138,9 +146,11 @@ class Fake:
         self.refused = None if refused is None else list(refused)
         self.error = error
         self.calls = []
+        self.stream = stream
 
-    def __call__(self, workspace, command, token, settings=None):
+    def __call__(self, workspace, command, token, settings=None, log=None):
         self.calls.append((workspace, command, token))
+        self.log = log
         self.settings = settings
         assert not (workspace / ".git" / "config").read_text().count("[remote")
         self.edit(workspace)
@@ -149,6 +159,10 @@ class Fake:
             return agent.Ran(IMAGE, "2.1.336", None, self.error, self.refused, self.timed_out)
         stdout = self.stdout(session) if callable(self.stdout) else self.stdout
         stdout = answer(session) if stdout is None else stdout
+        if self.stream:  # the events before the result, as the log gets them
+            assert log is not None, "the agent's step gives the run its log"
+            for line in self.stream:
+                log("stdout", line)
         return agent.Ran(IMAGE, "2.1.336", Result(self.returncode, stdout, ""), None, self.refused)
 
 
@@ -529,7 +543,7 @@ def test_only_the_agents_own_stop_is_a_failed_attempt(
 
 
 def test_a_sandbox_that_cant_start_refuses_without_a_step(checkout, attempt):
-    def broken(workspace, command, token, settings):
+    def broken(workspace, command, token, settings, log):
         raise SandboxError(f"couldn't build the agent image: {TOKEN}")
 
     made = attempt(checkout, broken)

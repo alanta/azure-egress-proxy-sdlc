@@ -24,6 +24,13 @@ def test_the_guarded_settings_pass():
     assert github.writes() == []
 
 
+def test_issues_on_the_fork_meet_the_guard():
+    # The need issues are opened on the fork (factory-visibility, design decision 8).
+    github = FakeGitHub()
+    github.fork["has_issues"] = True
+    assert problems(github) == ([], [])
+
+
 def test_actions_off_asks_no_pinning_but_every_other_setting():
     github = FakeGitHub()
     github.actions = {"enabled": False}
@@ -108,8 +115,10 @@ def test_pinning_github_doesnt_answer_for_is_unknown_where_actions_runs():
         "organization",
     ],
 )
-def test_a_setting_that_differs_fails_the_guard_and_is_named(change, setting, said):
+@pytest.mark.parametrize("issues", [False, True], ids=["issues-off", "issues-on"])
+def test_a_setting_that_differs_fails_the_guard_and_is_named(change, setting, said, issues):
     github = FakeGitHub()
+    github.fork["has_issues"] = issues
     change(github)
     found, [problem] = problems(github)
     assert found == [(setting, True)] and problem.detail == said

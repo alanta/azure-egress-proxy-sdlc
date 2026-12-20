@@ -312,7 +312,7 @@ def test_a_pr_from_another_owner_with_the_same_branch_isnt_the_units(repos):
     github.add(2, f"sdlc/{UNIT}", owner=ACCOUNT, state="closed")
     github.add(3, f"sdlc/{UNIT}", owner="someone")
     reader = reader_of(github)
-    assert [pr["number"] for pr in closed._prs(reader, UNIT)] == [2]
+    assert [pr["number"] for pr in closed._prs(reader, BRANCH)] == [2]
     assert not closed._from(github.view(github.prs[1]), reader, f"sdlc/{UNIT}")
     assert closed._from(github.view(github.prs[2]), reader, f"sdlc/{UNIT}")
 
@@ -327,7 +327,7 @@ def test_listings_spread_over_pages_are_read_in_full(repos):
     ]
     github.comments[5] = [(MAINTAINER, "x")] * 3 + ["<!-- sdlc:closing -->\nClosed"]
     reader = reader_of(github)
-    assert sorted(pr["number"] for pr in closed._prs(reader, UNIT)) == [1, 2, 3, 4, 5]
+    assert sorted(pr["number"] for pr in closed._prs(reader, BRANCH)) == [1, 2, 3, 4, 5]
     assert closed._closer(reader, 5) is None  # the close and its comment are on the last page
 
 

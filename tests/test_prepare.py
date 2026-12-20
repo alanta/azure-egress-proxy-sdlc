@@ -29,6 +29,7 @@ from sdlc import (
     verify,
 )
 from sdlc.dependabot import Response
+from sdlc.prepare import follow as following
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
@@ -269,8 +270,15 @@ def run_whole(
     max_agents=None,
     runs=None,
     cap=None,
+    follow=None,
+    passes=None,
+    progress=None,
+    directory=None,
 ):
-    """A whole run, as `sdlc prepare` makes it, and its record, which must validate."""
+    """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
+    `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
+    pass's, each pass's record, which must validate, added to `passes`. `progress` is the run's
+    reporter, and `directory` its run directory."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -296,17 +304,31 @@ def run_whole(
         agent_runner=runner,
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
         **({"cap_usd": cap} if cap is not None else {}),
+        **({"progress": progress} if progress is not None else {}),
+        directory=directory,
     )
     if runs is not None:
         runs.append(run)
     units: list[dict] = []
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
+    kept: list[dict] = []
+
+    def keep(run, integration, followed=None):
+        found = prepare.record(
+            run, units, integration, scan_path="record.json", prepared_at=AT, follow=followed
+        )
+        assert validate_prepare_record(found) == []
+        kept.append(copy.deepcopy(found))
+
     with checkout(revision, url=str(repo), history=True) as path:
-        integration = prepare.prepare_units(path, run, report=lambda line: None, entries=units)
-    record = prepare.record(run, units, integration, scan_path="record.json", prepared_at=AT)
+        if follow is None:
+            keep(run, prepare.prepare_units(path, run, entries=units))
+        else:
+            following.follow(path, run, units, keep=keep, **follow)
     assert sandboxed == []
-    assert validate_prepare_record(record, prepare.RECORD_VERSION) == []
-    return record
+    if passes is not None:
+        passes += kept
+    return kept[-1]
 
 
 def on_fork(fork_path, branch_name):
@@ -659,10 +681,10 @@ def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
     assert on_fork(fork_path, "sdlc/integration") is None
     # Only a guard found again lets the markers before it stand.
     del guard["rechecked"]
-    [problem] = validate_prepare_record(record, prepare.RECORD_VERSION)
+    [problem] = validate_prepare_record(record)
     assert "pushed, yet nothing may be pushed" in problem
     guard.update(state="passed", problems=[], rechecked=True)
-    assert validate_prepare_record(record, prepare.RECORD_VERSION)
+    assert validate_prepare_record(record)
 
 
 def test_a_guard_setting_is_escalated_once_with_each_problem():
@@ -1802,7 +1824,7 @@ def test_the_same_record_gives_the_same_escalations_and_agent_text_raises_nothin
 
 
 def test_the_modules_evidence_is_bounded_and_names_only_plain_names():
-    from sdlc.prepare_record_v2 import added_modules
+    from sdlc.prepare_record import added_modules
 
     def moved(dependency, name):
         return {"dependency": dependency, "name": name, "file": "f", "from": None, "to": "1"}

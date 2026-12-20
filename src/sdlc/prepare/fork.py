@@ -6,6 +6,7 @@ from typing import Any
 
 from sdlc import (
     branch,
+    ci,
     deliver,
     fork_ci,
     integration_branch,
@@ -47,6 +48,19 @@ from sdlc.prepare_record import (
 )
 from sdlc.subject import SubjectError
 
+# The stages `releasable` checks, in order, are `unit`, `push`, `ci` (the fork's), `dry_run`
+# and `release_ci` (the release PR's CI on the subject); each is `passed`, `pending`,
+# `not_started` (CI with no check runs yet on a tip, or a dispatched dry run GitHub doesn't
+# list yet), `failed`, `unknown` or `not_needed` (a push the fork didn't need, or no unit to
+# release at all). A followed run decides from them (factory-visibility, design decision 2).
+#
+# A stage's state by the record's state of what it checks; a state not listed is the default.
+# A push not attempted is unknown while the guard is, since whether it may push isn't known.
+_PUSH = {"pushed": "passed", "not_needed": "not_needed"}  # else failed
+_CI = {"passed": "passed", "pending": "pending", "failed": "failed"}  # else unknown
+# A dry run not started waits on the stages before it, which say why.
+_DRY_RUN = {"passed": "passed", "pending": "pending", "not_started": "pending", "failed": "failed"}
+
 
 def releasable(
     integration: dict[str, Any], release_ci: dict[str, Any] | None = None
@@ -55,45 +69,110 @@ def releasable(
     CI on that tip complete without a failure, the release dry run on it passed, and no failure
     that blocks the release. Anything pending or unknown makes it not releasable; what it waits
     for, or what blocks it, is said in the order of those conditions. `release_ci` is the release
-    PR's CI on the subject, once it is read: a readable failure there for the same tip counts
-    against it."""
+    PR's CI on the subject, once it is read: only a readable failure there for the same tip
+    counts against it.
+
+    `stages` holds the state of each condition checked, in that order: none after a
+    missing unit or a tip that isn't on the fork. `waits_for` is the text of the stages that keep
+    it unreleasable."""
+    judged = _stages(integration, release_ci)
+    waits = [w for _, said in judged for w in said]
+    return {
+        "value": not waits,
+        "waits_for": [w[:DETAIL_LENGTH] for w in waits],
+        "stages": [stage for stage, _ in judged],
+    }
+
+
+# A stage's state, and what it waits for or what blocks the release.
+_Judged = tuple[dict[str, Any], list[str]]
+
+
+def _stages(integration: dict[str, Any], release_ci: dict[str, Any] | None) -> list[_Judged]:
     if not any(g["unit"] != integration_branch.NAME for g in integration["groups"]):
-        return {"value": False, "waits_for": [WAITS_UNIT]}
+        return [_stage("unit", "not_needed", [WAITS_UNIT])]
     tip, push = integration["tip"], integration["push"]
-    if push["state"] not in ("pushed", "not_needed"):
+    stages = [_stage("unit", "passed")]
+    pushed = _PUSH.get(push["state"], "failed")
+    if push["state"] == "not_attempted" and integration.get("guard", {}).get("state") == "unknown":
+        pushed = "unknown"
+    if pushed not in ("passed", "not_needed"):
         said = push["state"].replace("_", " ")
-        return {"value": False, "waits_for": [WAITS_PUSH.format(push=said)]}
-    waits: list[str] = []
-    ci_record = integration.get("ci")
+        return [*stages, _stage("push", pushed, [WAITS_PUSH.format(push=said)])]
+    stages += [
+        _stage("push", pushed),
+        _fork_ci_stage(integration),
+        _dry_run_stage(integration["dry_run"], tip),
+    ]
+    if release_ci is not None and release_ci["head"] == tip:
+        readable = [c["name"] for c in release_ci.get("failed_checks", []) if c["readable"]]
+        waits = [WAITS_RELEASE_CI.format(checks=", ".join(readable))] if readable else []
+        # An unreadable failure is the maintainer's to judge: it fails the stage, not the gate.
+        stages.append(({"stage": "release_ci"} | ci_stage(release_ci), waits))
+    return stages
+
+
+def _stage(stage: str, state: str, waits: list[str] | None = None) -> _Judged:
+    return {"stage": stage, "state": state}, waits or []
+
+
+def ci_stage(ci_record: dict[str, Any]) -> dict[str, Any]:
+    """The stage state of a commit's CI as read (`ci.read`): `not_started` when it has no check
+    runs and nothing runs or awaits approval, and `awaiting_approval` when GitHub holds it for
+    the maintainer."""
+    if ci.not_started(ci_record):
+        return {"state": "not_started"}
+    found: dict[str, Any] = {"state": _CI.get(ci_record["state"], "unknown")}
+    if ci_record.get("awaiting_approval"):
+        found["awaiting_approval"] = True
+    return found
+
+
+def _fork_ci_stage(integration: dict[str, Any]) -> _Judged:
+    """The fork's CI on the tip. Not read on it, it is pending when the tip or sdlc/base was
+    pushed this run, so that CI runs on it again, and unknown otherwise. A check that failed
+    on the scanned commit too blocks the release, and fails the stage."""
+    tip, ci_record = integration["tip"], integration.get("ci")
     if ci_record is None or ci_record["head"] != tip:
-        waits.append(WAITS_CI.format(state="not read on it yet"))
-    else:
-        waits += [
-            f"{fork_ci.blocking_text(name)}, and blocks the release"
-            for name in fork_ci.blocking(ci_record)
-        ]
-        if ci_record["state"] == "failed":
-            others = [c["name"] for c in ci_record["failed_checks"] if c["base"] != "pre_existing"]
-            if others:
-                waits.append(WAITS_FAILED.format(checks=", ".join(others)))
-        elif ci_record["state"] != "passed":
-            reason = f": {ci_record['reason']}" if ci_record.get("reason") else ""
-            waits.append(WAITS_CI.format(state=ci_record["state"] + reason))
-    dry = integration["dry_run"]
+        moved = "pushed" in (
+            integration["push"]["state"],
+            integration.get("base_branch", {}).get("state"),
+        )
+        waits = [WAITS_CI.format(state="not read on it yet")]
+        return _stage("ci", "pending" if moved else "unknown", waits)
+    waits = [
+        f"{fork_ci.blocking_text(name)}, and blocks the release"
+        for name in fork_ci.blocking(ci_record)
+    ]
+    if ci_record["state"] == "failed":
+        others = [c["name"] for c in ci_record["failed_checks"] if c["base"] != "pre_existing"]
+        if others:
+            waits.append(WAITS_FAILED.format(checks=", ".join(others)))
+    elif ci_record["state"] != "passed":
+        reason = f": {ci_record['reason']}" if ci_record.get("reason") else ""
+        waits.append(WAITS_CI.format(state=ci_record["state"] + reason))
+    return {"stage": "ci"} | ci_stage(ci_record), waits
+
+
+def _dry_run_stage(dry: dict[str, Any], tip: str) -> _Judged:
+    """The release dry run on the tip: passed only on the tip, having built something; not
+    started while GitHub lists no run of the one this run dispatched."""
+    if dry["state"] == "pending" and dry["dispatched"] and "run" not in dry:
+        return _stage("dry_run", "not_started", [WAITS_DRY_RUN.format(state="pending")])
     if dry["state"] != "passed":
         said = dry["state"].replace("_", " ")
         if dry.get("reason"):
             said += f": {dry['reason']}"
-        waits.append(WAITS_DRY_RUN.format(state=said))
-    elif dry.get("head") != tip:
-        waits.append(WAITS_DRY_RUN.format(state="passed on another commit"))
-    elif not dry["outputs"]:
-        waits.append(WAITS_DRY_RUN.format(state="passed, naming nothing it built"))
-    if release_ci is not None and release_ci["head"] == tip:
-        readable = [c["name"] for c in release_ci.get("failed_checks", []) if c["readable"]]
-        if readable:
-            waits.append(WAITS_RELEASE_CI.format(checks=", ".join(readable)))
-    return {"value": not waits, "waits_for": [w[:DETAIL_LENGTH] for w in waits]}
+        state = _DRY_RUN.get(dry["state"], "unknown")
+        return _stage("dry_run", state, [WAITS_DRY_RUN.format(state=said)])
+    if dry.get("head") != tip:
+        return _stage(
+            "dry_run", "unknown", [WAITS_DRY_RUN.format(state="passed on another commit")]
+        )
+    if not dry["outputs"]:
+        said = "passed, naming nothing it built"
+        return _stage("dry_run", "unknown", [WAITS_DRY_RUN.format(state=said)])
+    return _stage("dry_run", "passed")
 
 
 def _found(
@@ -213,6 +292,7 @@ def _on_fork(
         # The tip's CI ran against another base: it runs again, and the next run judges it.
         return {"fork_pr": _fork_pr(run, renew=True), "dry_run": _not_started(BASE_MOVED)}, []
     found: dict[str, Any] = {"fork_pr": _fork_pr(run)}
+    run.progress("reading CI on the fork")
     read, check_runs, runs = fork_ci.read_ci(run.fork.repository, tip, run.read_token, get=run.get)
     found["ci"] = _classified(run, read)
     found["dry_run"] = _dry_run(checkout, run, tip, found["ci"], runs)
@@ -233,8 +313,11 @@ def _classified(run: Run, read: dict[str, Any]) -> dict[str, Any]:
     return fork_ci.classify(read, base)
 
 
-def _release_ci(run: Run, found: Any, integration: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The release PR's CI on the subject, by commit, read with the read-only token and
+def _release_ci(
+    run: Run, found: Any, integration: dict[str, Any]
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """The open release PR's head, None when none is open or its head isn't known, and the
+    release PR's CI on the subject, by commit, read with the read-only token and
     classified against the scanned commit's CI like the integration's (decision 9): on the
     open release PR's head, and on the integration's tip when that tip is releasable without it
     and may be pushed to the PR, since check runs belong to a commit and the tip may have some
@@ -247,7 +330,7 @@ def _release_ci(run: Run, found: Any, integration: dict[str, Any]) -> dict[str, 
     tip = integration["tip"]
     if not isinstance(found, deliver.DeliveryError) and integration["releasable"]["value"]:
         heads.append(tip)
-    return {h: _subject_ci(run, h) for h in dict.fromkeys(heads)}
+    return {h: _subject_ci(run, h) for h in dict.fromkeys(heads)}, head
 
 
 def _subject_ci(run: Run, head: str) -> dict[str, Any]:
@@ -301,7 +384,10 @@ def _dry_run(
     else, once CI passed, dispatched now, once, as a snapshot without a tag, after the fork's
     branch is read again to be the tip."""
     unknown = {"state": "unknown", "head": tip, "dispatched": False, "outputs": []}
+    pending = {"state": "pending", "head": tip, "dispatched": True, "outputs": []}
     found = fork_ci.release_run(runs, integration_branch.BRANCH)
+    if found is None and tip in run.dispatched:
+        return pending  # an earlier pass dispatched it; GitHub doesn't list it yet
     if found is None:
         if ci_record["state"] != "passed":
             return _not_started(CI_NOT_PASSED.format(state=ci_record["state"]))
@@ -314,7 +400,8 @@ def _dry_run(
             run.dispatch_dry_run()
         except deliver.DeliveryError as error:
             return unknown | {"reason": _detail(DRY_RUN_UNDISPATCHED.format(error=error), run)}
-        return {"state": "pending", "head": tip, "dispatched": True, "outputs": []}
+        run.dispatched.add(tip)
+        return pending
     state = fork_ci.state_of(found)
     dry = {"state": state, "head": tip, "dispatched": False, "run": found.url, "outputs": []}
     if state == "unknown":

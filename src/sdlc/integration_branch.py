@@ -324,7 +324,7 @@ def parse(text: str) -> dict[str, Any]:
 
 @cache
 def _validator(definition: str) -> Draft202012Validator:
-    record = schema("2")
+    record = schema()
     return Draft202012Validator(
         {"$schema": record["$schema"], "$defs": record["$defs"], "$ref": f"#/$defs/{definition}"}
     )

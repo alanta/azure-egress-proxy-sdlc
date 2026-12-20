@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.v2.json",
-  "title": "Prepare record, version 2",
-  "description": "What one prepare run did: each selected unit's position and outcome, the integration branch on the fork with its CI, repair, search and dry run, whether it is releasable, the release PR, what needs the maintainer, and the run's agent spending. It references the scan record rather than copying it. Every state is explicit: a result that couldn't be read is unknown, never passed or pending.",
+  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/prepare-record.json",
+  "title": "Prepare record",
+  "description": "What one prepare run did: each selected unit's position and outcome, the integration branch on the fork with its CI, repair, search and dry run, whether it is releasable, the release PR, what needs the maintainer, the run's agent spending, how a followed run went, and the issues that tell the maintainer where things stand. It references the scan record rather than copying it. Every state is explicit: a result that couldn't be read is unknown, never passed or pending.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,7 +22,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "2"
+      "const": "3"
     },
     "scan": {
       "type": "object",
@@ -304,6 +304,307 @@
           }
         }
       }
+    },
+    "follow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pass",
+        "seconds",
+        "spent_usd",
+        "cap_usd"
+      ],
+      "description": "One pass of a followed run (--follow): present only when it followed. Each pass has its own record, prepare.pass-<pass>.json, and the last is also prepare.json.",
+      "properties": {
+        "pass": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The pass's number, from 1; the records of the earlier ones are prepare.pass-<n>.json."
+        },
+        "stop": {
+          "enum": [
+            "release_pr",
+            "unexpected",
+            "failed",
+            "unknown",
+            "time_limit",
+            "nothing_to_release"
+          ],
+          "description": "release_pr: the release PR was opened, updated or kept and its CI on the subject is known or awaits approval. unexpected: an unexpected error stopped a unit or the release PR. failed, unknown: a stage failed or couldn't be read; a release PR that couldn't be read, pushed or opened fails on release_ci. time_limit: --follow-timeout passed with a stage still waiting. nothing_to_release: nothing waits and there is no release PR."
+        },
+        "stage": {
+          "$ref": "#/$defs/stage/properties/stage",
+          "description": "The stage the run stopped on, or, without stop, the stage the next pass waits for."
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds from the first pass's start to the end of this one."
+        },
+        "spent_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "What the run had spent on the agent by the end of this pass, all passes together; null when a step's cost couldn't be read. This record's spending is this pass's own."
+        },
+        "cap_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The run's cap on agent spending, over all its passes."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "stop"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "stop"
+            ],
+            "properties": {
+              "stop": {
+                "enum": [
+                  "failed",
+                  "unknown",
+                  "time_limit"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "stop"
+            ],
+            "properties": {
+              "stop": {
+                "const": "release_pr"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ],
+            "properties": {
+              "stage": {
+                "const": "release_ci"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "stop"
+            ],
+            "properties": {
+              "stop": {
+                "enum": [
+                  "unexpected",
+                  "nothing_to_release"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "stage"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status_issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "The status issue on the subject the machine account keeps current (factory-visibility, design decision 7).",
+      "properties": {
+        "state": {
+          "enum": [
+            "opened",
+            "updated",
+            "unchanged",
+            "left_closed",
+            "skipped",
+            "not_done",
+            "failed"
+          ]
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "opened",
+                  "updated",
+                  "unchanged",
+                  "left_closed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "issue"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "skipped",
+                  "not_done"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "issue"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "needs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "needs"
+      ],
+      "description": "The issues on the fork that tell the maintainer about each new need that blocks until they act (factory-visibility, design decision 8).",
+      "properties": {
+        "state": {
+          "enum": [
+            "done",
+            "not_done",
+            "failed",
+            "skipped"
+          ]
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/need"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "not_done",
+                  "skipped"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "needs": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "$defs": {
@@ -657,6 +958,23 @@
               "type": "number",
               "exclusiveMinimum": 0,
               "description": "The budget the step was given (Claude Code's --max-budget-usd): the smaller of the step budget and what was left of the run's cap. Only for a step this run took."
+            },
+            "log": {
+              "type": "string",
+              "pattern": "^logs/(?!.*\\.\\.)[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}\\.log$",
+              "description": "The agent's readable console log, relative to the run directory. Never published: it holds the agent's text and the subject's output. Only for a step this run took."
+            },
+            "tool_calls": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+              },
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxProperties": 200,
+              "description": "How many tool calls the agent made, by tool name; a name outside the pattern counts as other. It decides nothing. Only for a step this run took."
             }
           },
           "allOf": [
@@ -677,6 +995,31 @@
                 "not": {
                   "required": [
                     "budget_usd"
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "this_run": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "log"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "tool_calls"
+                      ]
+                    }
                   ]
                 }
               }
@@ -2975,7 +3318,8 @@
       "additionalProperties": false,
       "required": [
         "value",
-        "waits_for"
+        "waits_for",
+        "stages"
       ],
       "properties": {
         "value": {
@@ -2989,6 +3333,15 @@
             "maxLength": 1000
           },
           "description": "When it isn't releasable: what it waits for, or what blocks it."
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stage"
+          },
+          "minItems": 1,
+          "maxItems": 5,
+          "description": "Each condition checked, in order; none after a missing unit or a tip that isn't on the fork."
         }
       },
       "allOf": [
@@ -3506,12 +3859,12 @@
         "minimum_usd",
         "spent_usd"
       ],
-      "description": "The run's agent spending and its limits.",
+      "description": "The agent spending of the run, or of this pass of a followed run, and its limits.",
       "properties": {
         "cap_usd": {
           "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "--agent-cap-usd."
+          "minimum": 0,
+          "description": "--agent-cap-usd; for a pass of a followed run, what its earlier passes left of the run's cap, 0 once their cost is unknown."
         },
         "step_usd": {
           "type": "number",
@@ -3529,7 +3882,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "The sum of the cost of this run's agent steps; null when a step's cost couldn't be read."
+          "description": "The sum of the cost of this run's (or this pass's) agent steps; null when a step's cost couldn't be read."
         },
         "reason": {
           "type": "string",
@@ -3610,6 +3963,82 @@
               }
             }
           }
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "state"
+      ],
+      "description": "One condition of releasability as the run judged it, which a followed run decides from (factory-visibility, design decision 2).",
+      "properties": {
+        "stage": {
+          "enum": [
+            "unit",
+            "push",
+            "ci",
+            "dry_run",
+            "release_ci"
+          ],
+          "description": "unit: a unit on the integration. push: its tip on the fork. ci: the fork's CI on the tip. dry_run: the release dry run on the tip. release_ci: the release PR's CI on the subject, on the tip."
+        },
+        "state": {
+          "enum": [
+            "passed",
+            "pending",
+            "not_started",
+            "failed",
+            "unknown",
+            "not_needed"
+          ],
+          "description": "not_started: CI with no check runs yet on the tip, or a dry run this run dispatched that GitHub doesn't list yet. not_needed: a push the fork didn't need, or no unit to release."
+        },
+        "awaiting_approval": {
+          "const": true,
+          "description": "GitHub holds the CI's workflow runs until the maintainer approves them. Present only when so."
+        }
+      }
+    },
+    "need": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "category",
+        "issue",
+        "action"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "sha256 of the need's category and what it concerns, enumerated fields only."
+        },
+        "category": {
+          "enum": [
+            "supply_chain",
+            "permissions",
+            "review",
+            "spending",
+            "approval"
+          ],
+          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval."
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "enum": [
+            "opened",
+            "open",
+            "closed_by_maintainer",
+            "closed"
+          ],
+          "description": "opened: this run opened its issue. open: it was open already. closed_by_maintainer: the maintainer closed it; it isn't opened again. closed: the need is gone and the factory closed its issue."
         }
       }
     }

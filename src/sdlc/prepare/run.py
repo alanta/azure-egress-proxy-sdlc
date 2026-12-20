@@ -18,6 +18,7 @@ from sdlc import (
     verify,
     verify_policy,
 )
+from sdlc.agent_log import AgentLog
 from sdlc.branch import _ok, canonical_reasons
 from sdlc.dependabot import get as http_get
 from sdlc.prepare.reasons import (
@@ -39,7 +40,29 @@ from sdlc.prepare_record import (
     TARGET_FIELDS,
     canonical_targets,
 )
+from sdlc.progress import Progress
 from sdlc.subject import _git, github_url
+
+
+@dataclass
+class Pass:
+    """What one pass of a run reads from GitHub and does with the release PR (factory-visibility,
+    design decision 3). A run makes one pass; a followed run makes several, each starting with a
+    new `Pass`, so that each confirms the fork and its guard again. Each pass has its own record
+    (`prepare.records`), whose spending is the pass's own."""
+
+    # What the run had spent on the agent when the pass started, None once a step's cost
+    # couldn't be read: what is left of the cap is the pass's cap.
+    spent_before: float | None = 0.0
+
+    # What the pass did with the release PR, once the integration was judged.
+    release_pr: dict[str, Any] | None = None
+    verified: deliver.Fork | deliver.DeliveryError | None = None
+    # The machine account's name and noreply email, read with the guard; None until it is read.
+    identity: tuple[str, str] | None = None
+    guard: dict[str, Any] | None = None
+    # The state of each workflow the fork lists, by path, as the guard last read it whole.
+    workflows: dict[str, Any] | None = None
 
 
 @dataclass
@@ -78,16 +101,17 @@ class Run:
     spent: float | None = 0.0
     # The tools of the images this run used, by name and image.
     tools: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
-    # The units an error nothing here expected stopped, which makes the run fail.
+    # The tips this run dispatched the dry run on, in any pass: GitHub may not list the
+    # dispatched run yet when the next pass reads it.
+    dispatched: set[str] = field(default_factory=set)
+    # The units an error nothing here expected stopped, in any pass, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
-    # What the run did with the release PR, once the integration was judged.
-    release_pr: dict[str, Any] | None = None
-    _verified: deliver.Fork | deliver.DeliveryError | None = field(default=None, repr=False)
-    # The machine account's name and noreply email, read with the guard; None until it is read.
-    _identity: tuple[str, str] | None = field(default=None, repr=False)
-    _guard: dict[str, Any] | None = field(default=None, repr=False)
-    # The state of each workflow the fork lists, by path, as the guard last read it whole.
-    _workflows: dict[str, Any] | None = field(default=None, repr=False)
+    # What the current pass has read; a followed run starts each pass with a new one.
+    this_pass: Pass = field(default_factory=Pass)
+    # Where each step is reported as it starts; nowhere by default.
+    progress: Progress = field(default_factory=Progress)
+    # The run directory, where the agent's logs go; none without one.
+    directory: Path | None = None
     # The inventory of each commit changes are built on, by commit, made once.
     _base_inventories: dict[str, check.Inventory] = field(default_factory=dict, repr=False)
     # Each go.mod read for the check, by module and version, read once.
@@ -99,7 +123,7 @@ class Run:
         the guard has read it (`deliver.identity`), so that GitHub attributes what the run
         pushes to it. Until then, or when it can't be read, the guard isn't met and nothing is
         pushed, so a commit made meanwhile carries the system's local identity."""
-        return self._identity or branch.IDENTITY
+        return self.this_pass.identity or branch.IDENTITY
 
     def tokens(self) -> tuple[str, ...]:
         return tuple(t for t in (self.machine_token, self.read_token, self.claude_token) if t)
@@ -118,12 +142,25 @@ class Run:
         workspace: Path,
         command: list[str],
         token: str,
-        settings: dict[str, str] | None = None,
+        settings: dict[str, str],
+        log: AgentLog,
     ) -> agent.Ran:
         """The agent's runner, counting the unit as given to the agent once it is called: a
         unit refused before then, such as for its prompt or a missing token, isn't."""
         self.given += 1
-        return self.agent_runner(workspace, command, token, settings or {})
+        return self.agent_runner(workspace, command, token, settings, log)
+
+    def start_agent(self, unit: str, role: str, what: str) -> AgentLog | None:
+        """The log of the agent's run for a unit in a role (`apply`, `repair` or
+        `integration-repair`), in the run directory, reporting `what` the agent does with the
+        log's path: None without a run directory, and the stream is read for its result and
+        tool calls only."""
+        if self.directory is None:
+            self.progress(what, unit)
+            return None
+        log = AgentLog.in_run(self.directory, unit, role)
+        self.progress(f"{what}; log {log.relative}", unit)
+        return log
 
     def closed_reader(self) -> closed.Reader:
         return closed.Reader(
@@ -174,47 +211,50 @@ class Run:
         self.tools.setdefault((name, image), {"name": name, "version": version, "image": image})
 
     def verified_fork(self) -> deliver.Fork:
-        """The fork as GitHub confirms it, asked once per run. Raises DeliveryError."""
-        if self._verified is None:
+        """The fork as GitHub confirms it, asked once per pass. Raises DeliveryError."""
+        this = self.this_pass
+        if this.verified is None:
             try:
-                self._verified = deliver.verify(self.fork, self.machine_token, send=self.send)
+                this.verified = deliver.verify(self.fork, self.machine_token, send=self.send)
             except deliver.DeliveryError as error:
-                self._verified = error
-        if isinstance(self._verified, deliver.DeliveryError):
-            raise self._verified
-        return self._verified
+                this.verified = error
+        if isinstance(this.verified, deliver.DeliveryError):
+            raise this.verified
+        return this.verified
 
     def guard(self, checkout: Path | None = None, commit: str | None = None) -> dict[str, Any]:
-        """The fork's guard as the record holds it, checked once per run, before anything is
-        pushed: the fork is the machine account's fork of the subject, its settings meet the
+        """The fork's guard as the record holds it, checked once per pass, before anything
+        is pushed: the fork is the machine account's fork of the subject, its settings meet the
         guard (`fork_guard`), and, given a checkout, none of `commit`'s workflow files would
         run on the fork (`fork_guard.pushed`): a marker is that commit's tree, and `[skip ci]`
         doesn't stop every trigger. A setting that can't be read is never taken as met."""
-        if self._guard is None:
+        if self.this_pass.guard is None:
             workflows: dict[str, Any] = {}
 
             def first() -> list[fork_guard.Problem]:
                 problems = fork_guard.check(
                     self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
                 )
-                self._workflows = dict(workflows) if not problems else None
+                self.this_pass.workflows = dict(workflows) if not problems else None
                 problems += self._read_identity()
                 if problems or checkout is None or commit is None:
                     return problems
                 return fork_guard.pushed(checkout, commit, workflows)
 
             problems = self._problems(first)
-            self._guard = {
+            self.this_pass.guard = {
                 "state": fork_guard.state(problems),
                 "problems": [p.record() for p in problems],
             }
-        return self._guard
+        return self.this_pass.guard
 
     def _read_identity(self) -> list[fork_guard.Problem]:
         """Read the commit identity (`deliver.identity`): a problem of the guard when it can't
         be read, since nothing the run commits could then be pushed as the machine account's."""
         try:
-            self._identity = deliver.identity(self.fork, self.machine_token, send=self.send)
+            self.this_pass.identity = deliver.identity(
+                self.fork, self.machine_token, send=self.send
+            )
         except deliver.DeliveryError as error:
             detail = deliver.redact(str(error), *self.tokens())[:DETAIL_LENGTH] or "unknown"
             known = isinstance(error, deliver.WrongAccount)
@@ -234,7 +274,7 @@ class Run:
             problems = fork_guard.check(
                 self.verified_fork(), self.machine_token, send=self.send, workflows=workflows
             )
-            self._workflows = dict(workflows) if not problems else None
+            self.this_pass.workflows = dict(workflows) if not problems else None
             # The tip's workflows are judged by the fork's listing, once it was read whole.
             return problems or fork_guard.pushed(checkout, tip, workflows)
 
@@ -267,6 +307,7 @@ class Run:
         if not self.may_push():
             raise deliver.PushRefused("the fork's guard isn't met")
         fork = self.verified_fork()
+        self.progress(f"pushing {branch}")
         deliver.push_branch(checkout, fork, branch, head, lease, self.machine_token)
 
     def open_fork_pr(self, ref: str, *, renew: bool = False) -> tuple[dict[str, Any], str]:
@@ -286,6 +327,7 @@ class Run:
         the guard is met. Raises DeliveryError, and PushRefused when the guard isn't met."""
         if not self.may_push():
             raise deliver.PushRefused("the fork's guard isn't met")
+        self.progress("dispatching the release dry run")
         deliver.dispatch(
             self.verified_fork(),
             RELEASE_WORKFLOW,
@@ -305,7 +347,7 @@ class Run:
             return _detail(f"the fork couldn't be confirmed: {error}", self)
         if default != self.base:
             return DEFAULT_BRANCH.format(default=default, base=self.base)
-        state = (self._workflows or {}).get(fork_ci.RELEASE)
+        state = (self.this_pass.workflows or {}).get(fork_ci.RELEASE)
         if state != "active":
             return RELEASE_INACTIVE.format(state=state or "not listed")
         return None

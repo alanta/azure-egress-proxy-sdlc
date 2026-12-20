@@ -46,7 +46,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import files
@@ -139,6 +139,14 @@ URL = re.compile(r"(?i)http://([^/@?#\s]+)(?:[/?#]|$)")
 
 # How much of a failed build's output its traceback shows: enough for apt's `E:` lines.
 TAIL_LINES = 30
+
+# The longest line a sink is given; a longer one is skipped, never held whole.
+LINE_BYTES = 1 << 20
+
+# Takes each line of a container's output as it comes: the stream, `stdout` or `stderr`, and
+# the line without its line break, decoded with errors replaced; None for a line longer than
+# LINE_BYTES, which was skipped. It is called from one thread per stream.
+Sink = Callable[[str, str | None], None]
 
 
 class SandboxError(Exception):
@@ -567,13 +575,15 @@ class Sandbox:
         settings: dict[str, str] | None = None,
         directory: str = ".",
         home: str | None = None,
+        sink: Sink | None = None,
     ) -> Result:
         """Run a command in a fresh agent container on the workspace, and return what it did.
 
         With `token` None, as for verification, the container gets no credential at all.
         `settings` are plain values the code chose, such as `GOTOOLCHAIN`. A non-zero exit is
         a result, not an error; a container that couldn't run or ran out of time is a
-        SandboxError, which carries none of the container's output.
+        SandboxError, which carries none of the container's output. With `sink`, each line of
+        the container's output is handed to it, redacted, as it comes (`Sink`).
         """
         if self.agent is None or not self.proxy_url:
             raise SandboxError("the sandbox isn't started")
@@ -602,7 +612,13 @@ class Sandbox:
             home=home,
         )
         self._created.append(("container", name))
-        returncode, out, err = _bounded_run(args, runtime_env(dict(os.environ), token), timeout)
+
+        def redacted(stream: str, line: str | None) -> None:
+            if sink is not None:
+                sink(stream, None if line is None else redact(line, self._secrets))
+
+        env = runtime_env(dict(os.environ), token)
+        returncode, out, err = _bounded_run(args, env, timeout, redacted if sink else None)
         if returncode is None:
             # Its output isn't kept: it isn't redacted.
             if not self._remove(name):
@@ -783,10 +799,11 @@ OUTPUT_BYTES = 5 * 1024 * 1024
 
 
 def _bounded_run(
-    args: list[str], env: dict[str, str], timeout: float | None
+    args: list[str], env: dict[str, str], timeout: float | None, sink: Sink | None = None
 ) -> tuple[int | None, str, str]:
     """Run the runtime's command: its exit code, None when it ran out of time, and the last
-    OUTPUT_BYTES of its stdout and stderr, decoded with errors replaced."""
+    OUTPUT_BYTES of its stdout and stderr, decoded with errors replaced. With `sink`, each line
+    is handed to it as it is read."""
     try:
         process = subprocess.Popen(  # noqa: S603 - fixed command; values are data
             args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
@@ -797,10 +814,22 @@ def _bounded_run(
 
     def drain(name: str, stream: IO[bytes]) -> None:
         tail = bytearray()
-        while chunk := stream.read(65536):
+        skipping = False  # the rest of a line too long for the sink
+        sinking = sink is not None  # until the sink fails: the stream is still read to its end
+        while chunk := (stream.readline(LINE_BYTES + 1) if sink else stream.read(65536)):
             tail += chunk
             if len(tail) > 2 * OUTPUT_BYTES:
                 del tail[:-OUTPUT_BYTES]
+            if not sinking or sink is None:
+                continue
+            whole = chunk.endswith(b"\n")
+            try:
+                if not skipping:
+                    line = chunk.removesuffix(b"\n").decode("utf-8", errors="replace")
+                    sink(name, line if whole or len(chunk) <= LINE_BYTES else None)
+            except Exception:  # a sink that fails must not stop the draining
+                sinking = False
+            skipping = not whole and (skipping or len(chunk) > LINE_BYTES)
         kept[name] = bytes(tail[-OUTPUT_BYTES:])
 
     assert process.stdout is not None and process.stderr is not None  # noqa: S101 - PIPEs

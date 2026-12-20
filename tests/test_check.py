@@ -867,8 +867,7 @@ A_TARGET = [target(A, "1.0.0", "1.1.0")]
 
 
 def valid(result):
-    # The check is the version 2 record's; version 1's flow converts it (prepare._check).
-    validator = Draft202012Validator({"$ref": "#/$defs/check", "$defs": schema("2")["$defs"]})
+    validator = Draft202012Validator({"$ref": "#/$defs/check", "$defs": schema()["$defs"]})
     return [e.message for e in validator.iter_errors(result)]
 
 
@@ -2238,7 +2237,7 @@ def test_a_target_gos_version_selection_raised_is_accepted_and_listed():
             "required_by": {"dependency": X_NET, "version": "v0.64.0"},
         }
     ]
-    validator = Draft202012Validator(schema("2")["$defs"]["check"]["properties"]["raised_targets"])
+    validator = Draft202012Validator(schema()["$defs"]["check"]["properties"]["raised_targets"])
     assert list(validator.iter_errors(raised)) == []
 
 

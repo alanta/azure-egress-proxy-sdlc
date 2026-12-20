@@ -12,27 +12,31 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 ## Prepare: `sdlc prepare`
 
 - `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it.
-- `prepare/run` — `Run`, what a run works with (fork, tokens, budget, identity), and `_State`, the integration as it is built.
+- `prepare/follow` — `--follow`: the pass made again while a stage waits on GitHub, and `decide`, whether to stop after a pass.
+- `progress` — the run's progress lines on standard error and in `progress.log` (`Progress`, a field of `Run`), and `safe`, which every line shown or kept passes: tokens redacted, escapes and control characters removed.
+- `prepare/run` — `Run`, what a run works with (fork, tokens, budget, progress), `Pass`, what one pass of it reads (the fork, its guard, the identity, the release PR), and `_State`, the integration as it is built.
 - `prepare/reasons` — outcomes, reasons and limits.
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
-- `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
+- `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `agent_log` (the agent's stream: its result line, its readable log in `logs/`, its tool calls; `Run.start_agent` names the log), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
 - `integration_branch` — `sdlc/integration`: trailers, reading it back as groups, stamping, and `reusable`, whether a found group may be reused. `branch` — a step's trailers. `marker` — the marker on `sdlc/<unit>`.
-- `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable`. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
+- `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable` with the state of each stage. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
-- `prepare/records`, `prepare_record`, `prepare_record_v2`, `prepare_report` — the prepare record, its validators and its report.
+- `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record, and an issue on the fork for each, mentioning the maintainer. `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
+- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's), and its report. `prepare_record` — the record's one validator, `validate_prepare_record`, of `schemas/prepare-record.json`: the checks a schema can't express, and what the builder shares with it (the diff policy, CI states, step order, `added_modules`, `agent_steps`).
 
 ## For X, read Y
 
 - Whether a found group is kept, carried or built again: `prepare/run.py` (`_State.keepable`, `carriable`) and `integration_branch.reusable`.
 - Commit identity: `prepare/run.py` (`Run.identity`), `subject.commit_as`, and `branch.IDENTITY` for the placeholder.
 - What may be pushed, and where: `deliver.guard`, `fork_guard`.
-- Why the integration isn't releasable: `prepare/fork.py` (`releasable`).
+- Why the integration isn't releasable, and the state of each stage: `prepare/fork.py` (`releasable`, `ci_stage`).
+- Why a followed run stopped or waits: `prepare/follow.py` (`decide`).
 - Spending and the agent's budget: `prepare/run.py` (`Run.spend`, `counted_runner`) and `prepare/reasons.py`.
-- A field of the prepare record: `src/sdlc/schemas/prepare-record.v2.json`, then `prepare/records.py` and `prepare_record_v2.py`.
+- A field of the prepare record: `src/sdlc/schemas/prepare-record.json`, then `prepare/records.py` and `prepare_record.py`.
 
 ## Design citations
 

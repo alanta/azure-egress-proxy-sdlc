@@ -1,27 +1,42 @@
-"""The prepare record of a run: units, integration, escalations, spending and tools."""
+"""The prepare record of a run: units, integration, escalations, spending and tools; and
+writing it, validated, with its report."""
 
+import json
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sdlc import (
-    verify_policy,
-)
+from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
+from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_report import pass_name, render
 from sdlc.report import count as counted
 
 
 def spending(run: Run) -> dict[str, Any]:
-    """The record's spending: the run's limits and what its agent steps cost."""
-    spent: dict[str, Any] = {
-        "cap_usd": run.cap_usd,
+    """The record's spending: the pass's limits and what its agent steps cost. A run makes one
+    pass, which has the run's cap; a pass of a followed run has what the run's earlier passes
+    left of it, nothing once their cost is unknown, since no step starts then."""
+    before = run.this_pass.spent_before
+    cap = 0.0 if before is None else max(0.0, run.cap_usd - before)
+    if before is None:
+        spent: float | None = 0.0
+    else:
+        spent = None if run.spent is None else run.spent - before
+    found: dict[str, Any] = {
+        # Unrounded, as `Run.budget` takes it, so each step's budget holds against it.
+        "cap_usd": cap,
         "step_usd": run.step_usd,
         "minimum_usd": MINIMUM_USD,
-        "spent_usd": None if run.spent is None else round(run.spent, 6),
+        "spent_usd": None if spent is None else round(spent, 6),
     }
-    if run.spent is None:
-        spent["reason"] = "the cost of an agent step couldn't be read"
-    return spent
+    if spent is None:
+        found["reason"] = "the cost of an agent step couldn't be read"
+    return found
 
 
 def escalations(units: list[dict[str, Any]], guard: dict[str, Any]) -> list[dict[str, Any]]:
@@ -100,11 +115,13 @@ def record(
     scan_path: str,
     prepared_at: str,
     date_source: str = "scan",
+    follow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The prepare record of a run that built `integration` from `units`. `date_source` says
-    whether selection was made for the scan's date or for `--date`."""
+    whether selection was made for the scan's date or for `--date`; `follow` is how a followed
+    run went."""
     scan = run.scan
-    return {
+    prepared = {
         "schema_version": RECORD_VERSION,
         "scan": {"path": scan_path, "commit": scan["subject"]["commit"]},
         "subject": {"repository": run.fork.subject},
@@ -115,18 +132,20 @@ def record(
         "verification_policy": policy_source(run.verification_policy),
         "units": units,
         "integration": integration,
-        "release_pr": run.release_pr
+        "release_pr": run.this_pass.release_pr
         or {"action": "none", "reason": "This run didn't get as far as the release PR."},
         "escalations": escalations(units, integration["guard"]),
         "spending": spending(run),
     }
+    return prepared | ({"follow": follow} if follow is not None else {})
 
 
 def _fork_record(run: Run) -> dict[str, Any]:
     """The fork as the record lists it, with the commit identity once the guard read it."""
     fork: dict[str, Any] = {"account": run.fork.account, "repository": run.fork.repository}
-    if run._identity is not None:
-        fork["commit_identity"] = {"name": run._identity[0], "email": run._identity[1]}
+    identity = run.this_pass.identity
+    if identity is not None:
+        fork["commit_identity"] = {"name": identity[0], "email": identity[1]}
     return fork
 
 
@@ -137,3 +156,94 @@ def policy_source(policy: verify_policy.VerifyPolicy) -> dict[str, str]:
     if source.get("source") == "trial" and Path(source["path"]).is_absolute():
         source["path"] = Path(source["path"]).name
     return source
+
+
+def write(
+    prepared: dict[str, Any],
+    record_path: Path,
+    name: str = "prepare",
+    say: Callable[[str], None] = print,
+) -> bool:
+    """Validate the prepare record and write it as `<name>.json`, with its report as
+    `<name>.md`, next to the scan's record at `record_path`, saying where with `say`, standard
+    output by default; or say why not on standard error, keeping an invalid record as
+    `<name>.invalid.json` for whoever looks into it. Whether it was written."""
+    problems = validate_prepare_record(prepared)
+    if problems:
+        print("error: the prepare record fails its schema:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        kept = record_path.with_name(f"{name}.invalid.json")
+        try:
+            kept.write_text(json.dumps(prepared, indent=2) + "\n")
+            print(f"the invalid prepare record is kept as {kept}", file=sys.stderr)
+        except OSError as error:
+            print(f"the invalid prepare record couldn't be kept either: {error}", file=sys.stderr)
+        return False
+    json_path = record_path.with_name(f"{name}.json")
+    report_path = record_path.with_name(f"{name}.md")
+    try:
+        json_path.write_text(json.dumps(prepared, indent=2) + "\n")
+        report_path.write_text(render(prepared))
+    except OSError as error:
+        print(f"error: {error}; no prepare record written", file=sys.stderr)
+        return False
+    say(f"prepare record: {json_path}")
+    say(f"prepare report: {report_path}")
+    return True
+
+
+class NotWritten(Exception):
+    """A pass's record couldn't be written; `write` said why."""
+
+
+@dataclass
+class Records:
+    """Writes a run's prepare record next to the scan's record at `record_path`: a run's one,
+    or each pass's of a followed run as the pass ends (`pass_name`), saying where in the run's
+    progress, and the last again as the run's. Standard output gets the run's result once: each
+    unit's outcome, and where the run's record is."""
+
+    record_path: Path
+    units: list[dict[str, Any]]
+    date_source: str
+    # The last pass's record, once it was written.
+    last: dict[str, Any] | None = None
+
+    def __call__(
+        self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
+    ) -> None:
+        """Build a pass's record, and write it when the run follows. Raises NotWritten."""
+        prepared = record(
+            run,
+            list(self.units),
+            integration,
+            scan_path=self.record_path.name,
+            prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            date_source=self.date_source,
+            follow=follow,
+        )
+        if follow is not None:
+            name = pass_name(follow["pass"])
+            if not write(prepared, self.record_path, name, run.progress):
+                raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
+        self.last = prepared
+
+    def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
+        """Keep the issues with `keep` (none with None, which skips them), print each unit's
+        outcome, `<unit>: <outcome>`, and what came of the issues, and write the last pass's
+        record as the run's. Whether it was written.
+
+        The issues are kept only for a record that passes validation, and are rendered from
+        it; what came of them goes into the record, which is validated again as it is written
+        (factory-visibility, design decisions 7 and 8)."""
+        if self.last is None:
+            return False
+        prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
+        if keep is not None and not validate_prepare_record(prepared):
+            prepared |= keep(prepared)
+        for unit in prepared["units"]:
+            print(f"{unit['name']}: {unit['outcome']}")
+        for line in status_issue.said(prepared):
+            print(line)
+        return write(prepared, self.record_path)

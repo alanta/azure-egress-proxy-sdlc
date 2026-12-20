@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -855,11 +856,21 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
 TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
 # The fixture's only unit is breaking, and the fake checkout has no commit to build it on.
 DEFER_AGENT = ("--max-agent-units", "0")
+UNREACHED = {"state": "not_done", "reason": "GitHub isn't reached in this test."}
+NOT_KEPT = {"status_issue": UNREACHED, "needs": UNREACHED | {"needs": []}}
 
 
 @pytest.fixture
 def prepare_tokens(offline_scan, monkeypatch):
-    from sdlc import closed, deliver, dependabot, fork_guard, integration_branch, marker
+    from sdlc import (
+        closed,
+        deliver,
+        dependabot,
+        fork_guard,
+        integration_branch,
+        marker,
+        status_issue,
+    )
 
     def unavailable(repository, token):
         raise dependabot.Unavailable("not read in this test")
@@ -879,6 +890,8 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(deliver, "identity", lambda fork, token, send: identity)
     monkeypatch.setattr(fork_guard, "check", lambda fork, token, send, workflows=None: [])
     monkeypatch.setattr(fork_guard, "pushed", lambda checkout, commit, workflows: [])
+    # The status issue isn't kept: GitHub isn't reached in these tests.
+    monkeypatch.setattr(status_issue, "keep", lambda record, token, tokens, send: NOT_KEPT)
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 
@@ -949,8 +962,8 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert main(["prepare", "--repo", "alanta/demo", "--agent-unit", "another-unit"]) == 0
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
-    assert prepared["schema_version"] == "2"
-    assert validate_prepare_record(prepared, "2") == []
+    assert prepared["schema_version"] == "3"
+    assert validate_prepare_record(prepared) == []
     assert prepared["verification_policy"] == {"source": "none"}
     # Nothing joined: the integration is the scanned commit, and the fork has nothing to replace.
     integration = prepared["integration"]
@@ -976,6 +989,85 @@ def test_prepare_writes_its_record_next_to_the_scan(prepare_tokens, monkeypatch,
     assert (directory / "record.json").exists()
     report = (directory / "prepare.md").read_text()
     assert "alanta/demo" in report and "deferred" in report
+
+
+def test_prepare_without_follow_makes_one_pass(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import cli
+
+    passes = []
+    real = cli.preparing.prepare_units
+
+    def prepare_units(path, run, entries):
+        passes.append(run)
+        return real(path, run, entries=entries)
+
+    monkeypatch.setattr(cli.preparing, "prepare_units", prepare_units)
+    monkeypatch.setattr(cli, "follow", lambda *args, **kwargs: pytest.fail("it followed"))
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
+    assert len(passes) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    assert "follow" not in json.loads((directory / "prepare.json").read_text())
+
+
+def test_prepare_with_follow_records_how_it_went(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import cli
+
+    given = []
+    real = cli.follow
+
+    def follow(*args, **kwargs):
+        given.append(kwargs["timeout"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "follow", follow)
+    argv = ["prepare", "--repo", "alanta/demo", "--follow", "--follow-timeout", "30"]
+    assert main([*argv, *DEFER_AGENT]) == 0
+    assert given == [30 * 60]
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    # GitHub isn't reached in these tests, so the release PR fails: it stops after one pass.
+    assert prepared["release_pr"]["action"] == "failed"
+    followed = prepared["follow"]
+    assert (followed["pass"], followed["stop"], followed["stage"]) == (1, "failed", "release_ci")
+    # Each pass keeps its own record, and the last is also prepare.json, with the status
+    # issue, which is kept once, after the last pass.
+    assert json.loads((directory / "prepare.pass-1.json").read_text()) | NOT_KEPT == prepared
+
+
+def test_a_followed_prepare_stopped_by_an_unexpected_error_fails(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc import closed
+
+    def broken(*args):
+        raise RuntimeError("nothing expected this")
+
+    monkeypatch.setattr(closed, "respected", broken)
+    assert main(["prepare", "--repo", "alanta/demo", "--follow", *DEFER_AGENT]) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert prepared["follow"]["stop"] == "unexpected"
+    assert "an unexpected error stopped" in capsys.readouterr().err
+
+
+def test_a_followed_pass_whose_record_fails_stops_the_run(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc.prepare import records
+
+    monkeypatch.setattr(records, "validate_prepare_record", lambda *args: ["$.units: wrong"])
+    assert main(["prepare", "--repo", "alanta/demo", "--follow", *DEFER_AGENT]) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    assert (directory / "prepare.pass-1.invalid.json").exists()
+    assert not (directory / "prepare.json").exists()
+    err = capsys.readouterr().err
+    assert "pass 1's prepare record couldn't be written; no prepare record written" in err
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "soon"])
+def test_prepare_refuses_a_follow_timeout_that_isnt_minutes(prepare_tokens, value):
+    with pytest.raises(SystemExit):
+        main(["prepare", "--repo", "alanta/demo", "--follow", "--follow-timeout", value])
 
 
 def test_prepare_selects_for_the_date_it_is_given(prepare_tokens, tmp_path):
@@ -1136,3 +1228,83 @@ def test_an_error_the_run_didnt_expect_writes_no_record(prepare_tokens, monkeypa
     assert "no prepare record written" in err
     assert "secret-" not in err
     assert not list(Path.cwd().rglob("prepare.json"))
+
+
+@pytest.mark.parametrize("follow", [(), ("--follow",)])
+def test_prepare_keeps_its_standard_output_and_reports_progress_on_standard_error(
+    prepare_tokens, tmp_path, capsys, follow
+):
+    assert main(["prepare", "--repo", "alanta/demo", *follow, *DEFER_AGENT]) == 0
+    out, err = capsys.readouterr()
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    [unit] = prepared["units"]
+    relative = directory.relative_to(tmp_path)
+    # The scan's lines, then each unit's outcome, the status issue's result and the run's
+    # record, once, however many passes it made.
+    assert out.split("\n", out.count("\n") - 5)[-1] == (
+        f"{unit['name']}: {unit['outcome']}\n"
+        "status issue: not done: GitHub isn't reached in this test.\n"
+        "need issues: not done: GitHub isn't reached in this test.\n"
+        f"prepare record: {relative / 'prepare.json'}\n"
+        f"prepare report: {relative / 'prepare.md'}\n"
+    )
+    progress = (directory / "progress.log").read_text().splitlines()
+    assert progress and all(re.fullmatch(r"\d\d:\d\d:\d\dZ .+", line) for line in progress)
+    assert [line for line in err.splitlines() if line in progress] == progress
+    assert any(line.endswith(f"Z {unit['name']}: {unit['outcome']}") for line in progress)
+    assert "secret-" not in err + out + "\n".join(progress)
+
+
+def test_prepare_keeps_the_status_issue_from_its_valid_record(
+    prepare_tokens, monkeypatch, tmp_path, capsys
+):
+    from sdlc import status_issue
+    from sdlc.prepare_record import validate_prepare_record
+
+    given = []
+
+    def keep(record, token, tokens, send):
+        # The record given passed validation, and says the issue isn't kept yet.
+        assert validate_prepare_record(record) == []
+        given.append((record["status_issue"]["state"], token, tokens))
+        failed = {"state": "failed", "reason": "GitHub answered 403."}
+        return {"status_issue": failed, "needs": {"state": "done", "needs": []}}
+
+    monkeypatch.setattr(status_issue, "keep", keep)
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
+    [(state, token, tokens)] = given
+    assert state == "not_done"
+    assert token == "secret-SDLC_MACHINE_TOKEN"  # noqa: S105 - a fake
+    assert set(tokens) == {"secret-" + name for name in TOKENS}
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    # A failure is recorded, and changes no outcome and not the exit code.
+    assert prepared["status_issue"] == {"state": "failed", "reason": "GitHub answered 403."}
+    assert [u["outcome"] for u in prepared["units"]] == ["deferred"]
+    assert "status issue: failed: GitHub answered 403." in capsys.readouterr().out
+
+
+def test_prepare_with_no_status_issue_skips_it(prepare_tokens, monkeypatch, tmp_path, capsys):
+    from sdlc import status_issue
+
+    monkeypatch.setattr(status_issue, "keep", lambda *args, **kwargs: pytest.fail("kept"))
+    assert main(["prepare", "--repo", "alanta/demo", "--no-status-issue", *DEFER_AGENT]) == 0
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    prepared = json.loads((directory / "prepare.json").read_text())
+    assert prepared["status_issue"] == {"state": "skipped"}
+    assert prepared["needs"] == {"state": "skipped", "needs": []}
+    out = capsys.readouterr().out
+    assert "status issue: skipped (--no-status-issue)" in out
+    assert "need issues: skipped (--no-status-issue)" in out
+
+
+def test_prepare_keeps_no_status_issue_for_an_invalid_record(prepare_tokens, monkeypatch, tmp_path):
+    from sdlc import status_issue
+    from sdlc.prepare import records
+
+    monkeypatch.setattr(status_issue, "keep", lambda *args, **kwargs: pytest.fail("kept"))
+    monkeypatch.setattr(records, "validate_prepare_record", lambda *args: ["$.units: wrong"])
+    assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 1
+    [directory] = (tmp_path / "runs").glob("*/*/*/*")
+    assert (directory / "prepare.invalid.json").exists()

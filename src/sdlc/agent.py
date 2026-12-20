@@ -10,12 +10,15 @@ markers; its hash is recorded with the step. The model is pinned (`MODEL`), and 
 Claude Code version and the image, which the record names by digest.
 
 Everything the agent leaves behind is untrusted:
-- Its stdout and stderr are never recorded. Only its JSON result is read, against a strict
-  schema, and only the turns, the cost and the session id are taken from it, each checked for
-  type and bounds; the session id must be the one the host gave the run. Anything else is an
-  agent step whose result is an error, in the system's own words. The agent can still write
-  a result of its own, so its turns, cost and error flag are only what it says: they count
-  for accounting and for whether the attempt failed, and never pass a gate.
+- Its stdout and stderr are never recorded. Claude Code streams its events (`stream-json`),
+  which `agent_log` renders, made safe, into a log in the run directory that nothing reads
+  back, counting the tool calls. Only its result is read, from the stream's last line,
+  against a strict schema, and only the turns, the cost and the session id are taken from
+  it, each checked for type and bounds; the session id must be the one the host gave the
+  run. Anything else is an agent step whose result is an error, in the system's own words.
+  The agent can still write a result of its own, so its turns, cost and error flag are only
+  what it says: they count for accounting and for whether the attempt failed, and never
+  pass a gate.
 - The workspace is the agent's too. After the run, once its container is gone, the host never
   runs git in it. It takes back only the files `sandbox.regular_files` accepts, into its own
   checkout, whose working tree it empties first, so a file the agent removed is removed there
@@ -82,7 +85,7 @@ import stat
 import subprocess
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
@@ -92,6 +95,7 @@ from jsonschema import Draft202012Validator
 
 from sdlc import check, goimport, gotoolchain, gover, msbuild, sandbox, verify
 from sdlc import footprint as footprints
+from sdlc.agent_log import AgentLog
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
 from sdlc.branch import BranchError, commit_step, commit_unstamped
 from sdlc.footprint import Footprint
@@ -179,17 +183,22 @@ class Ran:
 
 
 # Runs a command in the agent's sandbox on a workspace, with the Claude token and the settings
-# the code chose, such as GOTOOLCHAIN.
-Runner = Callable[[Path, list[str], str, dict[str, str]], Ran]
+# the code chose, such as GOTOOLCHAIN, handing its output to the log as it comes.
+Runner = Callable[[Path, list[str], str, dict[str, str], AgentLog], Ran]
 
 
 def run_in_sandbox(
-    workspace: Path, command: list[str], token: str, settings: dict[str, str] | None = None
+    workspace: Path,
+    command: list[str],
+    token: str,
+    settings: dict[str, str],
+    log: AgentLog,
 ) -> Ran:
     """Run the command in a sandbox of its own, so the proxy's log is this run's alone, and
     read the refusals once the proxy has stopped. `settings` are plain values the code chose
-    (`sandbox.SETTINGS`). Raises SandboxError when the sandbox can't be started or taken
-    down."""
+    (`sandbox.SETTINGS`). The agent's stream goes to `log`, which the caller opened, line by
+    line, and the result's standard output is the stream's result line (`AgentLog.result`),
+    or empty. Raises SandboxError when the sandbox can't be started or taken down."""
     with sandbox.Sandbox() as box:
         if box.agent is None:
             raise SandboxError("the sandbox has no agent image")
@@ -198,8 +207,14 @@ def run_in_sandbox(
         timed_out = False
         try:
             result = box.run(
-                workspace, command, token=token, timeout=TIMEOUT, settings=settings or {}
+                workspace,
+                command,
+                token=token,
+                timeout=TIMEOUT,
+                settings=settings,
+                sink=log,
             )
+            result = replace(result, stdout=log.result)
         except SandboxError as failure:
             # Its text may quote the container's output: it isn't recorded.
             timed_out = "ran out of time" in str(failure)
@@ -312,7 +327,8 @@ def command(text: str, session: str, budget_usd: float = STEP_BUDGET_USD) -> lis
         "--model",
         MODEL,
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         "--dangerously-skip-permissions",
         "--safe-mode",
         "--strict-mcp-config",
@@ -403,6 +419,7 @@ def apply_unit(
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
     budget_usd: float = STEP_BUDGET_USD,
+    log: AgentLog | None = None,
 ) -> Applied | Refused:
     """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
     the checkout, which is on the unit's branch at the scanned commit `base`. Take back what
@@ -426,6 +443,7 @@ def apply_unit(
         policy,
         tuple(raises),
         budget_usd,
+        log,
     )
 
 
@@ -444,6 +462,7 @@ def repair_unit(
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
     budget_usd: float = STEP_BUDGET_USD,
+    log: AgentLog | None = None,
 ) -> Applied | Refused:
     """Give a delivered change whose CI failed to the agent with the `repair` prompt, which
     holds `failure` (the diff and the failed checks' output). The checkout is on the unit's
@@ -467,6 +486,7 @@ def repair_unit(
         policy,
         tuple(raises),
         budget_usd,
+        log,
     )
 
 
@@ -483,6 +503,7 @@ def repair_integration(
     policy: VerifyPolicy = NO_POLICY,
     runner: Runner = run_in_sandbox,
     budget_usd: float = STEP_BUDGET_USD,
+    log: AgentLog | None = None,
 ) -> Applied | Refused:
     """Give the integration, whose CI failed on the fork, to the agent with the `repair`
     prompt (integrated-release, design decision 9). The checkout is at the integration's tip
@@ -513,6 +534,7 @@ def repair_integration(
         policy,
         (),
         budget_usd,
+        log,
     )
 
 
@@ -531,10 +553,12 @@ def _attempt(
     policy: VerifyPolicy = NO_POLICY,
     raises: tuple[dict[str, Any], ...] = (),
     budget_usd: float = STEP_BUDGET_USD,
+    log: AgentLog | None = None,
 ) -> Applied | Refused:
     """One run of the agent in its role, with everything decision 5 enforces: the prompt as
     data, the sandbox, the strict result, the copy-back with its token scan, limits, workflow
-    and git-steering rules, and the host's commit."""
+    and git-steering rules, and the host's commit. `log` takes the agent's stream; without
+    one, it is read for its result and tool calls only."""
     # The integration's repair has no targets: its stops name no dependency of its own.
     first = unit["targets"][0]["dependency"] if unit["targets"] else unit["name"]
     if not token.strip():
@@ -561,9 +585,12 @@ def _attempt(
     # Every target's and derived target's line, for the files held to them (`footprint.held`).
     held_lines = target_lines([*unit["targets"], *derived], inventory, "")
     comments = versions([*unit["targets"], *derived])
+    log = log or AgentLog()
+    log.tokens = tuple(tokens)
     try:
         with sandbox.workspace(checkout) as work:
-            ran = runner(work, command(text, session, budget_usd), token, settings)
+            with log:  # opened before the agent starts, closed once it is done
+                ran = runner(work, command(text, session, budget_usd), token, settings, log)
             if ran.result is not None:
                 result, own_stop = parse_result(ran.result, session)
             else:
@@ -577,7 +604,7 @@ def _attempt(
                 "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "result": result,
                 "budget_usd": budget_usd,
-            }
+            } | log.recorded()
             refused = _listed(ran.refused)
             seen = {"refused_hosts": refused, "changed_files": []}
             if "error" in result:
@@ -635,7 +662,9 @@ def _attempt(
     except BaseException:
         _reset(checkout)
         raise
-    return Applied(committed | {"refused_hosts": refused, "budget_usd": budget_usd})
+    return Applied(
+        committed | {"refused_hosts": refused, "budget_usd": budget_usd} | log.recorded()
+    )
 
 
 def _failed(step: dict[str, Any], why: str) -> dict[str, Any]:

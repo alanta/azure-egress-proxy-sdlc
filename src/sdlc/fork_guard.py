@@ -18,6 +18,11 @@ so that turning Actions on again doesn't open what it guards. Before the integra
 the run also checks the workflow files of the commit it pushes (`pushed`): a workflow GitHub
 hasn't seen yet would start active.
 
+Issues may be enabled on the fork: the need issues that mention the maintainer are opened there
+(factory-visibility, design decision 8). An issue isn't Actions: neither `ci.yml` nor
+`release.yml` of the subject runs on an `issues` event, which was checked by hand, as the guard
+doesn't read triggers; and the guard keeps every other workflow disabled.
+
 Each setting that differs is a problem, and so is each that can't be read, never taken as met:
 unknown is reported as unknown. A setting that can't be read loses none of the problems found
 before it. Only GitHub's API is read, with the machine token; nothing here writes.

@@ -68,7 +68,6 @@ releasable), `integration_repair`, `sdlc.search` (the search) and `records` (the
 inventory line moved to. docs/code-map.md maps the rest.
 """
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +79,7 @@ from sdlc import (
     footprint,
     integration_branch,
     marker,
+    progress,
     release,
     # sdlc.search imports from this package, so its stages are only looked up when called
     # (`search._searched`): importing them by name breaks when sdlc.search is imported first.
@@ -177,22 +177,18 @@ __all__ = [
 ]
 
 
-def prepare_units(
-    checkout: Path,
-    run: Run,
-    report: Callable[[str], None] = print,
-    entries: list[dict] | None = None,
-) -> dict[str, Any]:
+def prepare_units(checkout: Path, run: Run, entries: list[dict] | None = None) -> dict[str, Any]:
     """Build the integration from the scan's selection and push it, adding each unit's entry
-    to `entries` as soon as it is done. Returns the record's `integration`, with the units in
-    `entries`."""
+    to `entries` as soon as it is done, and reporting its outcome (`Run.progress`). Returns the
+    record's `integration`, with the units in `entries`."""
     entries = [] if entries is None else entries
     scanned = run.scan["subject"]["commit"]
     # Read before anything is pushed, and recorded however the run goes on.
+    run.progress("confirming the fork and its guard")
     run.guard(checkout, run.scan["subject"]["commit"])
     found = _found(checkout, run)
     # Without a guard met nothing is pushed, so nothing is built again for its identity.
-    identity = run._identity if run.may_push() else None
+    identity = run.this_pass.identity if run.may_push() else None
     state = _State(scanned, scanned, found[2], identity=identity)
     plan = search._search_plan(checkout, run, found[2])
     if plan is not None and plan.step.state == search.FOUND:
@@ -205,7 +201,7 @@ def prepare_units(
         except Exception as error:  # recorded for the unit, and the run fails
             run.unexpected.append(unit["name"])
             entry = stopped_by(unit, error)
-        report(f"{entry['name']}: {entry['outcome']}")
+        run.progress(entry["outcome"], entry["name"])
         entries.append(_bounded(entry))
     found_repair = _found_repair(checkout, run, state, entries)
     held_back = _held_back(entries, state)
@@ -244,23 +240,24 @@ def prepare_units(
     integration |= search._searched(checkout, run, plan, integration, entries)
     integration["releasable"] = releasable(integration)
     try:
+        run.progress("reading the release PR and its CI on the subject")
         try:
             found: Any = release.open_release_pr(run)
         except deliver.DeliveryError as error:
             found = error  # recorded as the release PR's failure
-        read = _release_ci(run, found, integration)
+        read, pr_head = _release_ci(run, found, integration)
         integration["releasable"] = releasable(integration, read.get(integration["tip"]))
-        run.release_pr = release.deliver_release(
+        delivered = release.deliver_release(
             checkout, run, entries, integration, escalations(entries, integration["guard"]), found
         )
+        run.this_pass.release_pr = delivered
     except Exception as error:  # recorded for the release PR, and the run fails
         run.unexpected.append(release.NAME)
         detail = f"an unexpected error: {type(error).__name__}"
-        run.release_pr = {"action": "failed", "error": detail}
+        run.this_pass.release_pr = {"action": "failed", "error": detail}
     else:
         try:
-            pr_head = release.head_of(found) if isinstance(found, dict) else None
-            run.release_pr = _with_release_ci(run, run.release_pr, pr_head, read)
+            run.this_pass.release_pr = _with_release_ci(run, delivered, pr_head, read)
         except Exception:  # what was delivered stays recorded, and the run fails
             run.unexpected.append(release.NAME)
     return integration
@@ -272,6 +269,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     name = unit["name"]
     entry = _entry(unit)
     targets = _targets(unit)
+    run.progress("deciding from the branch", name)
 
     held = closed.respected(checkout, run.closed_reader(), name, targets)
     if held is not None:
@@ -336,6 +334,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     _start(checkout, built_on)
     if unit["breaking"]:
         budget = run.budget()
+        log = run.start_agent(name, "apply", f"agent applying {progress.goal(targets)}")
         made = agent.apply_unit(
             checkout,
             unit,
@@ -347,6 +346,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
             known_tokens=run.tokens(),
             runner=run.counted_runner,
             budget_usd=budget if budget is not None else STEP_USD,
+            log=log,
         )
         if isinstance(made, agent.Refused):
             run.spend(made.step)
@@ -365,6 +365,7 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
         run.spend(step)
     else:
         toolchains = _toolchains(checkout, run, built_on)
+        run.progress(f"applying {progress.goal(targets)}", name)
         applied = apply_unit(checkout, unit, inventory, built_on, toolchains=toolchains)
         if isinstance(applied, Stopped):
             return entry | {"outcome": applied.outcome, "stopped": applied.stopped}

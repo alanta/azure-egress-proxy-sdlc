@@ -177,7 +177,10 @@ def test_a_passed_ci_dispatches_the_dry_run_once(repos, checked, verifier):
     assert done["integration"]["dry_run"]["outputs"] == ["binaries", "images"]
     assert len(github.dispatches) == 1
     # CI passed and the dry run too, on the tip: releasable.
-    assert done["integration"]["releasable"] == {"value": True, "waits_for": []}
+    judged = done["integration"]["releasable"]
+    assert (judged["value"], judged["waits_for"]) == (True, [])
+    # The release PR isn't open yet, so its CI on the tip hasn't started.
+    assert judged["stages"][-1] == {"stage": "release_ci", "state": "not_started"}
     assert record["integration"]["releasable"]["value"] is False
     assert record["integration"]["releasable"]["waits_for"] == [
         "The release dry run on the integration's tip to pass: it is pending"
@@ -743,7 +746,9 @@ def test_the_opened_release_prs_ci_on_the_subject_is_read_for_its_head(repos, ch
     assert again["release_pr"]["action"] == "kept"
     assert again["release_pr"]["ci"]["state"] == "passed"
     assert again["release_pr"]["ci"]["head"] == tip
-    assert again["integration"]["releasable"] == {"value": True, "waits_for": []}
+    judged = again["integration"]["releasable"]
+    assert (judged["value"], judged["waits_for"]) == (True, [])
+    assert judged["stages"][-1] == {"stage": "release_ci", "state": "passed"}
     shown = prepare_report.render(again)
     assert f"Its CI on the subject:\n\n- CI: passed on commit {tip}" in shown
 

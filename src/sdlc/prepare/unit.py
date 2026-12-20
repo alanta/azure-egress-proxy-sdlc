@@ -11,7 +11,7 @@ from sdlc import (
     footprint,
     integration_branch,
     marker,
-    prepare_record_v2,
+    progress,
 )
 from sdlc.branch import _ok, branch_name
 from sdlc.prepare.reasons import (
@@ -38,6 +38,7 @@ from sdlc.prepare.relocate import _diff
 from sdlc.prepare.run import Run, _detail, _entry, _start, _State, _targets
 from sdlc.prepare_record import (
     FAILED_ATTEMPTS,
+    added_modules,
 )
 from sdlc.subject import SubjectError, _git, commit_as
 
@@ -161,6 +162,7 @@ def _repair(
         "diff": _diff(checkout, built_on),
     }
     budget = run.budget()
+    log = run.start_agent(name, "repair", f"agent repairing {progress.goal(unit['targets'])}")
     made = agent.repair_unit(
         checkout,
         unit,
@@ -178,6 +180,7 @@ def _repair(
         known_tokens=run.tokens(),
         runner=run.counted_runner,
         budget_usd=budget if budget is not None else STEP_USD,
+        log=log,
     )
     if isinstance(made, agent.Refused):
         run.spend(made.step)
@@ -279,7 +282,7 @@ def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
         for r in checked.get("raised_targets", [])
     ]
     reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
-    modules = prepare_record_v2.added_modules(checked)
+    modules = added_modules(checked)
     if modules:
         reasons.append({"kind": "transitive_modules", "modules": modules})
     return integration_branch.canonical_review(reasons)
@@ -322,6 +325,7 @@ def _check(
     the integration's repair, which has no targets. A unit's check may accept a Go module
     target that Go's version selection raised past its planned version, with the fixed versions
     of the unit's advisories (check.raised_targets)."""
+    run.progress("checking", integration_branch.NAME if unit is None else unit["name"])
     extra: dict[str, Any] = {"integration": True} if integration else {}
     if unit is not None:
         extra["go_selection"] = go_selection(run, unit)
@@ -349,6 +353,7 @@ def _verify(
     """The system's own verification of the checkout's HEAD. The Go releases it may set are
     those of the commit the change was built on, the raises the check accepted and the
     unit's targets on go.mod's `go` and `toolchain` lines."""
+    run.progress("verifying", unit.get("name", integration_branch.NAME))
     raises = [
         *checked["directive_raises"],
         *agent.directive_targets(checkout, built_on, unit["targets"], inventory),

@@ -1284,6 +1284,8 @@ def test_a_repair_gets_the_go_its_delivered_changes_check_accepted(subject, rais
 
 
 def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
+    from sdlc.agent_log import AgentLog
+
     seen = {}
 
     class Box:
@@ -1297,24 +1299,34 @@ def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
 
         def run(self, workspace, command, **kwargs):
             seen.update(kwargs)
+            return agent.Result(0, "", "")
 
         def refused_when_stopped(self):
             return []
 
     monkeypatch.setattr(agent.sandbox, "Sandbox", Box)
-    agent.run_in_sandbox(tmp_path, ["claude"], "t", {"GOTOOLCHAIN": "go1.27.5"})
+    agent.run_in_sandbox(tmp_path, ["claude"], "t", {"GOTOOLCHAIN": "go1.27.5"}, AgentLog())
     assert seen["settings"] == {"GOTOOLCHAIN": "go1.27.5"}
 
 
 def test_the_counted_runner_passes_the_settings_on():
-    from types import SimpleNamespace
-
-    from sdlc import prepare
+    from sdlc import deliver, prepare
+    from sdlc.agent_log import AgentLog
 
     seen = []
-    run = SimpleNamespace(given=0, agent_runner=lambda *args: seen.append(args))
-    prepare.Run.counted_runner(run, Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})
-    assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"})] and run.given == 1
+    fork = deliver.fork_for("alanta/azure-egress-proxy", "alanta-factory")
+    run = prepare.Run(scan={}, policy=None, fork=fork, base="main", machine_token="", read_token="")
+    ran = agent.Ran("image", "2.1.336", None, "not run", [])
+
+    def runner(*args):
+        seen.append(args)
+        return ran
+
+    run.agent_runner = runner
+    log = AgentLog()
+    assert run.counted_runner(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log) is ran
+    assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log)]
+    assert run.given == 1
 
 
 @pytest.mark.parametrize("name", ["apply", "repair"])
