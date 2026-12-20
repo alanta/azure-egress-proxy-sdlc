@@ -36,7 +36,7 @@ for `nuget_transitive`.
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 from xml.parsers import expat
 
 PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
@@ -78,11 +78,20 @@ def is_project(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower().endswith(PROJECT_FILES)
 
 
-def versioned_sdks(text: bytes) -> list[tuple[str, str]]:
-    """The name and version of each SDK the project declares with a version: in the `Sdk`
-    attribute of `Project`, which may list several (`A/1.0;B`), or in an `Sdk` element under
-    `Project`. An SDK without a version, which global.json or the .NET SDK resolves, isn't one,
-    nor is an `Import` of an SDK. Raises NotAProject when the text can't be read safely."""
+class Sdk(NamedTuple):
+    """An SDK a project declares with a version, and whether an `Import` declares it."""
+
+    name: str
+    version: str
+    imported: bool = False
+
+
+def versioned_sdks(text: bytes) -> list[Sdk]:
+    """Each SDK the project declares with a version: in the `Sdk` attribute of `Project`, which
+    may list several (`A/1.0;B`), in an `Sdk` element under `Project`, or in an `Import`
+    anywhere that names an SDK and its version (`imported`). An SDK without a version, which
+    global.json or the .NET SDK resolves, isn't one. Raises NotAProject when the text can't be
+    read safely."""
     root = _parse(text).root
     if root is None or _local(root.tag) != "Project":
         raise NotAProject("not an MSBuild project")
@@ -90,11 +99,15 @@ def versioned_sdks(text: bytes) -> list[tuple[str, str]]:
     for sdk in root.get("Sdk", "").split(";"):
         name, slash, version = (part.strip() for part in sdk.partition("/"))
         if name and slash and version:
-            found.append((name, version))
+            found.append(Sdk(name, version))
     for element in root:
         name, version = (element.get(key, "").strip() for key in ("Name", "Version"))
         if _local(element.tag) == "Sdk" and name and version:
-            found.append((name, version))
+            found.append(Sdk(name, version))
+    for element in root.iter():
+        name, version = (element.get(key, "").strip() for key in ("Sdk", "Version"))
+        if _local(element.tag) == "Import" and name and version:
+            found.append(Sdk(name, version, imported=True))
     return found
 
 

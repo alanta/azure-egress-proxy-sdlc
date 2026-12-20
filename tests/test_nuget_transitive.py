@@ -79,8 +79,10 @@ def base_locks() -> dict[str, dict]:
     }
 
 
-def base_projects() -> dict[str, bytes]:
-    return {str(path.relative_to(BASE)): path.read_bytes() for path in BASE.glob("src/*/*.csproj")}
+def base_files() -> dict[str, bytes]:
+    """Every project file and central versions file of the base."""
+    paths = [*BASE.glob("src/*/*.csproj"), BASE / PROPS]
+    return {str(path.relative_to(BASE)): path.read_bytes() for path in paths}
 
 
 def apphost_lock(locks: dict[str, dict]) -> dict[str, dict]:
@@ -92,20 +94,21 @@ def test_the_subjects_unit_raises_the_sdk_restores_the_drift_and_pins_the_rest()
     """Aspire.Hosting.AppHost and Aspire.Dashboard.Sdk.linux-x64 are implicit, Aspire.Hosting
     is set by the SDK as only they depend on it, at the SDK's version; MessagePack isn't, as
     StreamJsonRpc, at 2.25.29, depends on it too."""
-    planned = plan(unit_targets(), base_inventory(), base_locks(), base_projects())
+    planned = plan(unit_targets(), base_inventory(), base_locks(), base_files())
 
     sdk_raise = SdkRaise(SDK, APPHOST, 1, "13.5.4", "13.6.5", (DASHBOARD, HOSTING, APPHOST_TARGET))
     assert planned == Plan(
         sdk_raises=(sdk_raise,),
         drift=(HTTP_LOCKED,),
         pins=(
-            PinTarget(MESSAGEPACK, "MessagePack", "2.5.303", APPHOST_LOCK, APPHOST),
+            PinTarget(MESSAGEPACK, "MessagePack", "2.5.303", APPHOST_LOCK, APPHOST, PROPS),
             PinTarget(
                 TESTS_BCL,
                 BCL,
                 "10.0.16",
                 "src/ControlPlane.Tests/packages.lock.json",
                 "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+                PROPS,
             ),
             PinTarget(
                 CONTROL_PLANE_BCL,
@@ -113,6 +116,7 @@ def test_the_subjects_unit_raises_the_sdk_restores_the_drift_and_pins_the_rest()
                 "10.0.16",
                 "src/ControlPlane/packages.lock.json",
                 "src/ControlPlane/ControlPlane.csproj",
+                PROPS,
             ),
         ),
     )
@@ -142,16 +146,52 @@ def test_a_package_at_the_sdks_version_is_set_only_if_only_what_the_sdk_sets_nee
         packages["YamlDotNet"]["dependencies"] = {"Semver": "3.0.0"}
     semver = locked(APPHOST_LOCK, "Semver")
 
-    planned = plan([target(semver, "13.5.4", "13.6.5")], base_inventory(), locks, base_projects())
+    planned = plan([target(semver, "13.5.4", "13.6.5")], base_inventory(), locks, base_files())
     assert [r.sets for r in planned.sdk_raises] == (
         [] if also_needed_by_yamldotnet else [(semver,)]
     )
     assert [p.dependency for p in planned.pins] == ([semver] if also_needed_by_yamldotnet else [])
 
 
+def test_a_package_a_declaration_governs_is_drift_when_the_lock_says_it_governs_it():
+    """Azure.Storage.Blobs, which ControlPlane references, is locked as Direct; the AppHost's
+    Microsoft.Extensions.Http, which it only gets transitively, as CentralTransitive."""
+    blobs = locked("src/ControlPlane/packages.lock.json", "Azure.Storage.Blobs")
+    targets = [target(blobs, "12.29.2", "12.30.0"), target(HTTP_LOCKED, "10.0.12", "10.0.14")]
+
+    planned = plan(targets, base_inventory(), base_locks(), base_files())
+    assert planned == Plan((), (HTTP_LOCKED, blobs), ())
+
+
+def test_only_nuget_declarations_govern():
+    other = Declared(f"other:{APPHOST}:MessagePack", APPHOST, "MessagePack", "2.5.302", 3)
+    targets = [target(MESSAGEPACK, "2.5.302", "2.5.303")]
+
+    planned = plan(targets, [*base_inventory(), other], base_locks(), base_files())
+    assert [pin.dependency for pin in planned.pins] == [MESSAGEPACK]
+
+
+@pytest.mark.parametrize("central", [None, "src/Directory.Packages.props"])
+def test_a_pin_names_the_nearest_central_file(central):
+    """MSBuild imports only the nearest Directory.Packages.props above the project; with none,
+    the project has no central versions."""
+    files = {path: text for path, text in base_files().items() if path != PROPS}
+    inventory = [SDK_DECLARED]
+    if central:
+        files[central] = (BASE / PROPS).read_bytes()
+        moved = [d for d in base_inventory() if d.file == PROPS]
+        inventory += [Declared(d.dependency, central, d.name, d.current, d.line) for d in moved]
+    targets = [target(MESSAGEPACK, "2.5.302", "2.5.303")]
+
+    planned = plan(targets, inventory, base_locks(), files)
+    assert planned.pins == (
+        PinTarget(MESSAGEPACK, "MessagePack", "2.5.303", APPHOST_LOCK, APPHOST, central),
+    )
+
+
 def sdk_attribute(value: str):
-    def edit(projects, locks, inventory, targets):
-        projects[APPHOST] = projects[APPHOST].replace(
+    def edit(files, locks, inventory, targets):
+        files[APPHOST] = files[APPHOST].replace(
             b'Sdk="Aspire.AppHost.Sdk/13.5.4"', f'Sdk="{value}"'.encode()
         )
 
@@ -159,14 +199,14 @@ def sdk_attribute(value: str):
 
 
 def locked_at(package: str, version: str):
-    def edit(projects, locks, inventory, targets):
+    def edit(files, locks, inventory, targets):
         apphost_lock(locks)[package]["resolved"] = version
 
     return edit
 
 
 def moved_to(version: str, *dependencies: str):
-    def edit(projects, locks, inventory, targets):
+    def edit(files, locks, inventory, targets):
         for t in targets:
             if t["dependency"] in dependencies:
                 t["version"] = version
@@ -174,8 +214,8 @@ def moved_to(version: str, *dependencies: str):
     return edit
 
 
-def only_in_global_json(projects, locks, inventory, targets):
-    sdk_attribute("Aspire.AppHost.Sdk")(projects, locks, inventory, targets)
+def only_in_global_json(files, locks, inventory, targets):
+    sdk_attribute("Aspire.AppHost.Sdk")(files, locks, inventory, targets)
     inventory.remove(SDK_DECLARED)
     inventory.append(
         Declared(
@@ -184,37 +224,83 @@ def only_in_global_json(projects, locks, inventory, targets):
     )
 
 
-def another_project_beside(projects, locks, inventory, targets):
-    projects["src/AppHost/Other.csproj"] = b'<Project Sdk="Microsoft.NET.Sdk" />'
+def another_project_beside(files, locks, inventory, targets):
+    files["src/AppHost/Other.csproj"] = b'<Project Sdk="Microsoft.NET.Sdk" />'
 
 
-def with_a_dtd(projects, locks, inventory, targets):
-    projects[APPHOST] = b'<!DOCTYPE p [<!ENTITY v "13.5.4">]>\n' + projects[APPHOST]
+def with_a_dtd(files, locks, inventory, targets):
+    files[APPHOST] = b'<!DOCTYPE p [<!ENTITY v "13.5.4">]>\n' + files[APPHOST]
 
 
-def sdk_not_on_a_line(projects, locks, inventory, targets):
+def sdk_not_on_a_line(files, locks, inventory, targets):
     inventory.remove(SDK_DECLARED)
 
 
-def sdk_at_another_version_in_the_inventory(projects, locks, inventory, targets):
+def sdk_at_another_version_in_the_inventory(files, locks, inventory, targets):
     inventory.remove(SDK_DECLARED)
     inventory.append(Declared(SDK, APPHOST, SDK_DECLARED.name, "13.5.3", 1))
 
 
-def lock_not_read(projects, locks, inventory, targets):
+def lock_not_read(files, locks, inventory, targets):
     del locks[APPHOST_LOCK]
 
 
-def lock_without_frameworks(projects, locks, inventory, targets):
+def lock_without_frameworks(files, locks, inventory, targets):
     locks[APPHOST_LOCK] = {"version": 2, "dependencies": {}}
 
 
-def not_locked(projects, locks, inventory, targets):
+def not_locked(files, locks, inventory, targets):
     targets.append(target(locked(APPHOST_LOCK, "Not.Locked"), "1.0.0", "1.0.1"))
 
 
-def without_a_package(projects, locks, inventory, targets):
+def without_a_package(files, locks, inventory, targets):
     targets.append(target(f"locked:{APPHOST_LOCK}", "1.0.0", "1.0.1"))
+
+
+def hosting_alone(files, locks, inventory, targets):
+    targets[:] = [target(HOSTING, "13.5.4", "13.6.5")]
+
+
+def hosting_alone_with_its_sdk_only_in_global_json(files, locks, inventory, targets):
+    only_in_global_json(files, locks, inventory, targets)
+    hosting_alone(files, locks, inventory, targets)
+
+
+def hosting_alone_with_two_sdks(files, locks, inventory, targets):
+    sdk_attribute("Aspire.AppHost.Sdk/13.5.4;Other.Sdk/1.0.0")(files, locks, inventory, targets)
+    hosting_alone(files, locks, inventory, targets)
+
+
+IMPORT = b'  <Import Project="Sdk.props" Sdk="Aspire.AppHost.Sdk" Version="13.5.4" />\n</Project>'
+
+
+def sdk_imported_too(files, locks, inventory, targets):
+    files[APPHOST] = files[APPHOST].replace(b"</Project>", IMPORT)
+
+
+def sdk_only_imported(files, locks, inventory, targets):
+    sdk_attribute("Microsoft.NET.Sdk")(files, locks, inventory, targets)
+    sdk_imported_too(files, locks, inventory, targets)
+
+
+def sdk_a_target_too(files, locks, inventory, targets):
+    targets.append(target(SDK, "13.5.4", "17.0.2"))
+
+
+def sdk_on_two_lines(files, locks, inventory, targets):
+    inventory.append(Declared(f"{SDK}#2", APPHOST, SDK_DECLARED.name, "13.5.4", 5))
+
+
+def declared_but_locked_as_transitive(files, locks, inventory, targets):
+    inventory.append(Declared(f"nuget:{PROPS}:MessagePack", PROPS, "MessagePack", "2.5.302", 40))
+
+
+def a_nearer_central_file(files, locks, inventory, targets):
+    files["src/Directory.Packages.props"] = b"<Project />"
+
+
+def a_runtime_section(files, locks, inventory, targets):
+    locks[APPHOST_LOCK]["dependencies"]["net10.0/linux-x64"] = {}
 
 
 @pytest.mark.parametrize(
@@ -223,8 +309,8 @@ def without_a_package(projects, locks, inventory, targets):
         (
             sdk_attribute("Microsoft.NET.Sdk"),
             DASHBOARD,
-            f"{DASHBOARD} is set by an MSBuild SDK, and {APPHOST} declares no versioned MSBuild "
-            "SDK, so which SDK sets it can't be told",
+            f"{DASHBOARD} may be set by an MSBuild SDK, and {APPHOST} declares no versioned "
+            "MSBuild SDK, so which SDK sets it can't be told",
         ),
         (
             sdk_attribute("Aspire.AppHost.Sdk/13.5.4;Other.Sdk/1.0.0"),
@@ -273,15 +359,47 @@ def without_a_package(projects, locks, inventory, targets):
             f"{APPHOST_LOCK} doesn't lock Not.Locked",
         ),
         (without_a_package, f"locked:{APPHOST_LOCK}", "doesn't name a lock file, a package"),
+        (
+            hosting_alone_with_its_sdk_only_in_global_json,
+            HOSTING,
+            f"{HOSTING} may be set by an MSBuild SDK, and {APPHOST} declares no versioned",
+        ),
+        (hosting_alone_with_two_sdks, HOSTING, "Other.Sdk/1.0.0, so which SDK sets it"),
+        (
+            sdk_imported_too,
+            DASHBOARD,
+            "declares Aspire.AppHost.Sdk/13.5.4, Aspire.AppHost.Sdk/13.5.4 in an Import, so",
+        ),
+        (sdk_only_imported, DASHBOARD, "declares Aspire.AppHost.Sdk/13.5.4 in an Import, so"),
+        (
+            sdk_a_target_too,
+            DASHBOARD,
+            f"{DASHBOARD} is set by Aspire.AppHost.Sdk, whose declaration {SDK} is a target of "
+            "the unit too",
+        ),
+        (sdk_on_two_lines, DASHBOARD, f"doesn't declare on one line of {APPHOST}"),
+        (
+            declared_but_locked_as_transitive,
+            MESSAGEPACK,
+            f"{MESSAGEPACK} is named by a declaration for {APPHOST}, but {APPHOST_LOCK} locks it "
+            "as Transitive, so whether the declaration governs it can't be told",
+        ),
+        (
+            a_nearer_central_file,
+            DASHBOARD,
+            f"{APPHOST} takes its central versions from src/Directory.Packages.props, and "
+            f"{PROPS} further up declares versions too, which it may import",
+        ),
+        (a_runtime_section, DASHBOARD, "it has a section for a runtime, net10.0/linux-x64"),
     ],
 )
 def test_what_cant_be_decided_is_undecidable(edit, dependency, reason):
-    projects, locks = base_projects(), base_locks()
+    files, locks = base_files(), base_locks()
     inventory, targets = base_inventory(), unit_targets()
-    edit(projects, locks, inventory, targets)
+    edit(files, locks, inventory, targets)
 
     with pytest.raises(Undecidable) as raised:
-        plan(targets, inventory, locks, projects)
+        plan(targets, inventory, locks, files)
     assert reason in str(raised.value)
     assert raised.value.dependency == dependency
 
@@ -321,6 +439,21 @@ def test_a_minimum_that_cant_be_ordered_is_unknown_not_skipped():
         required_minimum(lock, "MessagePack")
 
 
-def test_a_lock_file_of_the_wrong_shape_has_no_required_minimum():
-    with pytest.raises(ValueError, match="it has no frameworks"):
-        required_minimum({"dependencies": []}, "MessagePack")
+@pytest.mark.parametrize(
+    ("frameworks", "reason"),
+    [
+        ([], "it has no frameworks"),
+        ({"net10.0": []}, "net10.0 isn't a set of packages"),
+        ({"net10.0": {"A": {}}}, "A in net10.0 has no type"),
+        ({"net10.0": {"A": {"type": "Direct", "resolved": 1}}}, "has a version that isn't text"),
+        (
+            {"net10.0": {"A": {"type": "Direct", "dependencies": {"B": [1]}}}},
+            "A in net10.0 has dependencies that aren't versions",
+        ),
+        ({"net10.0": {"A": {"type": "Direct"}, "a": {"type": "Direct"}}}, "locks a twice"),
+        ({"net10.0/linux-x64": {}}, "it has a section for a runtime, net10.0/linux-x64"),
+    ],
+)
+def test_a_lock_file_of_the_wrong_shape_has_no_required_minimum(frameworks, reason):
+    with pytest.raises(ValueError, match=re.escape(reason)):
+        required_minimum({"dependencies": frameworks}, "MessagePack")

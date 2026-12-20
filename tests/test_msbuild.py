@@ -13,7 +13,7 @@ APPHOST = (
 
 
 def test_the_subjects_apphost_declares_its_sdk_on_project():
-    assert msbuild.versioned_sdks(APPHOST.read_bytes()) == [("Aspire.AppHost.Sdk", "13.5.4")]
+    assert msbuild.versioned_sdks(APPHOST.read_bytes()) == [("Aspire.AppHost.Sdk", "13.5.4", False)]
 
 
 @pytest.mark.parametrize(
@@ -21,24 +21,27 @@ def test_the_subjects_apphost_declares_its_sdk_on_project():
     [
         (
             '<Project Sdk="Microsoft.NET.Sdk; Aspire.AppHost.Sdk/13.5.4 ;Other.Sdk/1.0.0" />',
-            [("Aspire.AppHost.Sdk", "13.5.4"), ("Other.Sdk", "1.0.0")],
+            [("Aspire.AppHost.Sdk", "13.5.4", False), ("Other.Sdk", "1.0.0", False)],
         ),
         (
             "<Project>\n"
             '  <Sdk Name="Aspire.AppHost.Sdk" Version="13.5.4" />\n'
             '  <Sdk Name="Microsoft.NET.Sdk" />\n'
             "</Project>",
-            [("Aspire.AppHost.Sdk", "13.5.4")],
+            [("Aspire.AppHost.Sdk", "13.5.4", False)],
         ),
         ('<Project Sdk="Microsoft.NET.Sdk.Web" />', []),
         (
-            # Only Project's attribute and its Sdk elements declare an SDK: not an import of
-            # one, nor an item that happens to be called Sdk.
+            # An item that happens to be called Sdk declares none; an Import of a versioned
+            # SDK does, wherever it is, and says so.
             '<Project Sdk="Microsoft.NET.Sdk">\n'
-            '  <Import Project="Sdk.props" Sdk="Aspire.AppHost.Sdk" Version="13.5.4" />\n'
             '  <ItemGroup><Sdk Name="Other.Sdk" Version="1.0.0" /></ItemGroup>\n'
+            '  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />\n'
+            "  <ImportGroup>\n"
+            '    <Import Project="Sdk.props" Sdk="Aspire.AppHost.Sdk" Version="13.5.4" />\n'
+            "  </ImportGroup>\n"
             "</Project>",
-            [],
+            [("Aspire.AppHost.Sdk", "13.5.4", True)],
         ),
     ],
 )
