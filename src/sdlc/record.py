@@ -51,7 +51,7 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
         for i, c in enumerate(record["candidates"])
         if "released_at" in c
     ]
-    selection = record.get("selection", {"units": [], "not_prepared": []})  # none before 3
+    selection = record["selection"]
     timestamps += [
         (f"$.selection.units[{i}].targets[{j}].released_at", t["released_at"])
         for i, unit in enumerate(selection["units"])
@@ -206,9 +206,7 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
     """The selection only names dependencies of the inventory and in-scope candidates of them,
     on the scan's own date unless it says it was given another, and gives every unit a name of
     its own."""
-    selection = record.get("selection")
-    if selection is None:  # versions 1 and 2 have none
-        return []
+    selection = record["selection"]
     problems = []
     entries = {d["id"]: d for d in record["inventory"]}
     in_scope = {

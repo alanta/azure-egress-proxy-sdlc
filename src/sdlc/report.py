@@ -354,7 +354,7 @@ def _would_prepare(view: _View) -> list[str]:
     units = selection["units"]
     if not units:
         lines += ["No unit would be prepared.", ""]
-    if units:
+    else:
         lines += [
             "In the order they would be integrated: by their most urgent reason (security, "
             "lifecycle, batch), then by name.",

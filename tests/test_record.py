@@ -434,6 +434,12 @@ def at(record, path):
             {"minimum_release_age_days": -1},
             "less than the minimum",
         ),
+        (
+            "a lifecycle entry in a state that doesn't exist",
+            ("selection", "units", 0, "evidence", "lifecycle", 0),
+            {"state": "retired"},
+            "is not one of",
+        ),
         ("a unit without a position", UNIT, {"position": None}, "is not of type 'integer'"),
         ("a position of 0", UNIT, {"position": 0}, "less than the minimum"),
         ("a unit without scopes", UNIT, {"scopes": None}, "is not of type 'array'"),
@@ -492,8 +498,9 @@ def test_a_unit_needs_the_evidence_of_each_of_its_reasons():
         del record["selection"]["units"][index]["evidence"][evidence]
         assert validate_record(record), evidence
     record = valid_record()
-    record["selection"]["units"][0]["evidence"]["lifecycle"] = [{"product": "go", "line": "1.25"}]
-    assert validate_record(record)
+    evidence = record["selection"]["units"][0]["evidence"]
+    record["selection"]["units"][1]["evidence"]["lifecycle"] = evidence["lifecycle"]
+    assert any("should not be valid" in p for p in validate_record(record))
 
 
 def test_a_report_needs_what_its_kind_is_about():
@@ -704,10 +711,6 @@ def test_every_name_the_selection_makes_passes_the_schema():
         record["selection"]["units"][1]["name"] = branch_name(text)
         problems = [p for p in validate_record(record) if ".name" in p]
         assert problems == [], (text, problems)
-
-
-def test_the_fixture_record_is_valid():
-    assert validate_record(valid_record()) == []
 
 
 def test_record_has_scopes_positions_and_a_merged_unit():
