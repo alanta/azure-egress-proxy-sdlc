@@ -6,16 +6,10 @@ import pytest
 
 from sdlc import record as scan_record
 
+validate_record = scan_record.validate_record
 
-def validate_record(record, version="3"):
-    """Most of these tests describe the rules of version 3, which version 4 keeps; version 4's
-    own are at the end, and say so."""
-    return scan_record.validate_record(record, version=version)
-
-
-FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.v3.json"
-FIXTURE_V2 = Path(__file__).parent / "fixtures" / "records" / "valid.v2.json"
-FIXTURE_V1 = Path(__file__).parent / "fixtures" / "records" / "valid.v1.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "records" / "valid.json"
+GO_PROXY = {"ecosystem": "go", "directory": "proxy"}
 AT = "2026-10-09T09:00:00+00:00"
 
 
@@ -29,9 +23,17 @@ def section(record, *alerts):
     }
 
 
+def valid_record_text():
+    return FIXTURE.read_text()
+
+
+def valid_record():
+    return json.loads(valid_record_text())
+
+
 @pytest.fixture
 def record():
-    return json.loads(FIXTURE.read_text())
+    return valid_record()
 
 
 def broken(record, change):
@@ -107,8 +109,8 @@ def test_valid_record_passes(record):
         ),
         (
             "wrong schema version",
-            lambda r: r.update(schema_version="2"),
-            "'3' was expected",
+            lambda r: r.update(schema_version="3"),
+            "'4' was expected",
         ),
         (
             "unexpected field",
@@ -313,40 +315,11 @@ def test_alerts_are_checked(record, description, alerts, cited, expected):
     assert any(expected in p for p in problems), (description, problems)
 
 
-def test_version_3_rejects_parity():
-    record = json.loads(FIXTURE.read_text())
-    record["parity"] = json.loads(FIXTURE_V1.read_text())["parity"]
-    problems = validate_record(record)
-    assert any("Additional properties are not allowed" in p for p in problems), problems
-
-
-def test_version_1_record_still_passes_its_own_schema():
-    assert validate_record(json.loads(FIXTURE_V1.read_text()), version="1") == []
-
-
-def test_version_2_record_still_passes_its_own_schema():
-    assert validate_record(json.loads(FIXTURE_V2.read_text()), version="2") == []
-
-
-def test_version_3_rejects_version_2_record():
-    problems = validate_record(json.loads(FIXTURE_V2.read_text()))
-    assert any("'3' was expected" in p for p in problems), problems
-
-
-def test_version_2_rejects_version_3_record():
-    problems = validate_record(json.loads(FIXTURE.read_text()), version="2")
-    assert any("'2' was expected" in p for p in problems), problems
-
-
-def v3_record():
-    return json.loads(FIXTURE.read_text())
-
-
-def test_version_3_accepts_a_candidate_with_and_without_a_release_date():
-    record = v3_record()
+def test_accepts_a_candidate_with_and_without_a_release_date():
+    record = valid_record()
     assert "released_at" in record["candidates"][0]
     assert "released_at" not in record["candidates"][1]
-    assert validate_record(record, version="3") == []
+    assert validate_record(record) == []
 
 
 @pytest.mark.parametrize(
@@ -358,73 +331,51 @@ def test_version_3_accepts_a_candidate_with_and_without_a_release_date():
         (20260910, "is not of type 'string'"),
     ],
 )
-def test_version_3_rejects_a_malformed_release_date(value, expected):
-    record = v3_record()
+def test_rejects_a_malformed_release_date(value, expected):
+    record = valid_record()
     record["candidates"][0]["released_at"] = value
-    problems = validate_record(record, version="3")
+    problems = validate_record(record)
     assert any(expected in p for p in problems), problems
 
 
-def test_version_2_has_no_release_date():
-    record = json.loads(FIXTURE_V2.read_text())
-    record["candidates"][0]["released_at"] = "2026-09-10T03:16:59+00:00"
-    problems = validate_record(record, version="2")
-    assert any("Additional properties are not allowed" in p for p in problems), problems
-
-
-def test_version_3_rejects_a_release_date_on_an_advisory_fix():
-    record = v3_record()
+def test_rejects_a_release_date_on_an_advisory_fix():
+    record = valid_record()
     candidate = {k: v for k, v in record["candidates"][1].items() if k != "released_at"}
     record["candidates"].append({**candidate, "basis": "advisory_fix"})
     # Its advisory isn't in the fixture, which the semantic checks report either way.
-    without = validate_record(record, version="3")
+    without = validate_record(record)
     record["candidates"][-1]["released_at"] = "2026-09-10T03:16:59+00:00"
-    added = set(validate_record(record, version="3")) - set(without)
+    added = set(validate_record(record)) - set(without)
     assert len(added) == 1 and "should not be valid" in added.pop(), added
 
 
-def test_version_3_accepts_a_candidate_with_and_without_a_group():
-    record = v3_record()
+def test_accepts_a_candidate_with_and_without_a_group():
+    record = valid_record()
     assert record["candidates"][0]["group"] == "microsoft"
     assert "group" not in record["candidates"][1]
-    assert validate_record(record, version="3") == []
+    assert validate_record(record) == []
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
     [("", "should be non-empty"), (None, "is not of type 'string'")],
 )
-def test_version_3_rejects_a_malformed_group(value, expected):
-    record = v3_record()
+def test_rejects_a_malformed_group(value, expected):
+    record = valid_record()
     record["candidates"][0]["group"] = value
-    problems = validate_record(record, version="3")
+    problems = validate_record(record)
     assert any(expected in p for p in problems), problems
 
 
-def test_version_2_has_no_group():
-    record = json.loads(FIXTURE_V2.read_text())
-    record["candidates"][0]["group"] = "microsoft"
-    problems = validate_record(record, version="2")
-    assert any("Additional properties are not allowed" in p for p in problems), problems
-
-
-def test_version_3_requires_the_selection():
-    record = v3_record()
+def test_requires_the_selection():
+    record = valid_record()
     del record["selection"]
     assert any("'selection' is a required property" in p for p in validate_record(record))
 
 
-def test_versions_1_and_2_have_no_selection():
-    for version, path in (("1", FIXTURE_V1), ("2", FIXTURE_V2)):
-        record = json.loads(path.read_text())
-        record["selection"] = v3_record()["selection"]
-        problems = validate_record(record, version=version)
-        assert any("Additional properties are not allowed" in p for p in problems), problems
-
-
 def test_the_fixture_selection_has_every_kind_of_part():
-    selection = v3_record()["selection"]
-    assert [u["reasons"] for u in selection["units"]] == [["security"], ["lifecycle"], ["batch"]]
+    selection = valid_record()["selection"]
+    assert [u["reasons"] for u in selection["units"]] == [["security", "lifecycle"], ["batch"]]
     assert {r["kind"] for r in selection["not_prepared"]} == {
         "no_route",
         "not_evaluated",
@@ -433,8 +384,9 @@ def test_the_fixture_selection_has_every_kind_of_part():
 
 
 UNIT = ("selection", "units", 0)
-TARGET = ("selection", "units", 0, "targets", 0)
+TARGET = ("selection", "units", 0, "targets", 1)
 REPORT = ("selection", "not_prepared", 0)
+BATCH = ("selection", "units", 1)
 
 
 def at(record, path):
@@ -482,30 +434,71 @@ def at(record, path):
             {"minimum_release_age_days": -1},
             "less than the minimum",
         ),
+        ("a unit without a position", UNIT, {"position": None}, "is not of type 'integer'"),
+        ("a position of 0", UNIT, {"position": 0}, "less than the minimum"),
+        ("a unit without scopes", UNIT, {"scopes": None}, "is not of type 'array'"),
+        (
+            "a scope of another ecosystem",
+            UNIT,
+            {"scopes": [{"ecosystem": "docker", "directory": "proxy"}]},
+            "is not one of",
+        ),
+        (
+            "a scope outside the repository",
+            UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": "../proxy"}]},
+            "does not match",
+        ),
+        (
+            "a scope with a trailing slash",
+            UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": "proxy/"}]},
+            "does not match",
+        ),
+        (
+            "the root as an empty directory",
+            UNIT,
+            {"scopes": [{"ecosystem": "go", "directory": ""}]},
+            "should be non-empty",
+        ),
+        ("the integration's name", UNIT, {"name": "integration"}, "should not be valid"),
+        ("the base branch's name", UNIT, {"name": "base"}, "should not be valid"),
+        ("the trial branch's name", UNIT, {"name": "trial"}, "should not be valid"),
+        ("the release branch's name", UNIT, {"name": "release"}, "should not be valid"),
+        (
+            "a batch unit named after a scope",
+            BATCH,
+            {"subject": {"scope": GO_PROXY}},
+            "should not be valid",
+        ),
+        (
+            "a security unit named after a group",
+            UNIT,
+            {"subject": {"group": "go"}},
+            "should not be valid",
+        ),
     ],
 )
 def test_a_malformed_selection_fails_the_schema(description, path, change, expected):
-    record = v3_record()
+    record = valid_record()
     at(record, path).update(change)
     problems = validate_record(record)
     assert problems and any(expected in p for p in problems), (description, problems)
 
 
 def test_a_unit_needs_the_evidence_of_each_of_its_reasons():
-    for index, evidence in ((0, "advisories"), (1, "lifecycle"), (2, "batch_window")):
-        record = v3_record()
+    for index, evidence in ((0, "advisories"), (0, "lifecycle"), (1, "batch_window")):
+        record = valid_record()
         del record["selection"]["units"][index]["evidence"][evidence]
         assert validate_record(record), evidence
-    record = v3_record()
-    record["selection"]["units"][0]["evidence"]["lifecycle"] = [
-        {"product": "go", "line": "1.25", "state": "end_of_life"}
-    ]
+    record = valid_record()
+    record["selection"]["units"][0]["evidence"]["lifecycle"] = [{"product": "go", "line": "1.25"}]
     assert validate_record(record)
 
 
 def test_a_report_needs_what_its_kind_is_about():
     for index, missing in ((0, "advisory"), (2, "old_enough_on")):
-        record = v3_record()
+        record = valid_record()
         del record["selection"]["not_prepared"][index][missing]
         assert validate_record(record), missing
 
@@ -563,7 +556,7 @@ def test_a_report_needs_what_its_kind_is_about():
     ],
 )
 def test_the_selection_only_names_what_the_record_has(description, change, expected):
-    record = v3_record()
+    record = valid_record()
     change(record["selection"])
     problems = validate_record(record)
     assert any(expected in p for p in problems), (description, problems)
@@ -571,7 +564,7 @@ def test_the_selection_only_names_what_the_record_has(description, change, expec
 
 def with_open_report(record, *, named=True, reported=True):
     """The fixture with a held fix on the batch unit's dependency."""
-    batch = record["selection"]["units"][2]
+    batch = record["selection"]["units"][1]
     dep_id = batch["targets"][0]["dependency"]
     reference = {
         "kind": "fix_held",
@@ -589,7 +582,7 @@ def with_open_report(record, *, named=True, reported=True):
 
 
 def test_a_batch_unit_names_the_open_security_reports_of_its_dependencies():
-    assert validate_record(with_open_report(v3_record())) == []
+    assert validate_record(with_open_report(valid_record())) == []
 
 
 @pytest.mark.parametrize(
@@ -607,7 +600,7 @@ def test_a_batch_unit_names_the_open_security_reports_of_its_dependencies():
         ),
         (
             "a named report about another dependency",
-            lambda r: with_open_report(r)["selection"]["units"][2]["evidence"][
+            lambda r: with_open_report(r)["selection"]["units"][1]["evidence"][
                 "open_security_reports"
             ][0].update(dependency="nuget:Directory.Packages.props:Microsoft.OpenApi"),
             "open_security_reports[0]: no security report",
@@ -615,16 +608,16 @@ def test_a_batch_unit_names_the_open_security_reports_of_its_dependencies():
     ],
 )
 def test_open_security_reports_are_checked(description, change, expected):
-    record = v3_record()
+    record = valid_record()
     change(record)
     problems = validate_record(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
 def test_only_a_batch_unit_names_open_security_reports():
-    record = with_open_report(v3_record())
-    reports = record["selection"]["units"][2]["evidence"].pop("open_security_reports")
-    record["selection"]["units"][1]["evidence"]["open_security_reports"] = reports
+    record = with_open_report(valid_record())
+    reports = record["selection"]["units"][1]["evidence"].pop("open_security_reports")
+    record["selection"]["units"][0]["evidence"]["open_security_reports"] = reports
     assert any("should not be valid" in p for p in validate_record(record))
 
 
@@ -636,7 +629,7 @@ def test_only_a_batch_unit_names_open_security_reports():
     ],
 )
 def test_fix_reached_by_is_absent_when_reach_is_unknown_or_not_judged(change, expected):
-    record = v3_record()
+    record = valid_record()
     # The fixture's advisory names no fixed version, so the scan judged no candidate against it.
     record["vulnerabilities"][0] |= change
     problems = validate_record(record)
@@ -644,22 +637,28 @@ def test_fix_reached_by_is_absent_when_reach_is_unknown_or_not_judged(change, ex
 
 
 def test_a_unit_is_breaking_exactly_when_it_moves_a_lifecycle_or_a_major():
-    for index, wrong in ((0, True), (1, False)):
-        record = v3_record()
+    for index, wrong in ((0, False), (1, True)):
+        record = valid_record()
         record["selection"]["units"][index]["breaking"] = wrong
         assert any(".breaking:" in p for p in validate_record(record)), index
-    record = v3_record()
-    record["selection"]["units"][0]["targets"][0]["update_type"] = "major"
-    record["candidates"][-1]["update_type"] = "major"
+    record = valid_record()
+    target = record["selection"]["units"][1]["targets"][0]
+    target["update_type"] = "major"
+    [candidate] = [
+        c
+        for c in record["candidates"]
+        if (c["dependency"], c["version"]) == (target["dependency"], target["version"])
+    ]
+    candidate["update_type"] = "major"
     problems = validate_record(record)
-    assert any("$.selection.units[0].breaking" in p for p in problems), problems
-    record["selection"]["units"][0]["breaking"] = True
+    assert any("$.selection.units[1].breaking" in p for p in problems), problems
+    record["selection"]["units"][1]["breaking"] = True
     assert validate_record(record) == []
 
 
 def test_a_dependency_is_the_target_of_one_unit_only():
-    record = v3_record()
-    record["selection"]["units"][2]["targets"].append(
+    record = valid_record()
+    record["selection"]["units"][1]["targets"].append(
         dict(record["selection"]["units"][0]["targets"][0])
     )
     problems = validate_record(record)
@@ -667,13 +666,13 @@ def test_a_dependency_is_the_target_of_one_unit_only():
 
 
 def test_a_security_unit_cites_real_advisories_whose_fix_its_target_reaches():
-    record = v3_record()
+    record = valid_record()
     record["selection"]["units"][0]["evidence"]["advisories"][0]["advisory"] = "GO-0000-0000"
     problems = validate_record(record)
     assert any("no such advisory on" in p for p in problems), problems
 
-    record = v3_record()
-    target = record["selection"]["units"][0]["targets"][0]
+    record = valid_record()
+    target = record["selection"]["units"][0]["targets"][1]
     record["candidates"].append(
         {
             "dependency": target["dependency"],
@@ -692,7 +691,7 @@ def test_a_security_unit_cites_real_advisories_whose_fix_its_target_reaches():
     ["Upper", "-lead", "trail-", "a..b", "with space", "a/b", "x.lock", "", "a" * 101],
 )
 def test_a_unit_name_must_be_safe_as_a_branch_name(name):
-    record = v3_record()
+    record = valid_record()
     record["selection"]["units"][0]["name"] = name
     assert validate_record(record), name
 
@@ -700,31 +699,19 @@ def test_a_unit_name_must_be_safe_as_a_branch_name(name):
 def test_every_name_the_selection_makes_passes_the_schema():
     from sdlc.selection import branch_name
 
-    record = v3_record()
+    record = valid_record()
     for text in ("Aspire.AppHost.Sdk", "a..b", "x.lock", "--x--", "A/B c", "z" * 300, "é"):
-        record["selection"]["units"][0]["name"] = branch_name(text)
+        record["selection"]["units"][1]["name"] = branch_name(text)
         problems = [p for p in validate_record(record) if ".name" in p]
         assert problems == [], (text, problems)
 
 
-FIXTURE_V4 = Path(__file__).parent / "fixtures" / "records" / "valid.json"
-GO_PROXY = {"ecosystem": "go", "directory": "proxy"}
+def test_the_fixture_record_is_valid():
+    assert validate_record(valid_record()) == []
 
 
-def v4_record_text():
-    return FIXTURE_V4.read_text()
-
-
-def v4_record():
-    return json.loads(v4_record_text())
-
-
-def test_version_4_record_passes_its_own_schema():
-    assert validate_record(v4_record(), version="4") == []
-
-
-def test_version_4_record_has_scopes_positions_and_a_merged_unit():
-    units = v4_record()["selection"]["units"]
+def test_record_has_scopes_positions_and_a_merged_unit():
+    units = valid_record()["selection"]["units"]
     assert [(u["name"], u["position"]) for u in units] == [("go-proxy", 1), ("microsoft", 2)]
     assert units[0]["reasons"] == ["security", "lifecycle"]
     assert units[0]["subject"] == {"scope": GO_PROXY}
@@ -732,34 +719,20 @@ def test_version_4_record_has_scopes_positions_and_a_merged_unit():
 
 
 def test_a_selection_for_another_date_says_it_was_given():
-    record = v4_record()
+    record = valid_record()
     scanned = record["scanned_at"][:10]
     record["selection"]["date"] = "2027-01-04"
-    assert any(f"isn't the scan's date {scanned}" in p for p in validate_record(record, "4"))
+    assert any(f"isn't the scan's date {scanned}" in p for p in validate_record(record))
     record["selection"]["date_source"] = "option"
-    assert validate_record(record, version="4") == []
-
-
-def test_versions_3_and_4_refuse_each_others_records():
-    assert any("'3' was expected" in p for p in validate_record(v4_record(), version="3"))
-    assert any("'4' was expected" in p for p in validate_record(v3_record(), version="4"))
-
-
-def test_version_3_has_no_scopes_positions_or_pseudo_versions():
-    record = v3_record()
-    unit = record["selection"]["units"][0]
-    unit.update(position=1, scopes=[GO_PROXY])
-    unit["targets"][0]["pseudo_version"] = True
-    problems = validate_record(record, version="3")
-    assert any("Additional properties are not allowed" in p for p in problems), problems
+    assert validate_record(record) == []
 
 
 PSEUDO = "v0.45.1-0.20261009181718-2f1f834330b2"
 
 
 def pseudo_version_record():
-    """The v4 record with x/net's fix reached only by a pseudo-version, its target."""
-    text = v4_record_text().replace('"v0.45.0"', f'"{PSEUDO}"')
+    """The valid record with x/net's fix reached only by a pseudo-version, its target."""
+    text = valid_record_text().replace('"v0.45.0"', f'"{PSEUDO}"')
     record = json.loads(text)
     [target] = [
         t
@@ -770,112 +743,53 @@ def pseudo_version_record():
     return record, target
 
 
-def test_version_4_accepts_a_pseudo_version_target():
+def test_accepts_a_pseudo_version_target():
     record, target = pseudo_version_record()
     target["pseudo_version"] = True
-    assert validate_record(record, version="4") == []
+    assert validate_record(record) == []
 
 
-def test_version_4_wants_a_pseudo_version_target_marked():
+def test_wants_a_pseudo_version_target_marked():
     record, _ = pseudo_version_record()
-    assert validate_record(record, version="4") == [
+    assert validate_record(record) == [
         "$.selection.units[0].targets[1]: a Go pseudo-version, but not marked as one"
     ]
 
 
 @pytest.mark.parametrize("ecosystem", ["nuget", "docker", "golang-version"])
-def test_version_4_marks_only_a_go_modules_pseudo_version(ecosystem):
+def test_marks_only_a_go_modules_pseudo_version(ecosystem):
     record, target = pseudo_version_record()
     target["pseudo_version"] = True
     for entry in record["inventory"]:
         if entry["id"] == target["dependency"]:
             entry["ecosystem"] = ecosystem
-    assert validate_record(record, version="4") == [
+    assert validate_record(record) == [
         "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
     ]
 
 
-def test_version_4_marks_no_tagged_release_as_a_pseudo_version():
-    record = v4_record()
+def test_marks_no_tagged_release_as_a_pseudo_version():
+    record = valid_record()
     record["selection"]["units"][0]["targets"][1]["pseudo_version"] = True
-    assert validate_record(record, version="4") == [
+    assert validate_record(record) == [
         "$.selection.units[0].targets[1].pseudo_version: not a Go module's pseudo-version"
     ]
 
 
-def test_version_4_accepts_a_lifecycle_unit_named_after_its_scope():
-    record = v4_record()
+def test_accepts_a_lifecycle_unit_named_after_its_scope():
+    record = valid_record()
     unit = record["selection"]["units"][0]
     unit["reasons"] = ["lifecycle"]
     del unit["evidence"]["advisories"]
     unit["targets"] = [t for t in unit["targets"] if t["dependency"].endswith(":go")]
-    assert validate_record(record, version="4") == []
-
-
-V4_UNIT = ("selection", "units", 0)
-V4_BATCH = ("selection", "units", 1)
-
-
-@pytest.mark.parametrize(
-    ("description", "path", "change", "expected"),
-    [
-        ("a unit without a position", V4_UNIT, {"position": None}, "is not of type 'integer'"),
-        ("a position of 0", V4_UNIT, {"position": 0}, "less than the minimum"),
-        ("a unit without scopes", V4_UNIT, {"scopes": None}, "is not of type 'array'"),
-        (
-            "a scope of another ecosystem",
-            V4_UNIT,
-            {"scopes": [{"ecosystem": "docker", "directory": "proxy"}]},
-            "is not one of",
-        ),
-        (
-            "a scope outside the repository",
-            V4_UNIT,
-            {"scopes": [{"ecosystem": "go", "directory": "../proxy"}]},
-            "does not match",
-        ),
-        (
-            "a scope with a trailing slash",
-            V4_UNIT,
-            {"scopes": [{"ecosystem": "go", "directory": "proxy/"}]},
-            "does not match",
-        ),
-        (
-            "the root as an empty directory",
-            V4_UNIT,
-            {"scopes": [{"ecosystem": "go", "directory": ""}]},
-            "should be non-empty",
-        ),
-        ("the integration's name", V4_UNIT, {"name": "integration"}, "should not be valid"),
-        ("the base branch's name", V4_UNIT, {"name": "base"}, "should not be valid"),
-        ("the trial branch's name", V4_UNIT, {"name": "trial"}, "should not be valid"),
-        ("the release branch's name", V4_UNIT, {"name": "release"}, "should not be valid"),
-        (
-            "a batch unit named after a scope",
-            V4_BATCH,
-            {"subject": {"scope": GO_PROXY}},
-            "should not be valid",
-        ),
-        (
-            "a security unit named after a group",
-            V4_UNIT,
-            {"subject": {"group": "go"}},
-            "should not be valid",
-        ),
-    ],
-)
-def test_a_malformed_version_4_selection_fails_the_schema(description, path, change, expected):
-    record = v4_record()
-    at(record, path).update(change)
-    problems = validate_record(record, version="4")
-    assert problems and any(expected in p for p in problems), (description, problems)
+    assert validate_record(record) == []
 
 
 @pytest.mark.parametrize("value", [False, "yes", None])
 def test_a_pseudo_version_mark_is_only_ever_true(value):
-    record = v4_record()
+    record = valid_record()
     record["selection"]["units"][0]["targets"][0]["pseudo_version"] = value
-    assert validate_record(record, version="4")
+    assert validate_record(record)
 
 
 @pytest.mark.parametrize(
@@ -908,10 +822,10 @@ def test_a_pseudo_version_mark_is_only_ever_true(value):
         ),
     ],
 )
-def test_version_4_checks_the_order_and_the_scopes(description, change, expected):
-    record = v4_record()
+def test_checks_the_order_and_the_scopes(description, change, expected):
+    record = valid_record()
     change(record["selection"]["units"])
-    problems = validate_record(record, version="4")
+    problems = validate_record(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
@@ -973,21 +887,21 @@ def unscoped_security_unit(units):
         ),
     ],
 )
-def test_version_4_checks_that_units_merge_per_scope(description, change, expected):
-    record = v4_record()
+def test_checks_that_units_merge_per_scope(description, change, expected):
+    record = valid_record()
     change(record["selection"]["units"])
-    problems = validate_record(record, version="4")
+    problems = validate_record(record)
     assert any(expected in p for p in problems), (description, problems)
 
 
 def test_a_unit_with_a_colliding_name_may_have_another_name_than_its_scope():
-    record = v4_record()
+    record = valid_record()
     record["selection"]["units"][0] |= {"name": "go-proxy-1a2b3c4d", "name_collision": True}
-    assert validate_record(record, version="4") == []
+    assert validate_record(record) == []
 
 
 def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages():
-    record = v4_record()
+    record = valid_record()
     for entry in record["inventory"]:
         if entry["location"]["file"] == "Directory.Packages.props":
             entry["location"]["file"] = "src/Directory.Packages.props"
@@ -995,7 +909,7 @@ def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages(
     # inventory: without it, the package is scoped to its own project's directory.
     unit = record["selection"]["units"][1]
     unit["scopes"] = [{"ecosystem": "nuget", "directory": "src"}]
-    assert validate_record(record, version="4") == []
+    assert validate_record(record) == []
     record["inventory"] = [
         e for e in record["inventory"] if e["location"]["file"] != "src/Directory.Packages.props"
     ]
@@ -1006,7 +920,7 @@ def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages(
     selection["not_prepared"] = [
         r for r in selection["not_prepared"] if "Directory.Packages" not in r.get("dependency", "")
     ]
-    problems = validate_record(record, version="4")
+    problems = validate_record(record)
     assert any("units[1].scopes: not the scopes of its targets" in p for p in problems), problems
     record["gaps"].append(
         {
@@ -1015,4 +929,4 @@ def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages(
             "reason": "Renovate couldn't read it.",
         }
     )
-    assert validate_record(record, version="4") == []
+    assert validate_record(record) == []

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/scan-record.v4.json",
-  "title": "Dependency scan record, version 4",
+  "$id": "https://github.com/alanta/azure-egress-proxy-sdlc/schemas/scan-record.json",
+  "title": "Dependency scan record",
   "description": "Everything a revision scan found about one pinned commit of a subject repository. Every state is explicit: a gap, a failed lookup or an unavailable source is recorded, never left out.",
   "type": "object",
   "additionalProperties": false,
