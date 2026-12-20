@@ -7,7 +7,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit a prepare run makes).
 - `renovate`, `native`, `osv`, `govulncheck`, `dependabot`, `lifecycle`, `coverage`, `consistency` — the sources an inventory and its candidates come from.
 - `policy` — the subject's update policy. `selection` — which units to prepare, why and to which versions; `pseudo`, `gover`, `gomodver`, `scope` help it.
-- `record`, `report`, `outputs` — the scan record, its report and the run directory.
+- `record`, `report`, `outputs` — the scan record (its one schema, `schemas/scan-record.json`, and the checks a schema can't express), its report and the run directory.
 
 ## Prepare: `sdlc prepare`
 

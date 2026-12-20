@@ -354,7 +354,7 @@ def _would_prepare(view: _View) -> list[str]:
     units = selection["units"]
     if not units:
         lines += ["No unit would be prepared.", ""]
-    if units and "position" in units[0]:  # from version 4
+    else:
         lines += [
             "In the order they would be integrated: by their most urgent reason (security, "
             "lifecycle, batch), then by name.",
@@ -403,14 +403,13 @@ def _unit(
     units, it gives the unit's position among them."""
     reasons = ", ".join(unit["reasons"])
     lines = [f"### {text(unit['name'])}", ""]
-    if of is not None and "position" in unit:
+    if of is not None:
         lines.append(f"- **Position:** {unit['position']} of {of}")
     lines += [
         f"- **Reason:** {reasons}",
         f"- **Breaking:** {'yes' if unit['breaking'] else 'no'}",
+        f"- **Scopes:** {_scopes(unit['scopes'])}",
     ]
-    if "scopes" in unit:  # from version 4
-        lines.append(f"- **Scopes:** {_scopes(unit['scopes'])}")
     if unit.get("name_collision"):
         lines.append("- **Name:** changed to tell it apart from another unit with the same name")
     rows = []

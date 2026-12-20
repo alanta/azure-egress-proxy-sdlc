@@ -21,7 +21,7 @@ class Record:
 
     def __init__(self, policy: Policy = TRIAL):
         self.record = {
-            "schema_version": "3",
+            "schema_version": "4",
             "scanned_at": "2026-10-15T09:00:00+00:00",
             "policy": policy.source,
             "inventory": [],

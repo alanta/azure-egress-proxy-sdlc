@@ -15,20 +15,13 @@ SCHEMA_VERSION = "4"
 
 
 @cache
-def schema(version: str = SCHEMA_VERSION) -> dict[str, Any]:
-    text = files("sdlc").joinpath(f"schemas/scan-record.v{version}.json").read_text()
-    return json.loads(text)
+def schema() -> dict[str, Any]:
+    return json.loads(files("sdlc").joinpath("schemas/scan-record.json").read_text())
 
 
-def validate_record(record: Any, version: str = SCHEMA_VERSION) -> list[str]:
-    """Return every problem with a scan record; an empty list means it is valid.
-
-    A version 1 record is checked against its own schema, but its `parity` section, which no
-    scan writes any more, gets no checks beyond that schema.
-    """
-    validator = Draft202012Validator(
-        schema(version), format_checker=Draft202012Validator.FORMAT_CHECKER
-    )
+def validate_record(record: Any) -> list[str]:
+    """Return every problem with a scan record; an empty list means it is valid."""
+    validator = Draft202012Validator(schema(), format_checker=Draft202012Validator.FORMAT_CHECKER)
     problems = [
         f"{error.json_path}: {error.message}"
         for error in sorted(validator.iter_errors(record), key=lambda e: e.json_path)
@@ -58,7 +51,7 @@ def _consistency_problems(record: dict[str, Any]) -> list[str]:
         for i, c in enumerate(record["candidates"])
         if "released_at" in c
     ]
-    selection = record.get("selection", {"units": [], "not_prepared": []})  # none before 3
+    selection = record["selection"]
     timestamps += [
         (f"$.selection.units[{i}].targets[{j}].released_at", t["released_at"])
         for i, unit in enumerate(selection["units"])
@@ -213,9 +206,7 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
     """The selection only names dependencies of the inventory and in-scope candidates of them,
     on the scan's own date unless it says it was given another, and gives every unit a name of
     its own."""
-    selection = record.get("selection")
-    if selection is None:  # versions 1 and 2 have none
-        return []
+    selection = record["selection"]
     problems = []
     entries = {d["id"]: d for d in record["inventory"]}
     in_scope = {
@@ -294,18 +285,17 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
         for dep_id in [report.get("dependency"), *report.get("dependencies", [])]:
             if dep_id is not None and dep_id not in entries:
                 problems.append(f"$.selection.not_prepared[{i}]: unknown dependency id {dep_id!r}")
-    if record["schema_version"] not in ("1", "2", "3"):
-        problems += _order_problems(selection["units"])
-        problems += _scope_problems(record)
-        problems += _pseudo_version_problems(record, entries)
+    problems += _order_problems(selection["units"])
+    problems += _scope_problems(record)
+    problems += _pseudo_version_problems(record, entries)
     return problems
 
 
 def _pseudo_version_problems(
     record: dict[str, Any], entries: dict[str, dict[str, Any]]
 ) -> list[str]:
-    """From version 4: a target says it is a pseudo-version exactly when it is a Go module's
-    pseudo-version, by Go's own syntax."""
+    """A target says it is a pseudo-version exactly when it is a Go module's pseudo-version, by
+    Go's own syntax."""
     problems = []
     for i, unit in enumerate(record["selection"]["units"]):
         for j, target in enumerate(unit["targets"]):
@@ -322,8 +312,8 @@ def _pseudo_version_problems(
 
 
 def _order_problems(units: list[dict[str, Any]]) -> list[str]:
-    """From version 4: the units are listed in the order of their positions, from 1, that order
-    is by the most urgent reason and then by name, and each unit lists its scopes sorted."""
+    """The units are listed in the order of their positions, from 1, that order is by the most
+    urgent reason and then by name, and each unit lists its scopes sorted."""
     problems = []
     for i, unit in enumerate(units):
         path = f"$.selection.units[{i}]"
@@ -345,8 +335,8 @@ def _order_key(unit: dict[str, Any]) -> tuple[int, str]:
 
 
 def _scope_problems(record: dict[str, Any]) -> list[str]:
-    """From version 4: each unit lists the scopes of its targets; security and lifecycle units
-    that share a scope are one unit, named after its first scope, and only such a unit is."""
+    """Each unit lists the scopes of its targets; security and lifecycle units that share a scope
+    are one unit, named after its first scope, and only such a unit is."""
     problems = []
     scopes = scope.scopes(record["inventory"], record["gaps"])
     owners: dict[scope.Scope, int] = {}
