@@ -867,7 +867,6 @@ A_TARGET = [target(A, "1.0.0", "1.1.0")]
 
 
 def valid(result):
-    # The check is the version 2 record's; version 1's flow converts it (prepare._check).
     validator = Draft202012Validator({"$ref": "#/$defs/check", "$defs": schema()["$defs"]})
     return [e.message for e in validator.iter_errors(result)]
 
