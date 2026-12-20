@@ -64,9 +64,10 @@ def decide(integration: dict[str, Any], release_pr: dict[str, Any], unexpected: 
         action == "kept" and found is not None and found["head"] == integration["tip"]
     )
     if holds_tip:
-        state = ci_stage(found) if found is not None else {"state": "unknown"}
-        if found is not None and state["state"] in WAITING and not state.get("awaiting_approval"):
-            return Decision(None, "release_ci", state["state"], found["head"])
+        if found is not None:
+            state = ci_stage(found)
+            if state["state"] in WAITING and not state.get("awaiting_approval"):
+                return Decision(None, "release_ci", state["state"], found["head"])
         return Decision("release_pr", "release_ci")
     stages = integration["releasable"]["stages"]
     if action == "none":
