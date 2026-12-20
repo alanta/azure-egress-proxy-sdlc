@@ -14,11 +14,11 @@ Everything the agent leaves behind is untrusted:
   which `agent_log` renders, made safe, into a log in the run directory that nothing reads
   back, counting the tool calls. Only its result is read, from the stream's last line,
   against a strict schema, and only the turns, the cost and the session id are taken from
-  it, each checked for
-  type and bounds; the session id must be the one the host gave the run. Anything else is an
-  agent step whose result is an error, in the system's own words. The agent can still write
-  a result of its own, so its turns, cost and error flag are only what it says: they count
-  for accounting and for whether the attempt failed, and never pass a gate.
+  it, each checked for type and bounds; the session id must be the one the host gave the
+  run. Anything else is an agent step whose result is an error, in the system's own words.
+  The agent can still write a result of its own, so its turns, cost and error flag are only
+  what it says: they count for accounting and for whether the attempt failed, and never
+  pass a gate.
 - The workspace is the agent's too. After the run, once its container is gone, the host never
   runs git in it. It takes back only the files `sandbox.regular_files` accepts, into its own
   checkout, whose working tree it empties first, so a file the agent removed is removed there
