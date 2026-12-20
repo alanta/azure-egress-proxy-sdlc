@@ -220,6 +220,7 @@ def test_a_logs_name_comes_from_the_unit_and_role_and_never_leaves_its_directory
     assert again.relative == "logs/lifecycle-go-1.25-apply-2.log"
     for unit in ("../../etc/passwd", ".hidden", "a/b", "a..b"):
         named = AgentLog.in_run(tmp_path, unit, "repair")
+        assert named.path is not None and named.relative is not None
         assert named.path.parent == tmp_path / "logs"
         assert named.relative.startswith("logs/") and "/" not in named.relative[5:]
         assert len(named.relative) == len("logs/") + 12 + len("-repair.log")
@@ -276,6 +277,7 @@ def test_a_run_out_of_time_still_removes_its_container_with_a_sink(monkeypatch, 
     box = started(monkeypatch, calls)
 
     def timed_out(argv, env, timeout, sink=None):
+        assert sink is not None, "the run gives its sink"
         sink("stdout", "partial")
         return None, "", ""
 

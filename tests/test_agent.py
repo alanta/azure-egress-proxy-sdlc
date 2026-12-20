@@ -159,8 +159,10 @@ class Fake:
             return agent.Ran(IMAGE, "2.1.336", None, self.error, self.refused, self.timed_out)
         stdout = self.stdout(session) if callable(self.stdout) else self.stdout
         stdout = answer(session) if stdout is None else stdout
-        for line in self.stream or ():  # the events before the result, as the log gets them
-            log("stdout", line)
+        if self.stream:  # the events before the result, as the log gets them
+            assert log is not None, "the agent's step gives the run its log"
+            for line in self.stream:
+                log("stdout", line)
         return agent.Ran(IMAGE, "2.1.336", Result(self.returncode, stdout, ""), None, self.refused)
 
 

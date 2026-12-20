@@ -223,9 +223,10 @@ class Records:
             date_source=self.date_source,
             follow=follow,
         )
-        name = pass_name(follow["pass"]) if follow is not None else None
-        if name is not None and not write(prepared, self.record_path, name, run.progress):
-            raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
+        if follow is not None:
+            name = pass_name(follow["pass"])
+            if not write(prepared, self.record_path, name, run.progress):
+                raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
 
     def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:

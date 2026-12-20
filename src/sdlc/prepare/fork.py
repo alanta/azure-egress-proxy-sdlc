@@ -122,7 +122,7 @@ def ci_stage(ci_record: dict[str, Any]) -> dict[str, Any]:
     the maintainer."""
     if ci.not_started(ci_record):
         return {"state": "not_started"}
-    found = {"state": _CI.get(ci_record["state"], "unknown")}
+    found: dict[str, Any] = {"state": _CI.get(ci_record["state"], "unknown")}
     if ci_record.get("awaiting_approval"):
         found["awaiting_approval"] = True
     return found

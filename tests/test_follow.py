@@ -26,7 +26,7 @@ from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 from test_progress import at_noon, steps
 
-from sdlc import closed, integration_branch, prepare_report
+from sdlc import closed, deliver, integration_branch, prepare_report
 from sdlc.dependabot import Response
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
@@ -70,7 +70,9 @@ def follow_of(record):
 
 
 def tip_of(fork_path):
-    return on_fork(fork_path, integration_branch.BRANCH)
+    tip = on_fork(fork_path, integration_branch.BRANCH)
+    assert tip is not None, "the integration branch is on the fork"
+    return tip
 
 
 def dry_run_passes(github, tip):
@@ -481,7 +483,8 @@ def test_what_a_pass_leaves_decides_the_next(judged, release_pr, unexpected, dec
     ],
 )
 def test_a_passs_spending_is_its_own(before, spent, cap, pass_spent):
-    run = Run(scan={}, policy=None, fork=None, base="main", machine_token="", read_token="")
+    fork = deliver.fork_for(SUBJECT, "alanta-factory")
+    run = Run(scan={}, policy=None, fork=fork, base="main", machine_token="", read_token="")
     run.spent, run.this_pass = spent, Pass(spent_before=before)
     found = records.spending(run)
     assert found["cap_usd"] == pytest.approx(cap)

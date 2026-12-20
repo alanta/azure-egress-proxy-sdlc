@@ -218,9 +218,10 @@ def started(monkeypatch, calls, stdout="out", stderr="", state=None, returncode=
 
     def fake_bounded(argv, env, timeout, sink=None):
         calls.append((argv, {"env": env, "timeout": timeout}))
-        for stream, text in (("stdout", stdout), ("stderr", stderr)):
-            for line in text.splitlines() if sink else ():
-                sink(stream, line)
+        if sink is not None:
+            for stream, text in (("stdout", stdout), ("stderr", stderr)):
+                for line in text.splitlines():
+                    sink(stream, line)
         return returncode, stdout, stderr
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)

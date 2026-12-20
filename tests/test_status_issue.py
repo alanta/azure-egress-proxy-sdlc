@@ -88,6 +88,7 @@ class FakeIssues:
                 query["page"] = str(page + 1)
                 headers["link"] = f'<{API}{path}?{urllib.parse.urlencode(query)}>; rel="next"'
             return Response(200, headers, json.dumps(chunk).encode())
+        assert payload is not None, "a write carries its payload"
         if method == "POST":
             number = self.add(f"{owner}/{name}", body=payload["body"])
             issues[number]["title"] = payload["title"]

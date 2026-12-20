@@ -247,17 +247,17 @@ def prepare_units(checkout: Path, run: Run, entries: list[dict] | None = None) -
             found = error  # recorded as the release PR's failure
         read, pr_head = _release_ci(run, found, integration)
         integration["releasable"] = releasable(integration, read.get(integration["tip"]))
-        run.this_pass.release_pr = release.deliver_release(
+        delivered = release.deliver_release(
             checkout, run, entries, integration, escalations(entries, integration["guard"]), found
         )
+        run.this_pass.release_pr = delivered
     except Exception as error:  # recorded for the release PR, and the run fails
         run.unexpected.append(release.NAME)
         detail = f"an unexpected error: {type(error).__name__}"
         run.this_pass.release_pr = {"action": "failed", "error": detail}
     else:
         try:
-            this = run.this_pass
-            this.release_pr = _with_release_ci(run, this.release_pr, pr_head, read)
+            run.this_pass.release_pr = _with_release_ci(run, delivered, pr_head, read)
         except Exception:  # what was delivered stays recorded, and the run fails
             run.unexpected.append(release.NAME)
     return integration

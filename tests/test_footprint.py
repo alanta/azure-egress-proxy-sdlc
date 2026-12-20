@@ -1310,15 +1310,21 @@ def test_the_sandbox_gets_the_settings(monkeypatch, tmp_path):
 
 
 def test_the_counted_runner_passes_the_settings_on():
-    from types import SimpleNamespace
-
-    from sdlc import prepare
+    from sdlc import deliver, prepare
     from sdlc.agent_log import AgentLog
 
     seen = []
-    run = SimpleNamespace(given=0, agent_runner=lambda *args: seen.append(args))
+    fork = deliver.fork_for("alanta/azure-egress-proxy", "alanta-factory")
+    run = prepare.Run(scan={}, policy=None, fork=fork, base="main", machine_token="", read_token="")
+    ran = agent.Ran("image", "2.1.336", None, "not run", [])
+
+    def runner(*args):
+        seen.append(args)
+        return ran
+
+    run.agent_runner = runner
     log = AgentLog()
-    prepare.Run.counted_runner(run, Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log)
+    assert run.counted_runner(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log) is ran
     assert seen == [(Path("w"), ["claude"], "t", {"GOTOOLCHAIN": "local"}, log)]
     assert run.given == 1
 

@@ -65,7 +65,7 @@ def decide(integration: dict[str, Any], release_pr: dict[str, Any], unexpected: 
     )
     if holds_tip:
         state = ci_stage(found) if found is not None else {"state": "unknown"}
-        if state["state"] in WAITING and not state.get("awaiting_approval"):
+        if found is not None and state["state"] in WAITING and not state.get("awaiting_approval"):
             return Decision(None, "release_ci", state["state"], found["head"])
         return Decision("release_pr", "release_ci")
     stages = integration["releasable"]["stages"]
@@ -105,7 +105,7 @@ def follow(
     `entries`, and its record's `follow`. Each pass, each wait and the stop are reported
     (`Run.progress`)."""
     started = clock()
-    first_seen: dict[tuple[str, str | None], float] = {}
+    first_seen: dict[tuple[str | None, str | None], float] = {}
     passes = 0
     while True:
         passes += 1

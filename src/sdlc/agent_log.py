@@ -226,7 +226,8 @@ def _result_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        texts = [b.get("text") for b in content if isinstance(b, dict)]
-        if all(isinstance(t, str) for t in texts):
+        blocks = [b for b in content if isinstance(b, dict)]
+        texts = [b["text"] for b in blocks if isinstance(b.get("text"), str)]
+        if len(texts) == len(blocks):
             return "\n".join(texts)
     return json.dumps(content, ensure_ascii=False, default=str)
