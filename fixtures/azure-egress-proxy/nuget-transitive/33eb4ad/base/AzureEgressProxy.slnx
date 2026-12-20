@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ControlPlane/ControlPlane.csproj" />
+    <Project Path="src/ControlPlane.Tests/ControlPlane.Tests.csproj" />
+    <Project Path="src/ServiceDefaults/ServiceDefaults.csproj" />
+  </Folder>
+</Solution>
