@@ -12,7 +12,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 2. The record
 
-- [ ] 2.1 Extend `schemas/prepare-record.json` and `prepare_record.py` (design decision 6):
+- [x] 2.1 Extend `schemas/prepare-record.json` and `prepare_record.py` (design decision 6):
   - a derived target's cause is one of `raise`, `sets` (target ids) and `required_by` (`file`, `package`, `version`);
   - the check gains `pins` (`dependency`, `projects`, `central`);
   - a `raised_targets` item takes either a `required_by` that names a lock-file package, or a `superseded_by` with the declaration and its new version (#37);
