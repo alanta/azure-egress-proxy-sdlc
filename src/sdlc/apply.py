@@ -3,16 +3,24 @@
 For each target it replaces the exact current value at the file and line the scan recorded,
 and nowhere else, then refreshes the lock files with each ecosystem's own tools in the pinned
 images `native.py` uses: `dotnet restore --force-evaluate` for the solution above a changed
-MSBuild file, and `go mod tidy` in the module of a changed go.mod. `go mod tidy` runs with the
-Go release the module's go.mod asks for, as `gotoolchain` sets it: the image's Go when that is
-enough, else that exact release, fetched through the module proxy and verified. The directives
-it reads are those of the commit the change is built on, which an earlier check accepted, or a
-target's version, which selection decided.
+MSBuild file (`nuget_apply`), and `go mod tidy` in the module of a changed go.mod. `go mod tidy`
+runs with the Go release the module's go.mod asks for, as `gotoolchain` sets it: the image's Go
+when that is enough, else that exact release, fetched through the module proxy and verified.
+The directives it reads are those of the commit the change is built on, which an earlier check
+accepted, or a target's version, which selection decided.
 
 It never guesses. Lines are numbered as the scan numbers them (`lines()`). A line that doesn't
 name the dependency, or a current value that isn't on it exactly once, fails the unit. A target
 it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
 the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
+
+A NuGet target only a lock file names (`locked:`) is reached as `nuget_transitive.plan` decides
+(`nuget_apply.plan`): restore reaches the lock drift of a declaration, and an MSBuild SDK that
+sets targets is raised on its declaration's line, as a derived target that `sets` them, before
+restore. When restore then fails with NU1109, the central versions it says the raise forces are
+raised as derived targets `required_by` what records the minimum, and restore runs once more
+(`nuget_apply.restore`). A plan that can't be decided makes the unit "no applier yet" with the
+reason, before anything is touched; so does, until the applier pins, a target left to pin.
 
 When `go mod tidy` raises a module's `go` directive to another Go line, the other declarations
 of the Go toolchain on the old line move with it, in the same step: `derive` works out these
@@ -36,10 +44,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sdlc import derive, gotoolchain, gover
+from sdlc import derive, gotoolchain, gover, nuget_apply
 from sdlc.branch import BranchError, commit_step
 from sdlc.check import Unavailable, parse_go_mod_text
-from sdlc.native import CONTAINER_TMP, DOTNET_IMAGE, GO_IMAGE, NativeError, container
+from sdlc.native import CONTAINER_TMP, GO_IMAGE, NativeError, container
+from sdlc.nuget_transitive import LOCKED, Plan, Undecidable
+from sdlc.prepare_record import DETAIL_LENGTH
 from sdlc.subject import SubjectError, _git
 
 APPLY_FAILED = "apply_failed"
@@ -101,6 +111,7 @@ class _Stop(Exception):
     """Stops applying a unit, carrying what stopped it."""
 
     def __init__(self, outcome: str, detail: str, target: dict[str, Any], **where: Any) -> None:
+        detail = detail[:DETAIL_LENGTH]
         super().__init__(detail)
         self.dependency = target["dependency"]
         self.result = Stopped(
@@ -136,7 +147,7 @@ def apply_unit(
     reset that fails raises BranchError."""
     targets = unit["targets"]
     try:
-        edits = _plan(checkout, targets, inventory)
+        edits, planned = _plan(checkout, targets, inventory, base)
     except _Stop as stop:
         return stop.result
 
@@ -144,8 +155,10 @@ def apply_unit(
     try:
         modules = _go_mods(checkout, edits)
         _edit(checkout, edits)
-        _refresh(checkout, edits)
-        derived = _derive(checkout, edits, modules, inventory, toolchains)
+        derived = [r.target for r in planned.sdk_raises]
+        _move(checkout, derived, inventory, edits)
+        derived += _refresh(checkout, edits, planned, inventory)
+        derived += _derive(checkout, edits, modules, inventory, toolchains)
         step = commit_step(
             checkout,
             f"Apply {unit['name']}",
@@ -160,11 +173,10 @@ def apply_unit(
         return stop.result
     except BranchError as error:
         _reset(checkout)
-        first = edits[0]
-        return Stopped(
-            APPLY_FAILED,
-            {"detail": str(error), "dependency": first.target["dependency"], "file": first.file},
-        )
+        stopped = {"detail": str(error)[:DETAIL_LENGTH], "dependency": targets[0]["dependency"]}
+        if edits:
+            stopped |= {"dependency": edits[0].target["dependency"], "file": edits[0].file}
+        return Stopped(APPLY_FAILED, stopped)
     except BaseException:
         _reset(checkout)
         raise
@@ -237,6 +249,20 @@ def _derive(
             first.target,
             file=raises[0]["file"],
         ) from None
+    _move(checkout, derived, inventory, edits)
+    return derived
+
+
+def _move(
+    checkout: Path,
+    derived: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    edits: list[_Edit],
+    behind: dict[str, Any] | None = None,
+) -> None:
+    """Edit derived targets on their recorded lines, by the same exact replacement as a
+    target. A stop is named after each one's cause (`_derived_stop`), or after `behind`'s, the
+    derived target they follow, such as the SDK raise a central raise follows."""
     by_id = {entry["id"]: entry for entry in inventory}
     moves: list[_Edit] = []
     stops: list[_Stop] = []
@@ -244,7 +270,7 @@ def _derive(
         try:
             moves.append(_locate(checkout, target, by_id.get(target["dependency"])))
         except _Stop as stop:
-            stops.append(_derived_stop(stop, target, edits, derived))
+            stops.append(_derived_stop(stop, behind or target, edits, derived))
     # As for targets: one without an applier says what the unit is, over one that fails.
     stops.sort(key=lambda s: s.result.outcome != NO_APPLIER_YET)
     if stops:
@@ -253,8 +279,7 @@ def _derive(
         _edit(checkout, moves)
     except _Stop as stop:
         target = next(m.target for m in moves if m.target["dependency"] == stop.dependency)
-        raise _derived_stop(stop, target, edits, derived) from None
-    return derived
+        raise _derived_stop(stop, behind or target, edits, derived) from None
 
 
 def directive_on(text: str, line: int) -> str | None:
@@ -294,23 +319,41 @@ def _derived_stop(
 
 
 def _plan(
-    checkout: Path, targets: list[dict[str, Any]], inventory: list[dict[str, Any]]
-) -> list[_Edit]:
-    """Where each target is edited. Every target is looked at before anything changes, and a
-    target without an applier wins over one that fails, so the outcome says what the unit is."""
+    checkout: Path, targets: list[dict[str, Any]], inventory: list[dict[str, Any]], base: str
+) -> tuple[list[_Edit], Plan]:
+    """Where each target is edited, and how the NuGet targets only a lock file names are
+    reached (`nuget_apply.plan`). Every target is looked at before anything changes, and a
+    target without an applier wins over one that fails, so the outcome says what the unit is:
+    a plan that can't be decided has none, nor yet one that pins."""
     by_id = {entry["id"]: entry for entry in inventory}
     edits: list[_Edit] = []
     failures: list[_Stop] = []
     for target in targets:
+        if target["dependency"].startswith(LOCKED):
+            continue
         try:
             edits.append(_locate(checkout, target, by_id.get(target["dependency"])))
         except _Stop as stop:
             if stop.result.outcome == NO_APPLIER_YET:
                 raise
             failures.append(stop)
+    planned = Plan((), (), ())
+    if any(t["dependency"].startswith(LOCKED) for t in targets):
+        try:
+            planned = nuget_apply.plan(checkout, base, targets, inventory)
+        except Undecidable as error:
+            raise _Stop(NO_APPLIER_YET, str(error), {"dependency": error.dependency}) from None
+    if planned.pins:
+        pin = planned.pins[0]
+        raise _Stop(
+            NO_APPLIER_YET,
+            f"{pin.dependency} would be pinned in {pin.project}, which the applier doesn't do yet",
+            {"dependency": pin.dependency},
+            file=pin.project,
+        )
     if failures:
         raise failures[0]
-    return edits
+    return edits, planned
 
 
 def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None) -> _Edit:
@@ -402,36 +445,29 @@ def _edit(checkout: Path, edits: list[_Edit]) -> None:
         (checkout / file).write_bytes("".join(numbered).encode("utf-8"))
 
 
-def _refresh(checkout: Path, edits: list[_Edit]) -> None:
-    """Refresh the lock files of every solution and module a changed file belongs to."""
-    solutions: dict[str, _Edit] = {}
+def _refresh(
+    checkout: Path, edits: list[_Edit], planned: Plan, inventory: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Refresh the lock files of every solution and module a change belongs to: restore, with
+    the central raises an SDK raise forces (`nuget_apply.restore`), which it returns as derived
+    targets, then go mod tidy."""
+    edited: list[nuget_apply.Place] = []
     modules: dict[str, _Edit] = {}
     for edit in edits:
         name = PurePosixPath(edit.file).name
         if name == "go.mod":
             modules.setdefault(str(PurePosixPath(edit.file).parent), edit)
         elif name.endswith(MSBUILD_SUFFIXES):
-            for solution in _solutions(checkout, edit):
-                solutions.setdefault(solution, edit)
+            edited.append(nuget_apply.Place(edit.file, edit.target["dependency"], edit.line))
 
-    for solution, edit in sorted(solutions.items()):
-        _run(
-            edit,
-            f"dotnet restore {solution}",
-            DOTNET_IMAGE,
-            "/src",
-            checkout,
-            {
-                "DOTNET_CLI_HOME": CONTAINER_TMP,
-                "NUGET_PACKAGES": f"{CONTAINER_TMP}/nuget",
-                "DOTNET_NOLOGO": "1",
-                "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
-            },
-            "dotnet",
-            "restore",
-            f"/src/{solution}",
-            "--force-evaluate",
-        )
+    def move(derived: list[dict[str, Any]], behind: dict[str, Any]) -> None:
+        _move(checkout, derived, inventory, edits, behind)
+
+    try:
+        forced = nuget_apply.restore(checkout, edited, planned, inventory, move)
+    except nuget_apply.Failed as failed:
+        target = {"dependency": failed.dependency}
+        raise _Stop(APPLY_FAILED, str(failed), target, **failed.where) from None
     for module, edit in sorted(modules.items()):
         workdir = "/src" if module == "." else f"/src/{module}"
         setting = _go_toolchain(checkout, edit)
@@ -451,6 +487,7 @@ def _refresh(checkout: Path, edits: list[_Edit]) -> None:
             "mod",
             "tidy",
         )
+    return forced
 
 
 def _go_toolchain(checkout: Path, edit: _Edit) -> str:
@@ -478,31 +515,6 @@ def _go_toolchain(checkout: Path, edit: _Edit) -> str:
             file=edit.file,
         )
     return chosen.setting
-
-
-def _solutions(checkout: Path, edit: _Edit) -> list[str]:
-    """The solutions in the nearest directory at or above the changed file that has any.
-    MSBuild applies Directory.Packages.props to every project below it, so the solution
-    beside or above it is the one whose projects it versions."""
-    directory = PurePosixPath(edit.file).parent
-    while True:
-        here = checkout / directory
-        found = sorted(
-            p
-            for p in [*here.glob("*.slnx"), *here.glob("*.sln")]
-            if p.is_file() and not p.is_symlink()
-        )
-        if found:
-            return [str(PurePosixPath(directory) / p.name) for p in found]
-        if directory == PurePosixPath("."):
-            raise _Stop(
-                APPLY_FAILED,
-                f"no solution at or above {edit.file} to restore",
-                edit.target,
-                file=edit.file,
-                line=edit.line,
-            )
-        directory = directory.parent
 
 
 def _run(

@@ -886,7 +886,7 @@ def parse_go_mod(checkout: Path, file: str) -> GoMod:
     A requirement is marked indirect by `// indirect` (or `// indirect; ...`, as the go command
     reads it). Every other line, in a block or not, is a directive with its words, comments
     left out."""
-    return parse_go_mod_text(_read(checkout, file), file)
+    return parse_go_mod_text(read_inside(checkout, file), file)
 
 
 def parse_go_mod_text(text: str, file: str) -> GoMod:
@@ -948,7 +948,7 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == LOCK_FILE):
         try:
-            packages = nuget_lock.packages(file, _read(checkout, file))
+            packages = nuget_lock.packages(file, read_inside(checkout, file))
         except ValueError as error:
             raise Unavailable(str(error)) from error
         for name, pins in packages.values():
@@ -970,7 +970,7 @@ def sum_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == GO_SUM):
         modules: dict[str, dict[str, str]] = {}
-        for number, line in enumerate(_read(checkout, file).splitlines(), 1):
+        for number, line in enumerate(read_inside(checkout, file).splitlines(), 1):
             words = line.split()
             if not words:
                 continue
@@ -987,7 +987,7 @@ def sum_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     return found
 
 
-def _read(checkout: Path, file: str) -> str:
+def read_inside(checkout: Path, file: str) -> str:
     """A file of the checkout as text; never through a symlink, which could lead outside it."""
     path = checkout
     for part in PurePosixPath(file).parts:

@@ -221,7 +221,7 @@ def moves(
         if dep_id.startswith(NUGET)
     ]
     try:
-        planned = nuget_transitive.plan(targets, declared, *_tree(checkout, base, locks))
+        planned = nuget_transitive.plan(targets, declared, *read_tree(checkout, base, locks))
     except (Undecidable, Unreadable) as error:
         return Moves(undecided=str(error))
     change = _Change(checkout, base, head, before, after)
@@ -323,7 +323,7 @@ def _superseded(
     after = change.after.entries
     versions = {v for g in drift.governing if (v := _value(after.get(g)))}
     movers = sorted(g for g in drift.governing if g in moved and _value(after.get(g)) == moved[g])
-    if len(versions) != 1 or not movers or not _above(planned, next(iter(versions))):
+    if len(versions) != 1 or not movers or not semver.above_in_major(planned, next(iter(versions))):
         return None
     (version,) = versions
     by = {"dependency": movers[0], "version": version}
@@ -335,7 +335,7 @@ def _required(change: _Change, dep_id: str, planned: str) -> Raised | Refusal | 
     in the same major, when that is the highest minimum a package of the lock file records for
     it; or why whether it is can't be told."""
     entry = change.after.entries[dep_id]
-    if len(entry.versions) != 1 or not _above(planned, next(iter(entry.versions))):
+    if len(entry.versions) != 1 or not semver.above_in_major(planned, next(iter(entry.versions))):
         return None
     (version,) = entry.versions
     read = _locked_at(change.checkout, entry.file, entry.name, True, change.head)
@@ -350,12 +350,6 @@ def _required(change: _Change, dep_id: str, planned: str) -> Raised | Refusal | 
         return None
     by = {"file": entry.file, "package": found[1], "version": version}
     return Raised(dep_id, planned, version, {"required_by": by})
-
-
-def _above(planned: str, version: str) -> bool:
-    """Whether the version is above the planned one, in the same major."""
-    old, new = semver.key(planned), semver.key(version)
-    return old is not None and new is not None and new > old and new[0][0] == old[0][0]
 
 
 def _pins(change: _Change, planned: tuple[PinTarget, ...]) -> tuple[CentralPin, ...]:
@@ -521,10 +515,12 @@ def _value(entry: "Entry | None") -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _tree(checkout: Path, commit: str, locks: set[str]) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """What the plan reads of a commit, with git: the lock files named, parsed, and every
-    project file and central file, by path. The check's inventory of the commit has read each
-    lock file already. Raises Unreadable."""
+def read_tree(
+    checkout: Path, commit: str, locks: set[str]
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """What the plan reads of a commit, with git, as the check and the applier both give it:
+    the lock files named, parsed, and every project file and central file, by path. Only
+    regular files are read. Raises Unreadable."""
     try:
         listing = _git("ls-tree", "-r", "-z", "--full-tree", commit, cwd=checkout)
     except SubjectError as error:
@@ -542,8 +538,11 @@ def _tree(checkout: Path, commit: str, locks: set[str]) -> tuple[dict[str, Any],
             continue
         if mode not in REGULAR:
             raise Unreadable(f"{path} isn't a regular file, so it isn't read")
-        if path in locks:
-            parsed[path] = json.loads(git_blob(checkout, oid))
-        else:
-            files[path] = git_blob(checkout, oid)
+        try:
+            if path in locks:
+                parsed[path] = json.loads(git_blob(checkout, oid))
+            else:
+                files[path] = git_blob(checkout, oid)
+        except (SubjectError, ValueError) as error:
+            raise Unreadable(f"{path} can't be read: {error}") from error
     return parsed, files

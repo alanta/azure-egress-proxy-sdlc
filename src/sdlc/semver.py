@@ -24,3 +24,14 @@ def key(value: Any) -> tuple | None:
         return (numbers, 1, ())
     identifiers = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in found[2].split("."))
     return (numbers, 0, identifiers)
+
+
+def above_in_major(old: Any, new: Any) -> bool:
+    """Whether `new` is a version above `old`, in the same major."""
+    old_key, new_key = key(old), key(new)
+    return (
+        old_key is not None
+        and new_key is not None
+        and new_key > old_key
+        and new_key[0][0] == old_key[0][0]
+    )
