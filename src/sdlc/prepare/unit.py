@@ -39,6 +39,7 @@ from sdlc.prepare.run import Run, _detail, _entry, _start, _State, _targets
 from sdlc.prepare_record import (
     FAILED_ATTEMPTS,
     added_modules,
+    move_reasons,
 )
 from sdlc.subject import SubjectError, _git, commit_as
 
@@ -260,16 +261,17 @@ def _join(checkout: Path, entry: dict[str, Any], state: _State) -> dict[str, Any
 
 def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """Each reason the unit's change needs review (decision 10): a breaking unit, an agent's
-    step, a Go directive raise, a pseudo-version target, a target Go's version selection raised
-    past its planned version, each path the diff policy flags, and
-    the modules it adds transitively, listed for review rather than held (the maintainer's
-    decision 5), in the integration branch's canonical order."""
+    step, a Go directive raise, a pseudo-version target, what its check moves beyond its plan
+    (`prepare_record.move_reasons`: an MSBuild SDK raise, the central raise it forces, a target
+    raised past its planned version because another package requires it, a pin), each path the
+    diff policy flags, and the modules it adds transitively, listed for review rather than held
+    (the maintainer's decision 5), in the integration branch's canonical order."""
     reasons: list[dict[str, Any]] = []
     if entry["breaking"]:
         reasons.append({"kind": "breaking"})
     if any(s["kind"] == "agent" for s in entry["steps"]):
         reasons.append({"kind": "agent"})
-    checked = entry.get("check") or {}
+    checked = entry.get("check") or {}  # a kept unit's come from its trailers
     if checked.get("directive_raises"):
         reasons.append({"kind": "directive_raise"})
     reasons += [
@@ -277,10 +279,7 @@ def review(entry: dict[str, Any]) -> list[dict[str, Any]]:
         for t in entry["targets"]
         if t.get("pseudo_version")
     ]
-    reasons += [
-        {"kind": "raised_target", "dependency": r["dependency"], "version": r["version"]}
-        for r in checked.get("raised_targets", [])
-    ]
+    reasons += move_reasons(checked) if checked else []
     reasons += [{"kind": "path", "path": p} for p in checked.get("review_paths", [])]
     modules = added_modules(checked)
     if modules:

@@ -5,7 +5,11 @@ the scan's inventory stage on the change and on the commit it was built on, each
 snapshot of its commit: Renovate in extract mode, which reads every declaration and asks no
 registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only when:
 
-- every target of the unit is at its version, in the declaration the scan recorded;
+- every target of the unit is at its version, in the declaration the scan recorded. A NuGet
+  target only a lock file names is there when every framework resolves it at that version,
+  locked the same way, or as Direct where a pin references it; or, from the applier's step,
+  above it in the same major, where a package of the lock file requires it or its
+  declaration's move supersedes it (`nuget_check`): such a target is listed;
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
   as Direct, hashes included. One that disappears is a change too, and so is a second
   declaration of the same name in a file; one that appears fails as added (below). A lock
@@ -38,11 +42,13 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   forced. Both mark the change "needs review".
 
 A declaration the change adds, which the commit it was built on doesn't have, fails as added,
-so that an escalation can hold it. The change is compared with the commit it was built on, not
-with the scanned commit, so that only its own commits count: the units below it on the
-integration branch are theirs. The integration's own repair has no targets, and passes only
-when no declared dependency changed, `// indirect` requirements included, and no go.mod
-directive moved.
+so that an escalation can hold it, except the `PackageVersion` and `PackageReference`s that pin
+a NuGet target only a lock file names, in the shape `nuget_check` gives; each pin is listed and
+marks the change "needs review", as does a target a package requires above its plan. The
+change is compared with the commit it was built on, not with the scanned commit, so that only
+its own commits count: the units below it on the integration branch are theirs. The
+integration's own repair has no targets, and passes only when no declared dependency changed,
+`// indirect` requirements included, and no go.mod directive moved.
 
 While the derived targets can't be decided, because who raised the go directive is unknown or
 the raise is one `derive` can't follow, a move of a Go toolchain declaration is unknown, not
@@ -327,17 +333,20 @@ def check(
         )
         if go_selection is not None and not integration:
             failures, raised = raised_targets(before, after, targets, failures, go_selection)
+        raised = sorted(raised + nuget.reached(failures), key=lambda r: r["dependency"])
+        pins = [pin.record for pin in nuget.pins]
         if undecided is not None:
             failures = _toolchain_unknown(failures, before, targets) + undecided
         failures += tooling
         target_lines = _target_lines(before, [*targets, *derived])
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
-        raised = []
+        raised, pins = [], []
         target_lines = {}
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
     failures = _described(checkout, base_commit, paths, failures)
+    beyond = {"raised_targets": raised, "pins": pins}  # what it moves beyond its plan
     checked = {
         "result": FAILED if failures else PASSED,
         "compared": compared,
@@ -345,13 +354,13 @@ def check(
         "changed_paths": paths,
         "transitive_changes": moved,
         "needs_review": bool(
-            review or raises or move_reasons({"derived_targets": derived, "raised_targets": raised})
+            review or raises or move_reasons({"derived_targets": derived, **beyond})
         ),
         "review_paths": review,
         "directive_raises": raises,
         "derived_targets": derived,
     }
-    return checked | ({"raised_targets": raised} if raised else {})
+    return checked | {k: v for k, v in beyond.items() if v}
 
 
 def _described(
@@ -1133,8 +1142,12 @@ def compare(
         before, after = base.entries.get(dep_id), branch.entries.get(dep_id)
         sides = [e for e in (before, after) if e is not None]
         if dep_id in by_target:
-            if before is not None:
-                failures += _target(dep_id, by_target[dep_id]["version"], before, after)
+            held = nuget.raised.get(dep_id)
+            version = held.version if held else by_target[dep_id]["version"]
+            if dep_id in nuget.refused:
+                failures.append(_refused(nuget.refused[dep_id], TARGET_NOT_REACHED))
+            elif before is not None:
+                failures += _target(dep_id, version, before, after, dep_id in nuget.direct)
         elif dep_id in by_derived and before is not None:
             failures += [
                 f | {"kind": DERIVED_NOT_REACHED}
@@ -1142,6 +1155,8 @@ def compare(
             ]
         elif before is not None and after is not None and before.facts == after.facts:
             continue
+        elif before is None and dep_id in nuget.added:
+            continue  # a pin's declaration
         elif any(e.directive for e in sides):
             continue  # go.mod's directives are compared as go.mod writes them (_go_mods)
         elif (
@@ -1203,11 +1218,11 @@ def compare(
     return compared, failures, moved, raises
 
 
-def _refused(refusal: provenance.Refusal) -> dict[str, Any]:
-    """A move the check refuses, as its failure: unknown, or another dependency changed."""
+def _refused(refusal: provenance.Refusal, kind: str = OTHER_CHANGED) -> dict[str, Any]:
+    """A move the check refuses, as its failure: unknown, or of the kind given."""
     if refusal.unknown:
         return _unknown(refusal.detail, dependency=refusal.dependency)
-    return _other(refusal.dependency, refusal.detail)
+    return {"kind": kind, "dependency": refusal.dependency, "detail": refusal.detail}
 
 
 def _lock_follows(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
@@ -1585,13 +1600,26 @@ def _pins(entry: Entry) -> str:
     return json.dumps(entry.facts, sort_keys=True)
 
 
-def _target(dep_id: str, version: str, before: Entry, after: Entry | None) -> list[dict]:
+def _target(
+    dep_id: str, version: str, before: Entry, after: Entry | None, direct: bool = False
+) -> list[dict]:
+    """Why the target isn't reached at the version. A lock file's entry is reached when every
+    framework resolves it at the version, locked the same way, or, where a pin's reference
+    makes it `direct`, as Direct instead of Transitive or CentralTransitive."""
     where = f"{before.name} in {before.file}"
     if after is None:
         return [_missed(dep_id, f"{where} is gone")]
     if before.locked:
         if after.versions != {version}:
             return [_missed(dep_id, f"{where} is locked at {after.shown}, not at {version}")]
+        was = {pin.framework: pin.type for pin in before.pins}
+        now = {pin.framework: pin.type for pin in after.pins}
+        if set(was) != set(now) or any(
+            now[f] != t and not (direct and t in TRANSITIVE_TYPES and now[f] == "Direct")
+            for f, t in was.items()
+        ):
+            detail = f"{where} is locked differently: {_pins(before)} became {_pins(after)}"
+            return [_missed(dep_id, detail)]
         return []
     changed = sorted(
         k

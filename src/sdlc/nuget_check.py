@@ -18,10 +18,24 @@ the change was built on, read with git, and never from the applier's list.
   central version stays a change the check fails, with the reason it isn't a forced raise
   (`Moves.refused`).
 
+- The pins of the targets the plan leaves to pin, in the one shape a pin has under central
+  management: per package and central file, the change adds one `PackageVersion` to that file
+  at the targets' version, the one version the file gives the package, and one
+  `PackageReference` without a version to each of one or more of the targets' projects
+  (`CentralPin`). Their lock entries may then lock the package as Direct.
+- A locked target held to another version than its plan, above it in the planned version's
+  major (`Raised`). *Superseded* (#37): the unit moves the declaration that governs the
+  package in the target's lock file, as a target or a forced raise, and every declaration that
+  governs it gives that new version: the target must reach it. *Required*: the lock file
+  resolves the target at exactly the highest minimum a package of it records for it
+  (`required_minimum`). Only the applier's step may move the lock entry there (`provenance`),
+  as only restore resolves a package to what the others need.
+
 What can't be read or decided is unknown: the plan, when a file it needs isn't a regular file,
-or it is Undecidable (`Moves.undecided`); and whether a moved central version is forced, when
-the lock file in the change or its base version can't be read, or its move can't be traced to a
-commit. Lock files and project files are untrusted data.
+or it is Undecidable (`Moves.undecided`); whether a moved central version is forced, when the
+lock file in the change or its base version can't be read, or its move can't be traced to a
+commit; and whether a package requires a locked target above its plan, when its lock file
+can't be read. Lock files and project files are untrusted data.
 """
 
 import json
@@ -32,7 +46,16 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 from sdlc import msbuild, nuget_transitive, provenance, semver
-from sdlc.nuget_transitive import CENTRAL, LOCKED, NUGET, Declared, SdkRaise, Undecidable
+from sdlc.nuget_transitive import (
+    CENTRAL,
+    LOCKED,
+    NUGET,
+    Declared,
+    DriftTarget,
+    PinTarget,
+    SdkRaise,
+    Undecidable,
+)
 from sdlc.provenance import Refusal
 from sdlc.subject import SubjectError, _git, git_blob
 
@@ -69,29 +92,80 @@ class Forced:
             "required_by": dict(self.required_by),
         }
 
-    def versions_at(self, checkout: Path, commit: str) -> object:
-        """The versions the central file gives the package at a commit: None when the file
-        isn't there, and "unreadable" when it can't be read safely."""
-        try:
-            return msbuild.package_versions(
-                git_blob(checkout, f"{commit}:{self.file}"), self.package
-            )
-        except SubjectError:
-            return None
-        except msbuild.NotAProject:
-            return "unreadable"
+
+@dataclass(frozen=True)
+class CentralPin:
+    """A pin the change adds: the central declaration, its version and file, the projects that
+    gain a `PackageReference` without a version, by path, sorted, those references' ids, and
+    the targets it pins in those projects."""
+
+    dependency: str
+    version: str
+    central: str
+    projects: tuple[str, ...]
+    references: tuple[str, ...]
+    targets: tuple[str, ...]
+
+    @property
+    def record(self) -> dict[str, Any]:
+        """The pin as the record lists it."""
+        return {
+            "dependency": self.dependency,
+            "version": self.version,
+            "projects": list(self.projects),
+            "central": self.central,
+        }
+
+
+@dataclass(frozen=True)
+class Raised:
+    """A locked target the check holds to another version than its plan, and why, as the record
+    gives it: `required_by` the lock-file package that records the version as its minimum, or
+    `superseded_by` the declaration that governs the target, at its new version."""
+
+    dependency: str
+    planned: str
+    version: str
+    cause: dict[str, dict[str, str]]
+
+    @property
+    def record(self) -> dict[str, Any]:
+        """The target as the record's `raised_targets` lists it."""
+        return {
+            "dependency": self.dependency,
+            "planned": self.planned,
+            "version": self.version,
+        } | self.cause
 
 
 @dataclass(frozen=True)
 class Moves:
     """What the change may move beyond the unit's targets: the SDK raises and the central raises
-    they force; by its declaration's id, why each other moved central version isn't forced; and
-    why the SDK raises can't be decided, if they can't."""
+    they force; the pins it adds; the locked targets held to another version than their plan,
+    by id; by a declaration's or a target's id, why its move isn't accepted; and why the SDK
+    raises can't be decided, if they can't."""
 
     sdk_raises: tuple[SdkRaise, ...] = ()
     forced: tuple[Forced, ...] = ()
     refused: Mapping[str, Refusal] = field(default_factory=dict)
     undecided: str | None = None
+    pins: tuple[CentralPin, ...] = ()
+    raised: Mapping[str, Raised] = field(default_factory=dict)
+
+    @property
+    def added(self) -> frozenset[str]:
+        """The ids of the declarations the pins add, which aren't added dependencies."""
+        return frozenset(d for p in self.pins for d in (p.dependency, *p.references))
+
+    @property
+    def direct(self) -> frozenset[str]:
+        """The targets a pin's reference may make their lock file lock as Direct."""
+        return frozenset(t for p in self.pins for t in p.targets)
+
+    def reached(self, failures: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The held targets the change reached, without a failure, as the record lists them."""
+        failing = {f.get("dependency") for f in failures}
+        return [r.record for d, r in sorted(self.raised.items()) if d not in failing]
 
     @property
     def derived(self) -> list[dict[str, Any]]:
@@ -106,6 +180,18 @@ class Moves:
             for r in self.sdk_raises
             if r.lock == lock and package.casefold() in {n.casefold() for n in r.implicit}
         }
+
+
+@dataclass(frozen=True)
+class _Change:
+    """The change the check reads: its checkout, the commit it was built on, its head, and the
+    check's inventories of the two commits."""
+
+    checkout: Path
+    base: str
+    head: str
+    before: "Inventory"
+    after: "Inventory"
 
 
 def moves(
@@ -133,11 +219,29 @@ def moves(
         planned = nuget_transitive.plan(targets, declared, *_tree(checkout, base, locks))
     except (Undecidable, Unreadable) as error:
         return Moves(undecided=str(error))
-    if not planned.sdk_raises:
-        return Moves()
-    reached = [
-        r for r in planned.sdk_raises if _value(after.entries.get(r.dependency)) == r.version
-    ]
+    change = _Change(checkout, base, head, before, after)
+    forced, refused = _forced(change, ids, planned.sdk_raises) if planned.sdk_raises else ([], {})
+    # The versions the unit moves its targets and the forced raises to.
+    moved = {t["dependency"]: t.get("version") for t in targets if t.get("dependency") in ids}
+    moved |= {f.dependency: f.version for f in forced}
+    raised, refusals = _held(change, targets, planned.drift, moved)
+    return Moves(
+        planned.sdk_raises,
+        tuple(forced),
+        refused | refusals,
+        pins=_pins(change, planned.pins),
+        raised=raised,
+    )
+
+
+def _forced(
+    change: _Change, ids: set[str], sdk_raises: tuple[SdkRaise, ...]
+) -> tuple[list[Forced], dict[str, Refusal]]:
+    """The central raises the SDK raises force, and by its declaration's id, why each other
+    central version the change moves isn't one."""
+    checkout, base, head = change.checkout, change.base, change.head
+    before, after = change.before, change.after
+    reached = [r for r in sdk_raises if _value(after.entries.get(r.dependency)) == r.version]
     forced, refused = [], {}
     for dep_id, entry in sorted(before.entries.items()):
         now = after.entries.get(dep_id)
@@ -161,7 +265,134 @@ def moves(
             refused[dep_id] = refusal
         else:
             forced.append(raised)
-    return Moves(planned.sdk_raises, tuple(forced), refused)
+    return forced, refused
+
+
+def _held(
+    change: _Change,
+    targets: list[dict[str, Any]],
+    drift: tuple[DriftTarget, ...],
+    moved: dict[str, Any],
+) -> tuple[dict[str, Raised], dict[str, Refusal]]:
+    """The locked targets held to another version than their plan, by id, given the versions
+    the unit moves declarations to (`moved`); and by id, why a target the change moved
+    there isn't accepted: its move can't be traced to the applier's step, or what requires it
+    can't be read."""
+    governing = {d.dependency: d.governing for d in drift}
+    raised: dict[str, Raised] = {}
+    refused: dict[str, Refusal] = {}
+    for target in targets:
+        dep_id, planned = target.get("dependency"), target.get("version")
+        if not isinstance(dep_id, str) or not isinstance(planned, str):
+            continue
+        after = change.after.entries.get(dep_id)
+        if after is None or not after.locked:
+            continue
+        found = _superseded(change.after, governing.get(dep_id, ()), moved, dep_id, planned)
+        found = found or _required(change, dep_id, after, planned)
+        if isinstance(found, Refusal):
+            refused[dep_id] = found
+            continue
+        if found is None:
+            continue
+        raised[dep_id] = found
+        if after.versions == {found.version}:
+            where = f"{after.name} in {after.file}"
+            read = partial(_resolved_at, change.checkout, after.file, after.name)
+            move = provenance.Move(dep_id, where, "restore", read)
+            traced = provenance.moved_by_tooling(change.checkout, change.base, change.head, [move])
+            refused |= {dep_id: traced[0]} if traced else {}
+    return raised, refused
+
+
+def _superseded(
+    after: "Inventory",
+    governing: tuple[str, ...],
+    moved: dict[str, Any],
+    dep_id: str,
+    planned: str,
+) -> Raised | None:
+    """The target held to the version the unit moves the declaration that governs it to, above
+    its plan in the same major, when every declaration that governs it gives that version."""
+    versions = {v for g in governing if (v := _value(after.entries.get(g)))}
+    movers = sorted(g for g in governing if g in moved and _value(after.entries.get(g)) == moved[g])
+    if len(versions) != 1 or not movers or not _above(planned, next(iter(versions))):
+        return None
+    (version,) = versions
+    by = {"dependency": movers[0], "version": version}
+    return Raised(dep_id, planned, version, {"superseded_by": by})
+
+
+def _required(
+    change: _Change, dep_id: str, entry: "Entry", planned: str
+) -> Raised | Refusal | None:
+    """The target held to the version its lock file in the change resolves it at, above its plan
+    in the same major, when that is the highest minimum a package of the lock file records for
+    it; or why whether it is can't be told."""
+    if len(entry.versions) != 1 or not _above(planned, next(iter(entry.versions))):
+        return None
+    (version,) = entry.versions
+    try:
+        lock = json.loads(git_blob(change.checkout, f"{change.head}:{entry.file}"))
+        found = nuget_transitive.required_minimum(lock, entry.name)
+    except (SubjectError, ValueError) as error:
+        detail = (
+            f"{entry.name} in {entry.file} is locked at {version}, above its target {planned}; "
+            f"whether a package of it requires that is unknown, as it can't be read: {error}"
+        )
+        return Refusal(dep_id, detail, unknown=True)
+    if found is None or found[0] != version:
+        return None
+    by = {"file": entry.file, "package": found[1], "version": version}
+    return Raised(dep_id, planned, version, {"required_by": by})
+
+
+def _above(planned: str, version: str) -> bool:
+    """Whether the version is above the planned one, in the same major."""
+    old, new = semver.key(planned), semver.key(version)
+    return old is not None and new is not None and new > old and new[0][0] == old[0][0]
+
+
+def _pins(change: _Change, planned: tuple[PinTarget, ...]) -> tuple[CentralPin, ...]:
+    """The pins the change adds for the targets the plan leaves to pin, by package and the
+    central file that governs them: the one `PackageVersion` it adds there, at the targets' one
+    version, which the file then gives the package alone, and the one `PackageReference`
+    without a version it adds to each of one or more of their projects. Nothing else is a pin;
+    a target without a central file is never pinned."""
+    groups: dict[tuple[str, str], list[PinTarget]] = {}
+    for pin in planned:
+        if pin.central is not None:
+            groups.setdefault((pin.central, pin.package.casefold()), []).append(pin)
+    added = {
+        dep_id: entry
+        for dep_id, entry in change.after.entries.items()
+        if dep_id.startswith(NUGET) and dep_id not in change.before.entries
+    }
+    found = []
+    for (central, package), group in sorted(groups.items()):
+        versions = sorted({p.version for p in group})
+        named = {d: e for d, e in added.items() if e.name.casefold() == package}
+        declared = [d for d, e in named.items() if e.file == central and [_value(e)] == versions]
+        references = sorted(
+            (e.file, d)
+            for d, e in named.items()
+            if e.file in {p.project for p in group}
+            and _value(e) is None
+            and not e.facts.get("currentDigest")
+        )
+        projects = tuple(file for file, _ in references)
+        if (
+            len(versions) != 1
+            or len(declared) != 1
+            or not projects
+            or len(set(projects)) != len(projects)
+            or _versions_at(change.checkout, central, package, change.head) != versions
+        ):
+            continue
+        pinned = tuple(p.dependency for p in group if p.project in projects)
+        ids = tuple(d for _, d in references)
+        found.append(CentralPin(declared[0], versions[0], central, projects, ids, pinned))
+    return tuple(found)
 
 
 def _requirement(
@@ -223,7 +454,7 @@ def _by_the_applier(checkout: Path, base: str, head: str, raised: Forced) -> Ref
     change, so that each commit that moves it can be told. A version given by a property, or a
     file that can't be read safely, can't be traced."""
     where = f"{raised.package} in {raised.file}"
-    read = partial(raised.versions_at, checkout)
+    read = partial(_versions_at, checkout, raised.file, raised.package)
     if read(base) != [raised.current] or read(head) != [raised.version]:
         detail = (
             f"{where} is raised from {raised.current} to {raised.version}, and the move can't be "
@@ -234,6 +465,35 @@ def _by_the_applier(checkout: Path, base: str, head: str, raised: Forced) -> Ref
     move = provenance.Move(raised.dependency, where, "restore", read)
     refusals = provenance.moved_by_tooling(checkout, base, head, [move])
     return refusals[0] if refusals else None
+
+
+def _versions_at(checkout: Path, file: str, package: str, commit: str) -> object:
+    """The versions a central file gives a package at a commit (`msbuild.package_versions`):
+    None when the file isn't there, and "unreadable" when it can't be read safely."""
+    try:
+        return msbuild.package_versions(git_blob(checkout, f"{commit}:{file}"), package)
+    except SubjectError:
+        return None
+    except msbuild.NotAProject:
+        return "unreadable"
+
+
+def _resolved_at(checkout: Path, lock: str, package: str, commit: str) -> object:
+    """The versions a lock file resolves a package at in a commit, as the check's inventory reads
+    them (`check.lock_entries`): those of each framework's entry of that name, but a project's.
+    None when the file isn't there, and "unreadable" when it can't be read."""
+    try:
+        frameworks = json.loads(git_blob(checkout, f"{commit}:{lock}"))["dependencies"]
+        return frozenset(
+            entry["resolved"]
+            for packages in frameworks.values()
+            for name, entry in packages.items()
+            if name.casefold() == package.casefold() and entry.get("type") != "Project"
+        )
+    except SubjectError:
+        return None
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return "unreadable"
 
 
 def _value(entry: "Entry | None") -> str | None:

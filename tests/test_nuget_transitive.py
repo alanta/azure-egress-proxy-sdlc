@@ -10,6 +10,7 @@ import pytest
 
 from sdlc.nuget_transitive import (
     Declared,
+    DriftTarget,
     PinTarget,
     Plan,
     SdkRaise,
@@ -35,6 +36,7 @@ APPHOST_TARGET = locked(APPHOST_LOCK, "Aspire.Hosting.AppHost")
 DASHBOARD = locked(APPHOST_LOCK, "Aspire.Dashboard.Sdk.linux-x64")
 HOSTING = locked(APPHOST_LOCK, "Aspire.Hosting")
 MESSAGEPACK = locked(APPHOST_LOCK, "MessagePack")
+HTTP = f"nuget:{PROPS}:Microsoft.Extensions.Http"
 HTTP_LOCKED = locked(APPHOST_LOCK, "Microsoft.Extensions.Http")
 BCL = "Microsoft.Bcl.Cryptography"
 CONTROL_PLANE_BCL = locked("src/ControlPlane/packages.lock.json", BCL)
@@ -49,7 +51,7 @@ def unit_targets() -> list[dict[str, str]]:
     """The targets of nuget-root: the Aspire packages the SDK sets, MessagePack and
     Microsoft.Bcl.Cryptography to pin, and Microsoft.Extensions.Http, central and locked."""
     return [
-        target(f"nuget:{PROPS}:Microsoft.Extensions.Http", "10.0.12", "10.0.14"),
+        target(HTTP, "10.0.12", "10.0.14"),
         target(HTTP_LOCKED, "10.0.12", "10.0.14"),
         target(APPHOST_TARGET, "13.5.4", "13.6.5"),
         target(DASHBOARD, "13.5.4", "13.6.5"),
@@ -114,7 +116,7 @@ def test_the_subjects_unit_raises_the_sdk_restores_the_drift_and_pins_the_rest()
     )
     assert planned == Plan(
         sdk_raises=(sdk_raise,),
-        drift=(HTTP_LOCKED,),
+        drift=(DriftTarget(HTTP_LOCKED, (HTTP,)),),
         pins=(
             PinTarget(MESSAGEPACK, "MessagePack", "2.5.303", APPHOST_LOCK, APPHOST, PROPS),
             PinTarget(
@@ -210,7 +212,11 @@ def test_a_package_a_declaration_governs_is_drift_when_the_lock_says_it_governs_
     targets = [target(blobs, "12.29.2", "12.30.0"), target(HTTP_LOCKED, "10.0.12", "10.0.14")]
 
     planned = plan(targets, base_inventory(), base_locks(), base_files())
-    assert planned == Plan((), (HTTP_LOCKED, blobs), ())
+    governed = (
+        DriftTarget(HTTP_LOCKED, (HTTP,)),
+        DriftTarget(blobs, (f"nuget:{PROPS}:Azure.Storage.Blobs",)),
+    )
+    assert planned == Plan((), governed, ())
 
 
 def test_only_nuget_declarations_govern():

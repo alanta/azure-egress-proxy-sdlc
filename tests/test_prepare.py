@@ -1972,16 +1972,80 @@ def test_a_units_check_gets_its_fixes_and_the_integrations_repair_none(repos, ch
     assert selection.fixes == {DEP: (check.Fix("3.14"), check.Fix(None, "3.13"))}
 
 
+def unit_checked(**check_fields):
+    """A routine unit's entry, joined, with a check that found these."""
+    checked = {"directive_raises": [], "review_paths": [], "derived_targets": []} | check_fields
+    return {"breaking": False, "steps": [{"kind": "applier"}], "targets": [], "check": checked}
+
+
 def test_a_raised_target_needs_review():
-    raised = {"dependency": "gomod:go.mod:a", "planned": "v1.0.0", "version": "v1.1.0"}
-    entry = {
-        "breaking": False,
-        "steps": [{"kind": "deterministic"}],
-        "targets": [],
-        "check": {"directive_raises": [], "review_paths": [], "raised_targets": [raised]},
+    raised = {
+        "dependency": "gomod:go.mod:a",
+        "planned": "v1.0.0",
+        "version": "v1.1.0",
+        "required_by": {"dependency": "gomod:go.mod:b", "version": "v2.0.0"},
     }
-    assert prepare.review(entry) == [
+    assert prepare.review(unit_checked(raised_targets=[raised])) == [
         {"kind": "raised_target", "dependency": "gomod:go.mod:a", "version": "v1.1.0"}
+    ]
+
+
+def test_what_a_nuget_change_moves_beyond_its_plan_needs_review():
+    """An SDK raised on its line, the central raise it forces, MessagePack required above its
+    plan, and a pin each name a reason; a lock-drift target its declaration's move supersedes
+    names none of its own."""
+    apphost_lock = "src/AppHost/packages.lock.json"
+    central = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
+    sdk = {
+        "dependency": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+        "current": "13.5.4",
+        "version": "13.6.5",
+        "sets": [f"locked:{apphost_lock}:Aspire.Hosting.AppHost"],
+    }
+    required_by = {"file": apphost_lock, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+    forced = {"dependency": central, "current": "10.0.12", "version": "10.0.14"}
+    pin = {
+        "dependency": "nuget:Directory.Packages.props:Microsoft.Bcl.Cryptography",
+        "version": "10.0.16",
+        "projects": ["src/ControlPlane/ControlPlane.csproj"],
+        "central": "Directory.Packages.props",
+    }
+    messagepack = {
+        "dependency": f"locked:{apphost_lock}:MessagePack",
+        "planned": "2.5.303",
+        "version": "2.5.307",
+        "required_by": {
+            "file": apphost_lock,
+            "package": "Aspire.Hosting.AppHost",
+            "version": "2.5.307",
+        },
+    }
+    superseded = {
+        "dependency": f"locked:{apphost_lock}:Microsoft.Extensions.Http",
+        "planned": "10.0.12",
+        "version": "10.0.14",
+        "superseded_by": {"dependency": central, "version": "10.0.14"},
+    }
+    entry = unit_checked(
+        derived_targets=[sdk, forced | {"required_by": required_by}],
+        raised_targets=[messagepack, superseded],
+        pins=[pin],
+    )
+    assert prepare.review(entry) == [
+        {"kind": "sdk_raise", "dependency": sdk["dependency"], "version": "13.6.5"},
+        {
+            "kind": "forced_raise",
+            "dependency": central,
+            "version": "10.0.14",
+            "required_by": required_by,
+        },
+        {"kind": "raised_target", "dependency": messagepack["dependency"], "version": "2.5.307"},
+        {
+            "kind": "pin",
+            "dependency": pin["dependency"],
+            "version": "10.0.16",
+            "projects": pin["projects"],
+        },
     ]
 
 

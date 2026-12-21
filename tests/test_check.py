@@ -2425,10 +2425,14 @@ ASPIRE = [
 ASPIRE_TARGETS = [target(dep_id, "13.5.4", "13.6.5") for dep_id in ASPIRE]
 ORCHESTRATION = f"locked:{APPHOST_LOCK}:Aspire.Hosting.Orchestration.linux-x64"
 PROJECT_SDK = re.compile(r'<Project Sdk="([^"/]+)/([^"]+)"')
+# How Renovate reports a reference without a version.
+NO_VERSION = {"skipReason": "invalid-version"}
+REFERENCE = re.compile(r'<PackageReference Include="([^"]+)"(?: Version="([^"]+)")? />')
 
 
 def nuget_extract(checkout, *, policy=None, token=None, mode="lookup"):
-    """Renovate's extract of the fixture: the central versions, and each project's SDK."""
+    """Renovate's extract of the fixture: the central versions, and each project's SDK and
+    package references, which have no version under central management."""
     assert mode == "extract"
     report = fake_extract(checkout, mode="extract")
     files = report["repositories"]["local"]["packageFiles"].get("nuget", [])
@@ -2438,10 +2442,15 @@ def nuget_extract(checkout, *, policy=None, token=None, mode="lookup"):
             props_text = (checkout / PROPS).read_text()
             dep["currentValue"] = dict(re.findall(r"<(\w+)>([^<]+)<", props_text))[found[1]]
     for project in sorted(checkout.glob("src/*/*.csproj")):
-        found = PROJECT_SDK.search(project.read_text())
-        if found:
+        text = project.read_text()
+        deps = []
+        if found := PROJECT_SDK.search(text):
             dep = {"depName": found[1], "datasource": "nuget", "depType": "msbuild-sdk"}
-            deps = [dep | {"currentValue": found[2]}]
+            deps.append(dep | {"currentValue": found[2]})
+        for name, version in REFERENCE.findall(text):
+            dep = {"depName": name, "packageName": name, "datasource": "nuget", "depType": "nuget"}
+            deps.append(dep | ({"currentValue": version} if version else NO_VERSION))
+        if deps:
             files.append({"packageFile": str(project.relative_to(checkout)), "deps": deps})
     return {"repositories": {"local": {"packageFiles": {"nuget": files}, "problems": []}}}
 
@@ -2729,3 +2738,291 @@ def test_a_base_git_cant_list_makes_the_sdk_raise_unknown(nuget_repo):
     moves = nuget_check.moves(path, "0" * 40, base, inventory(), inventory(), ASPIRE_TARGETS)
     assert moves.derived == []
     assert moves.undecided is not None and "can't be listed" in moves.undecided
+
+
+# The pins of Microsoft.Bcl.Cryptography, MessagePack resolved above its plan, and a lock-drift
+# target its declaration's move supersedes (transitive-nuget, task 3.2).
+
+BCL = "Microsoft.Bcl.Cryptography"
+CONTROL_PLANE = "src/ControlPlane/ControlPlane.csproj"
+TESTS = "src/ControlPlane.Tests/ControlPlane.Tests.csproj"
+BCL_TARGETS = [
+    target(f"locked:src/{project}/packages.lock.json:{BCL}", "10.0.2", "10.0.16")
+    for project in ("ControlPlane", "ControlPlane.Tests")
+]
+BCL_PIN = f"nuget:{PROPS}:{BCL}"
+MESSAGEPACK = f"locked:{APPHOST_LOCK}:MessagePack"
+HTTP_LOCKED = f"locked:{APPHOST_LOCK}:Microsoft.Extensions.Http"
+
+
+def pinned(**changes):
+    """The files after the SDK raise and the pins of Microsoft.Bcl.Cryptography, with these
+    changes."""
+    files = {
+        str(p.relative_to(ROOT / "pinned")): p.read_text()
+        for p in (ROOT / "pinned").rglob("*")
+        if p.is_file()
+    }
+    return raised() | files | changes
+
+
+def bcl_reference(project, line):
+    """A project of the pinned files with another reference line to Microsoft.Bcl.Cryptography."""
+    plain = f'<PackageReference Include="{BCL}" />'
+    return pinned()[project].replace(plain, line)
+
+
+def test_a_pin_adds_a_reference_and_a_central_version(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    targets = ASPIRE_TARGETS + BCL_TARGETS
+    result = check(path, base, targets, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["pins"] == [
+        {
+            "dependency": BCL_PIN,
+            "version": "10.0.16",
+            "projects": [TESTS, CONTROL_PLANE],
+            "central": PROPS,
+        }
+    ]
+    assert valid(result) == []
+    unit = {"targets": targets, "steps": [{"changed_files": result["changed_paths"]}]}
+    assert check_problems(unit, result, "check") == []
+
+
+def test_a_pin_in_a_project_whose_lock_file_doesnt_name_the_target_fails_as_added(nuget_repo):
+    path, _ = nuget_repo
+    portal = "src/Portal/Portal.csproj"
+    (path / "src/Portal").mkdir()
+    base = rebased(path, **{portal: '<Project Sdk="Microsoft.NET.Sdk">\n</Project>\n'})
+    reference = (
+        f'<Project Sdk="Microsoft.NET.Sdk">\n<PackageReference Include="{BCL}" />\n</Project>\n'
+    )
+    step_commit(path, base, APPLIER, **pinned(**{portal: reference}))
+    result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
+    assert ids(result) == [(DECLARATION_ADDED, f"nuget:{portal}:{BCL}")]
+    assert result["failures"][0]["detail"] == f"added: {portal} declares {BCL}, at no version"
+    assert result["pins"][0]["projects"] == [TESTS, CONTROL_PLANE]
+
+
+@pytest.mark.parametrize(
+    ("changes", "added"),
+    [
+        # A second PackageVersion.
+        (
+            {
+                PROPS: pinned()[PROPS].replace(
+                    f'<PackageVersion Include="{BCL}" Version="10.0.16" />',
+                    f'<PackageVersion Include="{BCL}" Version="10.0.16" />\n'
+                    f'    <PackageVersion Include="{BCL}" Version="10.0.16" />',
+                )
+            },
+            BCL_PIN,
+        ),
+        # A reference with a version.
+        (
+            {
+                CONTROL_PLANE: bcl_reference(
+                    CONTROL_PLANE, f'<PackageReference Include="{BCL}" Version="10.0.16" />'
+                )
+            },
+            f"nuget:{CONTROL_PLANE}:{BCL}",
+        ),
+        # A second reference in a project.
+        (
+            {
+                CONTROL_PLANE: bcl_reference(
+                    CONTROL_PLANE,
+                    f'<PackageReference Include="{BCL}" />\n<PackageReference Include="{BCL}" />',
+                )
+            },
+            BCL_PIN,
+        ),
+        # A pin at another version.
+        (
+            {
+                PROPS: pinned()[PROPS].replace(
+                    f'{BCL}" Version="10.0.16"', f'{BCL}" Version="10.0.15"'
+                )
+            },
+            BCL_PIN,
+        ),
+    ],
+)
+def test_a_pin_of_another_shape_fails_as_added(nuget_repo, changes, added):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned(**changes))
+    result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
+    assert result["result"] == "failed"
+    assert (DECLARATION_ADDED, added) in ids(result)
+
+
+def test_a_pin_where_no_central_file_governs_fails_as_added(nuget_repo):
+    path, _ = nuget_repo
+    git(path, "checkout", "--quiet", "main")
+    git(path, "rm", "--quiet", PROPS)
+    git(path, "commit", "--quiet", "-m", "no central versions")
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    base = git(path, "rev-parse", "HEAD").strip()
+    lock_file = BCL_TARGETS[0]["dependency"].removeprefix("locked:").rpartition(":")[0]
+    files = pinned()
+    central = f'<Project>\n  <PackageVersion Include="{BCL}" Version="10.0.16" />\n</Project>\n'
+    step_commit(
+        path,
+        base,
+        APPLIER,
+        **{PROPS: central, CONTROL_PLANE: files[CONTROL_PLANE], lock_file: files[lock_file]},
+    )
+    result = check(path, base, BCL_TARGETS[:1], None)
+    # The central file is one the change adds, which the failure names.
+    added = [d for kind, d in ids(result) if kind == DECLARATION_ADDED]
+    assert added == [f"nuget:a file the change added:{BCL}", f"nuget:{CONTROL_PLANE}:{BCL}"]
+    assert "pins" not in result
+
+
+def messagepack(resolved, *, recorded=None):
+    """The AppHost's lock file after the SDK raise, with MessagePack resolved at another version,
+    and the minimum Aspire.Hosting.AppHost and Aspire.Hosting record for it."""
+    lock_data = json.loads(raised()[APPHOST_LOCK])
+    packages = lock_data["dependencies"]["net10.0"]
+    packages["MessagePack"]["resolved"] = resolved
+    for name in ("Aspire.Hosting.AppHost", "Aspire.Hosting"):
+        packages[name]["dependencies"]["MessagePack"] = recorded or "2.5.307"
+    return json.dumps(lock_data, indent=2)
+
+
+MESSAGEPACK_TARGETS = [*ASPIRE_TARGETS, target(MESSAGEPACK, "2.5.302", "2.5.303")]
+
+
+def test_a_locked_target_resolves_above_its_plan(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **raised())
+    result = check(path, base, MESSAGEPACK_TARGETS, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["raised_targets"] == [
+        {
+            "dependency": MESSAGEPACK,
+            "planned": "2.5.303",
+            "version": "2.5.307",
+            "required_by": {
+                "file": APPHOST_LOCK,
+                "package": "Aspire.Hosting.AppHost",
+                "version": "2.5.307",
+            },
+        }
+    ]
+    assert result["needs_review"] is True
+    assert valid(result) == []
+    unit = {"targets": MESSAGEPACK_TARGETS, "steps": [{"changed_files": result["changed_paths"]}]}
+    assert check_problems(unit, result, "check") == []
+
+
+@pytest.mark.parametrize(
+    ("resolved", "recorded"),
+    [
+        ("2.5.306", None),  # not the minimum a package records
+        ("3.0.0", "3.0.0"),  # the minimum, in another major
+    ],
+)
+def test_a_locked_target_above_its_plan_for_no_cause_isnt_reached(nuget_repo, resolved, recorded):
+    path, base = nuget_repo
+    lock_text = messagepack(resolved, recorded=recorded)
+    step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock_text}))
+    result = check(path, base, MESSAGEPACK_TARGETS, None)
+    failure = next(f for f in result["failures"] if f.get("dependency") == MESSAGEPACK)
+    assert failure == {
+        "kind": TARGET_NOT_REACHED,
+        "dependency": MESSAGEPACK,
+        "detail": f"MessagePack in {APPHOST_LOCK} is locked at {resolved}, not at 2.5.303",
+    }
+    assert "raised_targets" not in result
+
+
+def test_a_locked_target_an_agent_step_raises_above_its_plan_fails(nuget_repo):
+    path, base = nuget_repo
+    files = raised()
+    step_commit(path, base, APPLIER, **{k: v for k, v in files.items() if k != APPHOST_LOCK})
+    step_commit(path, base, AGENT | {"role": "repair"}, **{APPHOST_LOCK: files[APPHOST_LOCK]})
+    result = check(path, base, MESSAGEPACK_TARGETS, None)
+    failure = next(f for f in result["failures"] if f.get("dependency") == MESSAGEPACK)
+    assert failure["kind"] == TARGET_NOT_REACHED
+    assert (
+        f"MessagePack in {APPHOST_LOCK} is moved by the agent step of commit" in failure["detail"]
+    )
+    assert "raised_targets" not in result
+
+
+def test_a_locked_target_whose_requirements_cant_be_read_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    lock_text = raised()[APPHOST_LOCK].replace(
+        '"MessagePack": "2.5.302"', '"MessagePack": "latest"', 1
+    )
+    step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock_text}))
+    result = check(path, base, MESSAGEPACK_TARGETS, None)
+    failure = next(f for f in result["failures"] if f.get("dependency") == MESSAGEPACK)
+    assert failure["kind"] == UNKNOWN
+    assert "whether a package of it requires that is unknown" in failure["detail"]
+
+
+def http_at(text, version):
+    """A lock file's text with its Microsoft.Extensions.Http entry at another version."""
+    lock_data = json.loads(text)
+    for packages in lock_data["dependencies"].values():
+        if "Microsoft.Extensions.Http" in packages:
+            entry = packages["Microsoft.Extensions.Http"]
+            entry["resolved"] = version
+            entry["requested"] = f"[{version}, )"
+    return json.dumps(lock_data, indent=2)
+
+
+TESTS_LOCK = "src/ControlPlane.Tests/packages.lock.json"
+DRIFT_TARGETS = [target(HTTP, "10.0.12", "10.0.16"), target(HTTP_LOCKED, "10.0.11", "10.0.12")]
+
+
+@pytest.fixture
+def drifted(nuget_repo):
+    """The fixture with the AppHost's lock file behind its central version of
+    Microsoft.Extensions.Http, and the change that moves that version to 10.0.16, with the
+    other lock files restored."""
+    path, _ = nuget_repo
+    apphost_lock = (ROOT / "base" / APPHOST_LOCK).read_text()
+    base = rebased(path, **{APPHOST_LOCK: http_at(apphost_lock, "10.0.11")})
+    change = {
+        PROPS: central("10.0.16"),
+        TESTS_LOCK: http_at((ROOT / "base" / TESTS_LOCK).read_text(), "10.0.16"),
+    }
+    return path, base, change, apphost_lock
+
+
+def test_a_lock_drift_target_superseded_by_its_declarations_move(drifted):
+    path, base, change, apphost_lock = drifted
+    step_commit(path, base, APPLIER, **change, **{APPHOST_LOCK: http_at(apphost_lock, "10.0.16")})
+    result = check(path, base, DRIFT_TARGETS, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["raised_targets"] == [
+        {
+            "dependency": HTTP_LOCKED,
+            "planned": "10.0.12",
+            "version": "10.0.16",
+            "superseded_by": {"dependency": HTTP, "version": "10.0.16"},
+        }
+    ]
+    assert result["needs_review"] is False
+    assert valid(result) == []
+    unit = {"targets": DRIFT_TARGETS, "steps": [{"changed_files": result["changed_paths"]}]}
+    assert check_problems(unit, result, "check") == []
+
+
+def test_a_lock_drift_target_left_behind_its_declaration_isnt_reached(drifted):
+    path, base, change, apphost_lock = drifted
+    step_commit(path, base, APPLIER, **change, **{APPHOST_LOCK: http_at(apphost_lock, "10.0.12")})
+    result = check(path, base, DRIFT_TARGETS, None)
+    failure = next(f for f in result["failures"] if f.get("dependency") == HTTP_LOCKED)
+    assert failure == {
+        "kind": TARGET_NOT_REACHED,
+        "dependency": HTTP_LOCKED,
+        "detail": f"Microsoft.Extensions.Http in {APPHOST_LOCK} is locked at 10.0.12, "
+        "not at 10.0.16",
+    }
+    assert "raised_targets" not in result

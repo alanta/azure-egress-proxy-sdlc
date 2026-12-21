@@ -107,6 +107,15 @@ class SdkRaise:
 
 
 @dataclass(frozen=True)
+class DriftTarget:
+    """A target a declaration governs, which restore reaches, with the ids of the declarations
+    that name its package for its project."""
+
+    dependency: str
+    governing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class PinTarget:
     """A target left to be pinned in its project, with the central file that governs the
     project's versions, if any."""
@@ -125,7 +134,7 @@ class Plan:
     declaration governs, which restore reaches; and the targets left to pin."""
 
     sdk_raises: tuple[SdkRaise, ...]
-    drift: tuple[str, ...]
+    drift: tuple[DriftTarget, ...]
     pins: tuple[PinTarget, ...]
 
 
@@ -180,12 +189,12 @@ def plan(
         raises += [sdk_raise] if sdk_raise else []
         drift += governed
         pins += pinned
-    return Plan(tuple(raises), tuple(sorted(drift)), tuple(pins))
+    return Plan(tuple(raises), tuple(sorted(drift, key=lambda d: d.dependency)), tuple(pins))
 
 
 def _plan_lock(
     path: str, wanted: list[_Target], base: _Base
-) -> tuple[SdkRaise | None, list[str], list[PinTarget]]:
+) -> tuple[SdkRaise | None, list[DriftTarget], list[PinTarget]]:
     """The targets of one lock file: the raise of its project's SDK, the drift and the pins."""
     first = wanted[0].dependency
     lock, project, sdks = _read(path, first, base)
@@ -195,7 +204,8 @@ def _plan_lock(
                 f"{target.dependency}: {path} doesn't lock {target.package}",
                 dependency=target.dependency,
             )
-    central, named = _governing(project, wanted, base)
+    central, governing = _governing(project, wanted, base)
+    named = {d.name.lower() for d in governing}
     drift = [t for t in wanted if t.package.lower() in named]
     for target in drift:
         types = {entry.type for entry in lock.entries(target.package)}
@@ -215,7 +225,13 @@ def _plan_lock(
         for t in wanted
         if t.package.lower() not in named | sdk_set
     ]
-    governed = [t.dependency for t in drift]
+    governed = [
+        DriftTarget(
+            t.dependency,
+            tuple(d.dependency for d in governing if d.name.lower() == t.package.lower()),
+        )
+        for t in drift
+    ]
     if not setting:
         return None, governed, pins
     declaration, line, new = _sdk_raise(project, sdks, setting, lock, base)
@@ -264,10 +280,12 @@ def _read(path: str, first: str, base: _Base) -> tuple["_Lock", str, list[msbuil
     return lock, project, sdks
 
 
-def _governing(project: str, wanted: list[_Target], base: _Base) -> tuple[str | None, set[str]]:
+def _governing(
+    project: str, wanted: list[_Target], base: _Base
+) -> tuple[str | None, list[Declared]]:
     """The nearest Directory.Packages.props above the project, which MSBuild imports, and the
-    lowercased names the project's file, that central file, and the Directory.Build files
-    above it declare. What can't be told: a central file further up that declares versions
+    declarations of the project's file, that central file, and the Directory.Build files above
+    it. What can't be told: a central file further up that declares versions
     too, which the nearest one may import; and a target's package that any other `.props` or
     `.targets` file declares, which one of those may import, such as `eng/Versions.props`."""
     first = wanted[0].dependency
@@ -296,7 +314,7 @@ def _governing(project: str, wanted: list[_Target], base: _Base) -> tuple[str | 
                 f"{project} may import, so what governs it can't be told",
                 dependency=packages[d.name.lower()],
             )
-    return central, {d.name.lower() for d in base.declared if d.file in naming}
+    return central, [d for d in base.declared if d.file in naming]
 
 
 def _sdk_raise(
