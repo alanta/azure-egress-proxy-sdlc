@@ -31,6 +31,8 @@ raises Undecidable naming the target that stopped it:
   different versions, and a new SDK version that isn't a raise;
 - a central file further up than the nearest that declares versions too, which the nearest
   may import;
+- a target's package that a declaration in any other `.props` or `.targets` file names, which
+  a Directory.Build file may import;
 - a lock file without exactly one project file beside it, a lock file with a runtime section,
   and a lock file or project file that can't be read safely.
 
@@ -193,7 +195,7 @@ def _plan_lock(
                 f"{target.dependency}: {path} doesn't lock {target.package}",
                 dependency=target.dependency,
             )
-    central, named = _governing(project, first, base)
+    central, named = _governing(project, wanted, base)
     drift = [t for t in wanted if t.package.lower() in named]
     for target in drift:
         types = {entry.type for entry in lock.entries(target.package)}
@@ -262,11 +264,13 @@ def _read(path: str, first: str, base: _Base) -> tuple["_Lock", str, list[msbuil
     return lock, project, sdks
 
 
-def _governing(project: str, first: str, base: _Base) -> tuple[str | None, set[str]]:
+def _governing(project: str, wanted: list[_Target], base: _Base) -> tuple[str | None, set[str]]:
     """The nearest Directory.Packages.props above the project, which MSBuild imports, and the
     lowercased names the project's file, that central file, and the Directory.Build files
-    above it declare. A central file further up that declares versions too may be imported by
-    the nearest one: that can't be told."""
+    above it declare. What can't be told: a central file further up that declares versions
+    too, which the nearest one may import; and a target's package that any other `.props` or
+    `.targets` file declares, which one of those may import, such as `eng/Versions.props`."""
+    first = wanted[0].dependency
     declaring = {d.file for d in base.declared}
     above = [str(directory / CENTRAL) for directory in PurePosixPath(project).parents]
     centrals = [c for c in above if c in base.files or c in declaring]
@@ -283,6 +287,15 @@ def _governing(project: str, first: str, base: _Base) -> tuple[str | None, set[s
         for directory in PurePosixPath(project).parents
         for name in BUILD_FILES
     }
+    packages = {t.package.lower(): t.dependency for t in wanted}
+    for d in base.declared:
+        hidden = d.file not in naming and d.file.lower().endswith((".props", ".targets"))
+        if hidden and d.name.lower() in packages:
+            raise Undecidable(
+                f"{packages[d.name.lower()]} is named by a declaration in {d.file}, which "
+                f"{project} may import, so what governs it can't be told",
+                dependency=packages[d.name.lower()],
+            )
     return central, {d.name.lower() for d in base.declared if d.file in naming}
 
 

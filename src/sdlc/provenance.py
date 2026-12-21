@@ -55,7 +55,7 @@ def moved_by_tooling(checkout: Path, base: str, head: str, moves: list[Move]) ->
             if now == before:
                 continue
             before = now
-            kind = step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
+            kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
             if kind == "applier" and commit == commits[0]:
                 continue
             by = f"{move.where} is moved by the {kind} step of commit {commit[:12]}"
@@ -74,7 +74,7 @@ def moved_by_tooling(checkout: Path, base: str, head: str, moves: list[Move]) ->
     return refusals
 
 
-def step_kind(message: str) -> str | None:
+def _step_kind(message: str) -> str | None:
     """Who made a commit's step, as its trailers say: the integration branch's, or a unit
     branch's before the host stamps it. None when the commit isn't a step."""
     for parse in (integration_branch.parse, branch.parse):

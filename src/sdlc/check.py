@@ -1461,10 +1461,7 @@ def raised_by_tooling(
         )
         for r in raises
     ]
-    return [
-        _unknown(r.detail) if r.unknown else _other(r.dependency, r.detail)
-        for r in provenance.moved_by_tooling(checkout, base, head, moves)
-    ]
+    return [_refused(r) for r in provenance.moved_by_tooling(checkout, base, head, moves)]
 
 
 def _directive_at(checkout: Path, commit: str, *, file: str, name: str) -> list[str] | None:

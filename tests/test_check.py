@@ -2017,7 +2017,12 @@ def test_a_toolchain_move_is_unknown_when_who_raised_go_is(go_toolchain_repo):
     commit(path, **{"go.mod": RAISED_GO_MOD, **MOVED})
     result = check(path, base, A_TARGET, None)
     assert result["derived_targets"] == []
-    assert ids(result) == [(UNKNOWN, IMAGE_ID), (UNKNOWN, CI), (UNKNOWN, RELEASE), (UNKNOWN, None)]
+    assert ids(result) == [
+        (UNKNOWN, IMAGE_ID),
+        (UNKNOWN, CI),
+        (UNKNOWN, RELEASE),
+        (UNKNOWN, "gomod:go.mod:go"),
+    ]
     assert "whether it follows the go directive isn't known" in result["failures"][0]["detail"]
     assert "isn't a step of the change" in result["failures"][-1]["detail"]
     assert valid(result) == []
@@ -2674,6 +2679,15 @@ def test_a_forced_raise_whose_lock_file_cant_be_read_is_unknown(nuget_repo):
     failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
     assert failure["kind"] == UNKNOWN
     assert f"{APPHOST_LOCK} can't be read" in failure["detail"]
+
+
+def test_a_forced_raise_whose_lock_file_the_change_deletes_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    (path / APPHOST_LOCK).unlink()
+    step_commit(path, base, APPLIER, **{k: v for k, v in raised().items() if k != APPHOST_LOCK})
+    failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
+    assert failure["kind"] == UNKNOWN
+    assert f"{APPHOST_LOCK} can't be read: git cat-file failed" in failure["detail"]
 
 
 def test_a_forced_raise_in_a_change_with_a_merge_commit_is_unknown(nuget_repo):

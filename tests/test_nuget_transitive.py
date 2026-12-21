@@ -165,6 +165,19 @@ def test_a_package_a_directory_build_file_declares_isnt_implicit(file):
     assert "Aspire.Hosting.AppHost" in planned.sdk_raises[0].implicit
 
 
+@pytest.mark.parametrize("file", ["eng/Versions.props", "src/AppHost/Packages.targets"])
+def test_a_target_another_msbuild_file_declares_is_undecidable(file):
+    """A Directory.Build file may import any .props or .targets file: a declaration there may
+    govern the package, so how it is reached can't be told."""
+    inventory = [
+        *base_inventory(),
+        Declared(f"nuget:{file}:Aspire.Hosting", file, "Aspire.Hosting", "13.5.4", 3),
+    ]
+    with pytest.raises(Undecidable, match=f"named by a declaration in {file}") as raised:
+        plan(unit_targets(), inventory, base_locks(), base_files())
+    assert raised.value.dependency == HOSTING
+
+
 def test_a_unit_without_locked_targets_has_nothing_to_plan():
     declared_only = [target(f"nuget:{PROPS}:Azure.Core", "1.62.0", "1.63.0")]
     assert plan(declared_only, base_inventory(), {}, {}) == Plan((), (), ())
