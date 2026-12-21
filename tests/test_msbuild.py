@@ -127,6 +127,20 @@ def test_a_plain_reference_that_includes_the_package_alone_is_a_pin():
         b"</ItemGroup></Target></Project>",
         b'<Other><ItemGroup><PackageReference Include="A" /></ItemGroup></Other>',
         project(),
+        # Another reference that may apply to it, as MSBuild reads it.
+        project(
+            '<PackageReference Include="A" />',
+            '<PackageReference Update="*" VersionOverride="2" />',
+        ),
+        project(
+            '<PackageReference Include="A" />',
+            '<PackageReference Update="$(P)" VersionOverride="2" />',
+        ),
+        b"<Project>\n"
+        b"  <ItemDefinitionGroup><PackageReference><VersionOverride>2</VersionOverride>"
+        b"</PackageReference></ItemDefinitionGroup>\n"
+        b'  <ItemGroup><PackageReference Include="A" /></ItemGroup>\n'
+        b"</Project>\n",
     ],
 )
 def test_anything_else_isnt_a_pin(text):

@@ -123,10 +123,10 @@ def package_versions(text: bytes, package: str) -> list[str]:
         raise NotAProject("not parsed")
     found = []
     for element in root.iter():
-        if not _is(element, "PackageVersion") or not _names(element, package):
+        if not _named_as(element.tag, "PackageVersion") or not _names(element, package):
             continue
-        given = [v.strip() for k, v in element.attrib.items() if _is_key(k, "Version")]
-        given += [(c.text or "").strip() for c in element if _is(c, "Version")]
+        given = [v.strip() for k, v in element.attrib.items() if _named_as(k, "Version")]
+        given += [(c.text or "").strip() for c in element if _named_as(c.tag, "Version")]
         found += given or [""]
     return found
 
@@ -134,19 +134,21 @@ def package_versions(text: bytes, package: str) -> list[str]:
 def pin_reference(text: bytes, package: str) -> bool:
     """Whether the project references the package once, as a pin does: one `PackageReference`
     names it (`_names`), and that one includes it alone, as its only attribute, with no
-    version or other child, in an `ItemGroup` without attributes directly under `Project`.
+    version or other child, in an `ItemGroup` without attributes directly under `Project`. Not
+    when another `PackageReference` may apply to it too: one that doesn't name its packages
+    literally (`_literal`), such as `Update="*"`, or an item definition, which names none.
     Raises NotAProject when the text can't be read safely."""
     root = _parse(text).root
     if root is None:
         raise NotAProject("not parsed")
-    named = [e for e in root.iter() if _is(e, "PackageReference") and _names(e, package)]
-    if len(named) != 1 or _local(root.tag) != "Project":
+    references = [e for e in root.iter() if _named_as(e.tag, "PackageReference")]
+    named = [e for e in references if _names(e, package)]
+    if not all(_literal(e) for e in references) or len(named) != 1 or _local(root.tag) != "Project":
         return False
     (reference,) = named
     groups = [g for g in root if _local(g.tag) == "ItemGroup" and not g.attrib]
     return (
         any(reference in list(group) for group in groups)
-        and _reference(reference)
         and list(reference.attrib) == ["Include"]
         and reference.get("Include", "").strip().casefold() == package.casefold()
         and len(reference) == 0
@@ -157,21 +159,27 @@ def _names(element: ET.Element, package: str) -> bool:
     """Whether the item includes, updates or removes the package: each of `Include`, `Update`
     and `Remove`, in any case, is a `;` list. NuGet's package names compare without case."""
     return any(
-        _is_key(key, name)
-        and package.casefold() in {p.strip().casefold() for p in value.split(";")}
-        for key, value in element.attrib.items()
-        for name in NAMING
+        package.casefold() in {p.strip().casefold() for p in value.split(";")}
+        for value in _naming(element)
     )
 
 
-def _is(element: ET.Element, item: str) -> bool:
-    """Whether the element is of that item type or metadata name, which compare without case."""
-    return _local(element.tag).casefold() == item.casefold()
+def _literal(element: ET.Element) -> bool:
+    """Whether the item names its packages literally: by `Include`, `Update` or `Remove`, none
+    with a property, an item list, metadata or a wildcard, which may name any package."""
+    naming = _naming(element)
+    return bool(naming) and not any(c in value for value in naming for c in "$@%*?")
 
 
-def _is_key(key: str, name: str) -> bool:
-    """Whether an attribute is that metadata, which compares without case."""
-    return _local(key).casefold() == name.casefold()
+def _naming(element: ET.Element) -> list[str]:
+    """The values of the item's `Include`, `Update` and `Remove`, in any case."""
+    return [v for k, v in element.attrib.items() if any(_named_as(k, n) for n in NAMING)]
+
+
+def _named_as(name: object, wanted: str) -> bool:
+    """Whether a tag or an attribute has that name: MSBuild compares item types and metadata
+    names without case."""
+    return _local(name).casefold() == wanted.casefold()
 
 
 def changed_beyond(base: bytes, new: bytes, lines: Mapping[int, Iterable[tuple[str, str]]]) -> bool:

@@ -3302,3 +3302,25 @@ def test_a_pin_reference_renovate_reads_a_version_for_fails_as_added(nuget_repo,
     result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
     assert (DECLARATION_ADDED, f"nuget:{CONTROL_PLANE}:{BCL}") in ids(result)
     assert result["pins"][0]["projects"] == [TESTS]
+
+
+def test_a_pin_beside_a_reference_that_updates_every_package_fails_as_added(nuget_repo):
+    """The base's ControlPlane project overrides the version of every package it references."""
+    path, _ = nuget_repo
+    wildcard = '<PackageReference Update="*" VersionOverride="10.0.17" />'
+    base_project = (ROOT / "base" / CONTROL_PLANE).read_text()
+    base = rebased(
+        path,
+        **{
+            CONTROL_PLANE: base_project.replace(
+                "</Project>", f"<ItemGroup>{wildcard}</ItemGroup>\n</Project>"
+            )
+        },
+    )
+    project = pinned()[CONTROL_PLANE].replace(
+        "</Project>", f"<ItemGroup>{wildcard}</ItemGroup>\n</Project>"
+    )
+    step_commit(path, base, APPLIER, **pinned(**{CONTROL_PLANE: project}))
+    result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
+    assert (DECLARATION_ADDED, f"nuget:{CONTROL_PLANE}:{BCL}") in ids(result)
+    assert result["pins"][0]["projects"] == [TESTS]
