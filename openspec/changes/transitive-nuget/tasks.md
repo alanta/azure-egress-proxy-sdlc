@@ -60,7 +60,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 4. The applier
 
-- [ ] 4.1 Add `nuget_apply.py` (design decision 7), which owns the .NET commands. Move `dotnet restore --force-evaluate` there from `apply._refresh`, with no change for line targets, and add the SDK raise:
+- [x] 4.1 Add `nuget_apply.py` (design decision 7), which owns the .NET commands. Move `dotnet restore --force-evaluate` there from `apply._refresh`, with no change for line targets, and add the SDK raise:
   - `apply._plan` sends locked-only targets to `nuget_transitive.plan`, and `Undecidable` stops the unit as `no_applier_yet` with its reason before anything is touched;
   - the SDK raise is edited by `apply._edit` as a derived target, then restore runs;
   - on failure, `nuget_apply` reads each project's `obj/project.assets.json` logs. When every error is NU1109 on a centrally declared package, it raises each to the version the message names (validated, above the central version, same major) on its line, and restores once more. Anything else is `apply_failed` with restore's message;
