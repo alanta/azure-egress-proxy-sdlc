@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 from functools import cache
 from importlib.resources import files
+from pathlib import PurePosixPath
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -583,47 +584,55 @@ def move_reasons(check: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _cause_problems(check: dict[str, Any], targets: set[str], path: str) -> list[str]:
-    """Each derived target follows a cause the change shows: a go raise the check lists, an
-    SDK raise that reaches targets of the unit, listed sorted, or a minimum it was raised to
-    exactly, which only an SDK raise of the change forces."""
+    """Each derived target follows a cause the change shows, of its own ecosystem: a go raise
+    the check lists, for a declaration of the Go toolchain, which is never NuGet's; for a NuGet
+    declaration, an SDK raise that reaches locked targets of the unit, listed sorted, or a
+    minimum it was raised to exactly, which a lock file records where an SDK raise of the
+    change reaches a target."""
     problems = []
     raised = {(r["file"], r["to"]) for r in check["directive_raises"] if r["directive"] == "go"}
-    sdk_raised = any("sets" in d for d in check["derived_targets"])
+    locked = {t for t in targets if t.startswith("locked:")}
+    sdk_locks = {_locked(s)[0] for d in check["derived_targets"] for s in d.get("sets", [])}
     for j, target in enumerate(check["derived_targets"]):
         where = f"{path}.derived_targets[{j}]"
+        nuget = target["dependency"].startswith("nuget:")
         cause = target.get("raise")
-        if cause is not None and (cause["file"], cause["to"]) not in raised:
-            problems.append(f"{where}.raise: not a go raise the check lists")
-        sets = target.get("sets", [])
-        if not set(sets) <= targets:
-            problems.append(f"{where}.sets: not targets of the unit")
-        if sets != sorted(sets):
+        if cause is not None and (nuget or (cause["file"], cause["to"]) not in raised):
+            problems.append(f"{where}.raise: not a go raise the check lists of a Go declaration")
+        sets = target.get("sets")
+        if sets is not None and (not nuget or not set(sets) <= locked):
+            problems.append(f"{where}.sets: not a NuGet SDK's raise of locked targets of the unit")
+        if sets is not None and sets != sorted(sets):
             problems.append(f"{where}.sets: not sorted")
         minimum = target.get("required_by")
-        if minimum is not None and minimum["version"] != target["version"]:
-            problems.append(f"{where}.required_by: not the minimum it was raised to")
-        if minimum is not None and not sdk_raised:
-            problems.append(f"{where}.required_by: forced without an SDK raise of the change")
+        if minimum is not None and (not nuget or minimum["version"] != target["version"]):
+            problems.append(f"{where}.required_by: not the minimum a NuGet declaration rose to")
+        if minimum is not None and minimum["file"] not in sdk_locks:
+            problems.append(f"{where}.required_by: not in a lock file an SDK raise reaches")
     return problems
 
 
 def _pin_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> list[str]:
-    """Each pin adds a declaration to its central file for a locked target of the unit, at
-    that target's version, and the change changes that file and each of its projects, which
-    are listed sorted."""
+    """Each pin adds a declaration to its central file, and each of its projects locks the
+    package as a target of the unit at the pin's version, in the lock file beside it. The
+    change changes that file and each of its projects, which are listed sorted."""
     problems = []
     changed = set(check["changed_paths"])
-    locked = {
-        (_package(t["dependency"]), t["version"])
-        for t in unit["targets"]
-        if t["dependency"].startswith("locked:")
-    }
+    locked = set()  # each locked target's directory, package and version
+    for t in unit["targets"]:
+        if t["dependency"].startswith("locked:"):
+            lock, package = _locked(t["dependency"])
+            locked.add((str(PurePosixPath(lock).parent), package, t["version"]))
     for j, pin in enumerate(check.get("pins", [])):
         where = f"{path}.pins[{j}]"
         if not pin["dependency"].startswith(f"nuget:{pin['central']}:"):
             problems.append(f"{where}.dependency: not a declaration in its central file")
-        if (_package(pin["dependency"]), pin["version"]) not in locked:
-            problems.append(f"{where}: not a locked target of the unit at its version")
+        package = _package(pin["dependency"])
+        for k, project in enumerate(pin["projects"]):
+            if (str(PurePosixPath(project).parent), package, pin["version"]) not in locked:
+                problems.append(
+                    f"{where}.projects[{k}]: its lock file has no target of the unit at the pin"
+                )
         if pin["projects"] != sorted(pin["projects"]):
             problems.append(f"{where}.projects: not sorted")
         if not {pin["central"], *pin["projects"]} <= changed:
@@ -634,6 +643,12 @@ def _pin_problems(unit: dict[str, Any], check: dict[str, Any], path: str) -> lis
 def _package(dep_id: str) -> str:
     """The NuGet package a `nuget:` or `locked:` id names, which compares without case."""
     return dep_id.rpartition(":")[2].casefold()
+
+
+def _locked(dep_id: str) -> tuple[str, str]:
+    """The lock file and the package, as `_package` gives it, of a `locked:` id."""
+    lock, _, _ = dep_id.removeprefix("locked:").rpartition(":")
+    return lock, _package(dep_id)
 
 
 def verification_problems(verification: dict[str, Any], path: str) -> list[str]:

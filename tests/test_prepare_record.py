@@ -1315,6 +1315,7 @@ ASPIRE_HOSTING = f"locked:{APPHOST_LOCK}:Aspire.Hosting"
 MESSAGEPACK = f"locked:{APPHOST_LOCK}:MessagePack"
 HTTP_DRIFT = f"locked:{APPHOST_LOCK}:Microsoft.Extensions.Http"
 BCL = "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography"
+BCL_TESTS = "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography"
 SDK = "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk"
 HTTP = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
 PROJECTS = [
@@ -1359,12 +1360,14 @@ def nuget_unit(record):
         {"dependency": MESSAGEPACK, "current": "2.5.302", "version": "2.5.303"},
         {"dependency": HTTP_DRIFT, "current": "10.0.11", "version": "10.0.12"},
         {"dependency": BCL, "current": "10.0.11", "version": "10.0.16"},
+        {"dependency": BCL_TESTS, "current": "10.0.11", "version": "10.0.16"},
     ]
     changed = [
         "Directory.Packages.props",
         "src/AppHost/AppHost.csproj",
         APPHOST_LOCK,
         *PROJECTS,
+        "src/ControlPlane.Tests/packages.lock.json",
         "src/ControlPlane/packages.lock.json",
     ]
     actions["steps"][0]["changed_files"] += changed
@@ -1457,15 +1460,48 @@ def _review(kind):
         (
             # A forced raise, but no SDK raise of the change forces it.
             lambda u: u["check"]["derived_targets"].pop(0),
-            "derived_targets[0].required_by: forced without an SDK raise of the change",
+            "derived_targets[0].required_by: not in a lock file an SDK raise reaches",
+        ),
+        (
+            # A forced raise in a lock file where the SDK raise reaches no target.
+            lambda u: u["check"]["derived_targets"][1]["required_by"].update(
+                file="src/ControlPlane/packages.lock.json"
+            ),
+            "derived_targets[1].required_by: not in a lock file an SDK raise reaches",
         ),
         (
             lambda u: u["check"]["derived_targets"][0].update(sets=[HTTP]),
-            "sets: not targets of the unit",
+            "sets: not a NuGet SDK's raise of locked targets of the unit",
+        ),
+        (
+            # A target of the unit, but not a locked one.
+            lambda u: u["check"]["derived_targets"][0].update(sets=[u["targets"][0]["dependency"]]),
+            "sets: not a NuGet SDK's raise of locked targets of the unit",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][0].update(dependency="regex:global.json:sdk"),
+            "derived_targets[0].sets: not a NuGet SDK's raise of locked targets of the unit",
         ),
         (
             lambda u: u["check"]["derived_targets"][1].update(version="10.0.15"),
-            "required_by: not the minimum it was raised to",
+            "required_by: not the minimum a NuGet declaration rose to",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][1].update(dependency="regex:a.props:Http"),
+            "derived_targets[1].required_by: not the minimum a NuGet declaration rose to",
+        ),
+        (
+            # A go raise the check lists, given for a NuGet declaration.
+            lambda u: (
+                u["check"]["directive_raises"].append(
+                    {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+                ),
+                u["check"]["derived_targets"][1].pop("required_by"),
+                u["check"]["derived_targets"][1].update(
+                    {"raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"}}
+                ),
+            ),
+            "derived_targets[1].raise: not a go raise the check lists of a Go declaration",
         ),
         (lambda u: u["check"]["pins"][0].update(projects=PROJECTS[::-1]), "projects: not sorted"),
         (
@@ -1475,13 +1511,20 @@ def _review(kind):
         (lambda u: u["check"].update(pins=[]), "pins"),
         (
             lambda u: u["check"]["pins"][0].update(version="10.0.15"),
-            "pins[0]: not a locked target of the unit at its version",
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
         ),
         (
             lambda u: u["check"]["pins"][0].update(
                 dependency="nuget:Directory.Packages.props:MessagePack"
             ),
-            "pins[0]: not a locked target of the unit at its version",
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
+        ),
+        (
+            # The package is a target in the other project's lock file only.
+            lambda u: u["targets"].remove(
+                {"dependency": BCL_TESTS, "current": "10.0.11", "version": "10.0.16"}
+            ),
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
         ),
         (
             # A superseding declaration of another package.

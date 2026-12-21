@@ -92,14 +92,13 @@ def _step(step: dict[str, Any], *, run: bool = True) -> list[str]:
     return lines
 
 
-# Why a change needs review, for each kind of `move_reasons`, in their order.
-MOVES_NEED_REVIEW = dict(
-    zip(
-        MOVE_KINDS,
-        ("the MSBuild SDK raise", "the forced raise", "the raised target", "the pin"),
-        strict=True,
-    )
-)
+# Why a change needs review, for each kind of `move_reasons` (`MOVE_KINDS`), in their order.
+MOVES_NEED_REVIEW = {
+    "sdk_raise": "the MSBuild SDK raise",
+    "forced_raise": "the forced raise",
+    "raised_target": "the raised target",
+    "pin": "the pin",
+}
 
 
 def _check(check: dict[str, Any]) -> list[str]:

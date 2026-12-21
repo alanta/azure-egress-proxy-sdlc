@@ -8,8 +8,9 @@ from types import SimpleNamespace
 import pytest
 from test_deliver import ACCOUNT, SUBJECT, TOKEN, FakeGitHub
 
-from sdlc import closed, deliver, integration_branch, release
+from sdlc import closed, deliver, integration_branch, prepare_report, release
 from sdlc.dependabot import Response
+from sdlc.prepare_record import MOVE_KINDS
 
 RECORDS = Path(__file__).parent / "fixtures" / "records"
 TIP = "5555555555555555555555555555555555555555"
@@ -606,3 +607,55 @@ def test_the_body_says_each_raise_and_pin_beyond_the_plan():
         f"- **Derived target:** {http} 10.0.12 to 10.0.14, the minimum Aspire.Hosting.AppHost "
         f"requires in {lock}"
     ) in body
+
+
+HOSTILE_LOCK = "src/@x/packages.lock.json"
+HOSTILE_SET = f"locked:{HOSTILE_LOCK}:a_b"
+HOSTILE_PIN = "nuget:Directory.Packages.props:a_b"
+
+
+@pytest.mark.parametrize(
+    "reason, derived, said",
+    [
+        (
+            {
+                "kind": "pin",
+                "dependency": HOSTILE_PIN,
+                "version": "1",
+                "projects": ["src/@x/p.csproj"],
+            },
+            None,
+            "pins a\\_b 1 in src/@&#8203;x/p.csproj",
+        ),
+        (
+            {
+                "kind": "forced_raise",
+                "dependency": HOSTILE_PIN,
+                "version": "1",
+                "required_by": {"file": HOSTILE_LOCK, "package": "@x", "version": "1"},
+            },
+            None,
+            "raises the central version of a\\_b to 1, required by @&#8203;x in "
+            "src/@&#8203;x/packages.lock.json",
+        ),
+        (
+            {"kind": "sdk_raise", "dependency": ASPIRE, "version": "13.6.5"},
+            target(ASPIRE, "13.5.4", "13.6.5", sets=[HOSTILE_SET]),
+            "the MSBuild SDK raise that sets locked:src/@&#8203;x/packages.lock.json:a\\_b",
+        ),
+    ],
+)
+def test_a_raise_or_pin_beyond_the_plan_is_escaped_in_the_body_and_the_report(
+    reason, derived, said
+):
+    record = prepared()
+    microsoft = next(u for u in record["units"] if u["name"] == "microsoft")
+    microsoft["review"] = [reason]
+    microsoft["check"]["derived_targets"] = [derived] if derived else []
+    for shown in (release.body(record, scan()), prepare_report.render(record)):
+        assert said in shown
+        assert "a_b" not in shown and "@x" not in shown
+
+
+def test_each_move_kind_says_why_it_needs_review():
+    assert tuple(prepare_report.MOVES_NEED_REVIEW) == MOVE_KINDS

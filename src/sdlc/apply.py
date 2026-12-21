@@ -269,9 +269,10 @@ def _derived_stop(
 ) -> "_Stop":
     """A derived target's stop, named as the unit's target behind its cause, as the record
     names what stopped a unit: the one whose go.mod raised its go directive; for an SDK raise,
-    the first target it sets; for a central raise an SDK raise forces, the first target the SDK
-    raise among the unit's `derived` targets sets. Where, and the detail, name the derived
-    declaration."""
+    the first target it sets; for a central raise an SDK raise forces, the first target that
+    the SDK raise among the unit's `derived` targets sets in the lock file that requires it.
+    A forced raise follows an SDK raise in its lock file, as the record requires, so there is
+    one. Where, and the detail, name the derived declaration."""
     if "raise" in target:
         file = target["raise"]["file"]
         behind = next(e.target["dependency"] for e in edits if e.file == file)
@@ -281,7 +282,8 @@ def _derived_stop(
         cause = f"the MSBuild SDK raise for {behind}"
     else:
         by = target["required_by"]
-        behind = next(d["sets"][0] for d in derived if "sets" in d)
+        lock = f"locked:{by['file']}:"
+        behind = next(s for d in derived for s in d.get("sets", []) if s.startswith(lock))
         cause = f"what {by['package']} requires in {by['file']}"
     return _Stop(
         stop.result.outcome,

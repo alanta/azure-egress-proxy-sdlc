@@ -817,7 +817,14 @@ def test_a_nuget_derived_targets_stop_names_the_target_behind_its_cause(stopped,
     where = {"file": stopped["dependency"].split(":")[1], "line": 3}
     stop = _Stop(APPLY_FAILED, "no line to edit", stopped, **where)
 
-    named = _derived_stop(stop, stopped, [], [FORCED_RAISE, SDK_RAISE]).result
+    # An SDK raise in another lock file, listed first, is no cause of the forced raise.
+    other = {
+        "dependency": "nuget:src/Worker/Worker.csproj:Aspire.AppHost.Sdk",
+        "current": "13.5.4",
+        "version": "13.6.5",
+        "sets": ["locked:src/Worker/packages.lock.json:Aspire.Hosting"],
+    }
+    named = _derived_stop(stop, stopped, [], [other, FORCED_RAISE, SDK_RAISE]).result
     assert named.stopped == {
         "detail": f"derived from {said}: no line to edit",
         "dependency": ASPIRE_HOSTING,
