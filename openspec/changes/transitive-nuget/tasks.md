@@ -28,7 +28,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 3. The check
 
-- [ ] 3.1 In `check.py`, accept the SDK raise and forced central raises (design decisions 3 and 5):
+- [x] 3.1 In `check.py`, accept the SDK raise and forced central raises (design decisions 3 and 5):
   - `derived_targets` also works out the SDK raise with `nuget_transitive.plan`, from the base inventory and the base's project files read with git, and never from the applier's list;
   - `compare` lets an implicit `Direct` lock entry at the SDK's base version follow it to the new version, and lets lock entries follow NuGet derived targets as they follow targets (`follows`);
   - a moved central `PackageVersion` with no target behind it is accepted as a forced raise only when the commit that moves it is the applier's step (as `raised_by_tooling` reads it), the change makes an SDK raise, and its new version is exactly `required_minimum` in the SDK project's changed lock file and above its base.
