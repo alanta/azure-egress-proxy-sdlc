@@ -11,26 +11,30 @@ the change was built on, read with git, and never from the applier's list.
   central file that governs an SDK raise's project, is one when the change reaches that SDK
   raise, its new version is exactly the highest minimum that a package of the project's lock
   file in the change records for it (`required_minimum`), and that minimum is above its version
-  in the base. It is a derived target `required_by` that package. Only the applier's step may
-  make it: the check judges who moved it (`Forced.versions_at`), as it judges a Go directive
-  raise. Any other moved central version stays a change the check fails, with the reason it
-  isn't a forced raise (`Moves.refused`).
+  in the base, in the same major. It is a derived target `required_by` that package. Only the
+  applier's step may make it (`provenance`), as only it may raise a Go directive: the central
+  file must give the package the base's version on one `PackageVersion` in the base and the
+  new version in the change, so that the commit that moves it can be told. Any other moved
+  central version stays a change the check fails, with the reason it isn't a forced raise
+  (`Moves.refused`).
 
-What can't be read or decided is unknown: the plan, when a file it needs can't be read or it is
-Undecidable (`Moves.undecided`), and whether a moved central version is forced, when the lock
-file or its base version can't be read. Lock files and project files are untrusted data.
+What can't be read or decided is unknown: the plan, when a file it needs isn't a regular file,
+or it is Undecidable (`Moves.undecided`); and whether a moved central version is forced, when
+the lock file in the change or its base version can't be read, or its move can't be traced to a
+commit. Lock files and project files are untrusted data.
 """
 
 import json
-import subprocess
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, cast
 
-from sdlc import msbuild, nuget_transitive, semver
+from sdlc import msbuild, nuget_transitive, provenance, semver
 from sdlc.nuget_transitive import CENTRAL, LOCKED, NUGET, Declared, SdkRaise, Undecidable
-from sdlc.subject import SAFE, SubjectError, _git, git_env
+from sdlc.provenance import Refusal
+from sdlc.subject import SubjectError, _git, git_blob
 
 if TYPE_CHECKING:
     from sdlc.check import Entry, Inventory
@@ -41,13 +45,6 @@ REGULAR = ("100644", "100755")
 
 class Unreadable(Exception):
     """A file the plan needs can't be read."""
-
-
-class Refusal(NamedTuple):
-    """Why a moved central version isn't a forced raise, and whether that is unknown."""
-
-    detail: str
-    unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,7 +73,9 @@ class Forced:
         """The versions the central file gives the package at a commit: None when the file
         isn't there, and "unreadable" when it can't be read safely."""
         try:
-            return msbuild.package_versions(_blob(checkout, f"{commit}:{self.file}"), self.package)
+            return msbuild.package_versions(
+                git_blob(checkout, f"{commit}:{self.file}"), self.package
+            )
         except SubjectError:
             return None
         except msbuild.NotAProject:
@@ -108,14 +107,6 @@ class Moves:
             if r.lock == lock and package.casefold() in {n.casefold() for n in r.implicit}
         }
 
-    def refusing(self, dependency: str, refusal: Refusal) -> "Moves":
-        """The moves, with a central raise they force refused after all."""
-        return replace(
-            self,
-            forced=tuple(f for f in self.forced if f.dependency != dependency),
-            refused={**self.refused, dependency: refusal},
-        )
-
 
 def moves(
     checkout: Path,
@@ -126,7 +117,8 @@ def moves(
     targets: list[dict[str, Any]],
 ) -> Moves:
     """What the change from `base` to `head` may move beyond the unit's targets, from the
-    check's inventories of the two commits. Nothing, for a unit without a locked target."""
+    check's inventories of the two commits. Nothing, for a unit without a locked target. Raises
+    SubjectError when git can't read the commits between them."""
     targets = [t for t in targets if isinstance(t, dict)]
     ids = {d for t in targets if isinstance(d := t.get("dependency"), str)}
     locks = {d.removeprefix(LOCKED).rpartition(":")[0] for d in ids if d.startswith(LOCKED)}
@@ -158,59 +150,90 @@ def moves(
         ):
             continue
         governing = [r for r in reached if r.central == entry.file]
-        found = _requirement(checkout, head, governing, entry, now)
+        found = _requirement(checkout, head, governing, (dep_id, entry, now))
         if isinstance(found, Refusal):
             refused[dep_id] = found
+            continue
+        old = entry.facts["currentValue"]
+        raised = Forced(dep_id, entry.file, entry.name, old, found["version"], found)
+        refusal = _by_the_applier(checkout, base, head, raised)
+        if refusal is not None:
+            refused[dep_id] = refusal
         else:
-            old = entry.facts["currentValue"]
-            forced.append(Forced(dep_id, entry.file, entry.name, old, found["version"], found))
+            forced.append(raised)
     return Moves(planned.sdk_raises, tuple(forced), refused)
 
 
 def _requirement(
-    checkout: Path, head: str, governing: list[SdkRaise], entry: "Entry", now: "Entry"
+    checkout: Path, head: str, governing: list[SdkRaise], moved: tuple[str, "Entry", "Entry"]
 ) -> dict[str, str] | Refusal:
-    """What requires the new version of a moved central version, which an SDK raise the change
-    makes in a project it governs forces: the lock file in the change, the package of it that
-    records the highest minimum for the package, and that minimum. Else why it isn't forced."""
+    """What requires the new version of a moved central version (its id, and its entry in the
+    base and in the change), which an SDK raise the change makes in a project it governs forces:
+    the lock file in the change, the package of it that records the highest minimum for the
+    package, and that minimum. Else why it isn't forced."""
+    dep_id, entry, now = moved
     old, new = _value(entry), _value(now)
     where = f"{entry.name} in {entry.file} is raised from {old} to {new}"
     if not governing:
         return Refusal(
-            f"{where}, but the change reaches no MSBuild SDK raise in a project that file governs"
+            dep_id,
+            f"{where}, but the change reaches no MSBuild SDK raise in a project that file governs",
         )
     minima = []
     for sdk_raise in sorted(governing, key=lambda r: r.lock):
         try:
-            lock = json.loads(_blob(checkout, f"{head}:{sdk_raise.lock}"))
+            lock = json.loads(git_blob(checkout, f"{head}:{sdk_raise.lock}"))
             found = nuget_transitive.required_minimum(lock, entry.name)
         except (SubjectError, ValueError) as error:
-            return Refusal(
+            detail = (
                 f"{where}; whether the MSBuild SDK raise forces it is unknown, as "
-                f"{sdk_raise.lock} can't be read: {error}",
-                unknown=True,
+                f"{sdk_raise.lock} can't be read: {error}"
             )
+            return Refusal(dep_id, detail, unknown=True)
         if found is not None:
-            minima.append((semver.key(found[0]) or (), sdk_raise.lock, *found))
+            # required_minimum orders every minimum it gives.
+            minima.append((cast(tuple, semver.key(found[0])), sdk_raise.lock, *found))
     if not minima:
         locks = ", ".join(r.lock for r in governing)
-        return Refusal(f"{where}, which no package of {locks} records a minimum for")
-    _, lock, minimum, by = max(minima, key=lambda m: m[0])
+        return Refusal(dep_id, f"{where}, which no package of {locks} records a minimum for")
+    minimum_key, lock, minimum, by = max(minima, key=lambda m: m[0])
     if new != minimum:
-        return Refusal(
+        detail = (
             f"{where}, not to {minimum}, the highest minimum a package of {lock} records "
             f"for it ({by})"
         )
+        return Refusal(dep_id, detail)
     old_key = semver.key(old)
     if old_key is None:
-        return Refusal(
+        detail = (
             f"{where}; whether that is a raise is unknown, as {old} isn't a version the check "
-            "can order",
-            unknown=True,
+            "can order"
         )
-    if (semver.key(minimum) or ()) <= old_key:
-        return Refusal(f"{where}, which isn't a raise")
+        return Refusal(dep_id, detail, unknown=True)
+    if minimum_key <= old_key:
+        return Refusal(dep_id, f"{where}, which isn't a raise")
+    if minimum_key[0][0] != old_key[0][0]:
+        return Refusal(dep_id, f"{where}, a new major, which a forced raise never is")
     return {"file": lock, "package": by, "version": minimum}
+
+
+def _by_the_applier(checkout: Path, base: str, head: str, raised: Forced) -> Refusal | None:
+    """Why the forced raise isn't the applier's step's, if it isn't: the central file must give
+    the package its base version on one `PackageVersion` in the base, and its new version in the
+    change, so that each commit that moves it can be told. A version given by a property, or a
+    file that can't be read safely, can't be traced."""
+    where = f"{raised.package} in {raised.file}"
+    read = partial(raised.versions_at, checkout)
+    if read(base) != [raised.current] or read(head) != [raised.version]:
+        detail = (
+            f"{where} is raised from {raised.current} to {raised.version}, and the move can't be "
+            f"traced to a commit: {raised.file} doesn't give it those versions on one "
+            "PackageVersion"
+        )
+        return Refusal(raised.dependency, detail, unknown=True)
+    move = provenance.Move(raised.dependency, where, "restore", read)
+    refusals = provenance.moved_by_tooling(checkout, base, head, [move])
+    return refusals[0] if refusals else None
 
 
 def _value(entry: "Entry | None") -> str | None:
@@ -221,10 +244,11 @@ def _value(entry: "Entry | None") -> str | None:
 
 def _tree(checkout: Path, commit: str, locks: set[str]) -> tuple[dict[str, Any], dict[str, bytes]]:
     """What the plan reads of a commit, with git: the lock files named, parsed, and every
-    project file and central file, by path. Raises Unreadable."""
+    project file and central file, by path. The check's inventory of the commit has read each
+    lock file already. Raises Unreadable."""
     try:
         listing = _git("ls-tree", "-r", "-z", "--full-tree", commit, cwd=checkout)
-    except (SubjectError, UnicodeDecodeError) as error:
+    except SubjectError as error:
         raise Unreadable(f"the files of {commit} can't be listed: {error}") from error
     parsed: dict[str, Any] = {}
     files: dict[str, bytes] = {}
@@ -239,25 +263,8 @@ def _tree(checkout: Path, commit: str, locks: set[str]) -> tuple[dict[str, Any],
             continue
         if mode not in REGULAR:
             raise Unreadable(f"{path} isn't a regular file, so it isn't read")
-        try:
-            if path in locks:
-                parsed[path] = json.loads(_blob(checkout, oid))
-            else:
-                files[path] = _blob(checkout, oid)
-        except (SubjectError, ValueError) as error:
-            raise Unreadable(f"{path} can't be read: {error}") from error
+        if path in locks:
+            parsed[path] = json.loads(git_blob(checkout, oid))
+        else:
+            files[path] = git_blob(checkout, oid)
     return parsed, files
-
-
-def _blob(checkout: Path, spec: str) -> bytes:
-    """A file of the checkout as bytes, by `commit:path` or its blob's id. Raises SubjectError."""
-    result = subprocess.run(  # noqa: S603 - fixed git command, the object is data
-        ["git", *SAFE, "cat-file", "blob", spec],  # noqa: S607 - git from PATH
-        cwd=checkout,
-        env=git_env(),
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise SubjectError(f"git cat-file failed for {spec}")
-    return result.stdout

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from sdlc import branch, renovate
+from sdlc import branch, nuget_check, renovate
 from sdlc import check as checking
 from sdlc.apply import Applied, apply_unit
 from sdlc.check import (
@@ -2427,6 +2427,11 @@ def nuget_extract(checkout, *, policy=None, token=None, mode="lookup"):
     assert mode == "extract"
     report = fake_extract(checkout, mode="extract")
     files = report["repositories"]["local"]["packageFiles"].get("nuget", [])
+    # Renovate reads a version a property of the same file gives.
+    for dep in files[0]["deps"] if files else []:
+        if found := re.fullmatch(r"\$\((\w+)\)", dep["currentValue"]):
+            props_text = (checkout / PROPS).read_text()
+            dep["currentValue"] = dict(re.findall(r"<(\w+)>([^<]+)<", props_text))[found[1]]
     for project in sorted(checkout.glob("src/*/*.csproj")):
         found = PROJECT_SDK.search(project.read_text())
         if found:
@@ -2530,14 +2535,37 @@ def test_an_sdk_raised_to_another_version_than_its_targets_isnt_reached(nuget_re
     sdk = next(f for f in result["failures"] if f.get("dependency") == SDK)
     assert sdk["kind"] == DERIVED_NOT_REACHED
     assert sdk["detail"] == f"Aspire.AppHost.Sdk in {APPHOST} is at 13.6.4, not at 13.6.5"
+    # The central raise is no SDK raise's the change reaches.
+    assert http_failure(result) == {
+        "kind": OTHER_CHANGED,
+        "dependency": HTTP,
+        "detail": f"Microsoft.Extensions.Http in {PROPS} is raised from 10.0.12 to 10.0.14, but "
+        "the change reaches no MSBuild SDK raise in a project that file governs",
+    }
+
+
+def rebased(path, **files):
+    """The unit's branch, started again on a base with these files, and the paths it holds
+    already, such as a link; the new base."""
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **files)
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+def central(version):
+    """The base's central file with Microsoft.Extensions.Http at another version."""
+    text = (ROOT / "base" / PROPS).read_text()
+    return text.replace('Http" Version="10.0.12"', f'Http" Version="{version}"')
+
+
+def http_failure(result):
+    return next(f for f in result["failures"] if f.get("dependency") == HTTP)
 
 
 def test_an_sdk_raise_that_cant_be_decided_is_unknown(nuget_repo):
-    path, base = nuget_repo
-    git(path, "checkout", "--quiet", "main")
-    commit(path, **{"src/AppHost/Second.csproj": "<Project />\n"})
-    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
-    base = git(path, "rev-parse", "HEAD").strip()
+    path, _ = nuget_repo
+    base = rebased(path, **{"src/AppHost/Second.csproj": "<Project />\n"})
     step_commit(path, base, APPLIER, **raised())
     result = check(path, base, ASPIRE_TARGETS, None)
     assert result["derived_targets"] == []
@@ -2576,3 +2604,114 @@ def test_an_implicit_entry_follows_only_an_sdk_raise():
         nuget = Moves((raised_sdk,))
         _, failures, _, _ = compare(before, after, [], nuget.derived, nuget=nuget)
         assert kinds(failures) == failed
+
+
+@pytest.mark.parametrize(
+    ("base_text", "change_text"),
+    [
+        # A version a property gives: the PackageVersion's text doesn't move.
+        (
+            central("$(HttpVersion)").replace(
+                "<PropertyGroup>", "<PropertyGroup>\n    <HttpVersion>10.0.12</HttpVersion>", 1
+            ),
+            central("$(HttpVersion)").replace(
+                "<PropertyGroup>", "<PropertyGroup>\n    <HttpVersion>10.0.14</HttpVersion>", 1
+            ),
+        ),
+        # A file that can't be read safely, at every commit.
+        ("<!DOCTYPE Project>\n" + central("10.0.12"), "<!DOCTYPE Project>\n" + central("10.0.14")),
+    ],
+)
+def test_a_forced_raise_that_cant_be_traced_to_a_commit_is_unknown(
+    nuget_repo, base_text, change_text
+):
+    path, _ = nuget_repo
+    base = rebased(path, **{PROPS: base_text})
+    step_commit(path, base, AGENT, **raised(**{PROPS: change_text}))
+    result = check(path, base, ASPIRE_TARGETS, None)
+    failure = http_failure(result)
+    assert failure["kind"] == UNKNOWN
+    assert "the move can't be traced to a commit" in failure["detail"]
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK]
+
+
+@pytest.mark.parametrize(
+    ("version", "kind", "detail"),
+    [
+        ("9.0.5", OTHER_CHANGED, "raised from 9.0.5 to 10.0.14, a new major"),
+        ("10.0.16", OTHER_CHANGED, "raised from 10.0.16 to 10.0.14, which isn't a raise"),
+        ("ten", UNKNOWN, "ten isn't a version the check can order"),
+    ],
+)
+def test_a_forced_raise_is_a_raise_in_the_same_major(nuget_repo, version, kind, detail):
+    path, _ = nuget_repo
+    base = rebased(path, **{PROPS: central(version)})
+    step_commit(path, base, APPLIER, **raised())
+    failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
+    assert failure["kind"] == kind
+    assert detail in failure["detail"]
+
+
+def test_a_central_version_no_package_requires_isnt_forced(nuget_repo):
+    path, base = nuget_repo
+    props_text = raised()[PROPS].replace('"xunit" Version="2.9.3"', '"xunit" Version="2.9.4"')
+    step_commit(path, base, APPLIER, **raised(**{PROPS: props_text}))
+    result = check(path, base, ASPIRE_TARGETS, None)
+    xunit = next(f for f in result["failures"] if f.get("dependency") == f"nuget:{PROPS}:xunit")
+    assert xunit["detail"] == (
+        f"xunit in {PROPS} is raised from 2.9.3 to 2.9.4, which no package of {APPHOST_LOCK} "
+        "records a minimum for"
+    )
+    assert HTTP in {d["dependency"] for d in result["derived_targets"]}
+
+
+def test_a_forced_raise_whose_lock_file_cant_be_read_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    lock_text = raised()[APPHOST_LOCK].replace(
+        '"Microsoft.Extensions.Http": "10.0.14",', '"Microsoft.Extensions.Http": "latest",', 1
+    )
+    step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock_text}))
+    failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
+    assert failure["kind"] == UNKNOWN
+    assert f"{APPHOST_LOCK} can't be read" in failure["detail"]
+
+
+def test_a_forced_raise_in_a_change_with_a_merge_commit_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    git(path, "checkout", "--quiet", "-b", "side")
+    commit(path, **{"notes.txt": "side\n"})
+    git(path, "checkout", "--quiet", "sdlc/unit")
+    step_commit(path, base, APPLIER, **raised())
+    git(path, "merge", "--quiet", "--no-edit", "side")
+    failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
+    assert failure["kind"] == UNKNOWN
+    assert "merge commit" in failure["detail"]
+
+
+def test_a_central_file_an_agent_step_brings_back_isnt_the_appliers(nuget_repo):
+    path, base = nuget_repo
+    files = raised()
+    (path / PROPS).unlink()
+    step_commit(path, base, APPLIER, **{k: v for k, v in files.items() if k != PROPS})
+    step_commit(path, base, AGENT | {"role": "repair"}, **{PROPS: files[PROPS]})
+    failure = http_failure(check(path, base, ASPIRE_TARGETS, None))
+    assert failure["kind"] == OTHER_CHANGED
+    assert "moved by the agent step of commit" in failure["detail"]
+
+
+def test_a_project_file_that_isnt_a_regular_file_makes_the_sdk_raise_unknown(nuget_repo):
+    path, _ = nuget_repo
+    (path / "src/Linked").mkdir()
+    os.symlink("../AppHost/AppHost.csproj", path / "src/Linked/Linked.csproj")
+    base = rebased(path)
+    step_commit(path, base, APPLIER, **raised())
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert result["derived_targets"] == []
+    assert "src/Linked/Linked.csproj isn't a regular file" in result["failures"][0]["detail"]
+
+
+def test_a_base_git_cant_list_makes_the_sdk_raise_unknown(nuget_repo):
+    path, base = nuget_repo
+    moves = nuget_check.moves(path, "0" * 40, base, inventory(), inventory(), ASPIRE_TARGETS)
+    assert moves.derived == []
+    assert moves.undecided is not None and "can't be listed" in moves.undecided

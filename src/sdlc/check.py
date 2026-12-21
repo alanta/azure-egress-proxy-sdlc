@@ -93,13 +93,12 @@ from typing import Any, NamedTuple
 from packaging.version import InvalidVersion, Version
 
 from sdlc import (
-    branch,
     consistency,
     derive,
     gomodver,
     gover,
-    integration_branch,
     nuget_check,
+    provenance,
     pseudo,
     renovate,
     semver,
@@ -321,7 +320,7 @@ def check(
         else:
             tooling = raised_by_tooling(checkout, base_commit, head_commit, moving)
         derived, undecided = derived_targets(before, after, targets, tooling)
-        nuget = nuget_moves(checkout, base_commit, head_commit, before, after, targets)
+        nuget = nuget_check.moves(checkout, base_commit, head_commit, before, after, targets)
         derived += nuget.derived
         compared, failures, moved, raises = compare(
             before, after, targets, derived, integration=integration, nuget=nuget
@@ -436,23 +435,6 @@ def derived_targets(
     except derive.Undecidable as error:
         return [], [_unknown(f"the derived targets can't be decided: {error}")]
     return derived, None
-
-
-def nuget_moves(
-    checkout: Path, base: str, head: str, before: Inventory, after: Inventory, targets: list[dict]
-) -> nuget_check.Moves:
-    """What the change may move beyond the unit's NuGet targets (`nuget_check`): the MSBuild
-    SDK raises, worked out from the base, and the central raises they force, each only when the
-    applier's step made it (`moved_by_tooling`), as restore's NU1109 makes the applier raise
-    it. Raises SubjectError when git can't read the commits."""
-    moves = nuget_check.moves(checkout, base, head, before, after, targets)
-    for forced in moves.forced:
-        where = f"{forced.package} in {forced.file}"
-        move = Move(forced.dependency, where, "restore", partial(forced.versions_at, checkout))
-        for failure in moved_by_tooling(checkout, base, head, [move])[:1]:
-            refusal = nuget_check.Refusal(failure["detail"], failure["kind"] == UNKNOWN)
-            moves = moves.refusing(forced.dependency, refusal)
-    return moves
 
 
 def _toolchain_unknown(
@@ -1171,9 +1153,12 @@ def compare(
                 | nuget.following(after.file, after.name)
             )
         ):
+            followed = _follow(dep_id, versions, before, after)
+            # A version a derived target moves the entry to, not reached, is the derived
+            # target's failure.
             failures += [
                 f | {"kind": DERIVED_NOT_REACHED} if f.get("dependency") in by_derived else f
-                for f in _follow(dep_id, versions, before, after)
+                for f in followed
             ]
         elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
             # The file already declares the package: a change, not a new dependency.
@@ -1201,10 +1186,7 @@ def compare(
                 )
             )
         elif before is not None and after is not None and dep_id in nuget.refused:
-            detail, unknown = nuget.refused[dep_id]
-            failures.append(
-                _unknown(detail, dependency=dep_id) if unknown else _other(dep_id, detail)
-            )
+            failures.append(_refused(nuget.refused[dep_id]))
         elif before is not None and after is not None:
             failures.append(_other(dep_id, _changed(before, after)))
 
@@ -1219,6 +1201,13 @@ def compare(
             }
         )
     return compared, failures, moved, raises
+
+
+def _refused(refusal: provenance.Refusal) -> dict[str, Any]:
+    """A move the check refuses, as its failure: unknown, or another dependency changed."""
+    if refusal.unknown:
+        return _unknown(refusal.detail, dependency=refusal.dependency)
+    return _other(refusal.dependency, refusal.detail)
 
 
 def _lock_follows(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
@@ -1455,27 +1444,16 @@ def _toolchain_removal(
     return None, {"file": file, "directive": "toolchain", "from": removed, "to": None}
 
 
-class Move(NamedTuple):
-    """A value of a file that only the applier's tooling may move: the id a failure names, how
-    it names the value, the tooling, and the value at a commit."""
-
-    dependency: str
-    where: str
-    tooling: str
-    at: Callable[[str], object]
-
-
 def raised_by_tooling(
     checkout: Path, base: str, head: str, raises: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The failures of raises, and toolchain removals, Go's tooling didn't make
-    (`moved_by_tooling`). The applier edits only its targets' recorded lines, which a version
+    (`provenance`). The applier edits only its targets' recorded lines, which a version
     directive isn't unless a target moves it, and leaves the rest to `go mod tidy`, which raises
-    a directive only to what the updated module graph needs. Were the applier's step not the
-    first, another step could have changed the requirements its tidy follows. Raises
-    SubjectError when git can't read the commits."""
+    a directive only to what the updated module graph needs. Raises SubjectError when git can't
+    read the commits."""
     moves = [
-        Move(
+        provenance.Move(
             f"gomod:{r['file']}:{r['directive']}",
             f"the {r['directive']} directive in {r['file']}",
             "Go tooling",
@@ -1483,60 +1461,10 @@ def raised_by_tooling(
         )
         for r in raises
     ]
-    return moved_by_tooling(checkout, base, head, moves)
-
-
-def moved_by_tooling(
-    checkout: Path, base: str, head: str, moves: list[Move]
-) -> list[dict[str, Any]]:
-    """The failures of moves the applier's tooling didn't make. Every commit between the base
-    and the change that moves a value must be the applier's step, and the change's first. The
-    step rules allow no other branch, and the check doesn't rely on them. The agent's step
-    fails; a commit that isn't a step says nothing about who made it, so it is unknown, and so
-    is a merge. Raises SubjectError when git can't read the commits."""
-    if not moves:
-        return []
-    if _git("rev-list", "--merges", f"{base}..{head}", cwd=checkout).strip():
-        where = ", ".join(move.where for move in moves)
-        return [_unknown(f"the change has a merge commit, so who moved {where} is unknown")]
-    commits = _git("rev-list", "--reverse", f"{base}..{head}", cwd=checkout).split()
-    failures = []
-    for move in moves:
-        before = move.at(base)
-        for commit in commits:
-            now = move.at(commit)
-            if now == before:
-                continue
-            before = now
-            kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
-            if kind == "applier" and commit == commits[0]:
-                continue
-            if kind == "applier":
-                # The applier's step is the change's first; one after another step would
-                # attribute to the applier's tooling a move that follows another step's.
-                failures.append(
-                    _other(
-                        move.dependency,
-                        f"{move.where} is moved by the applier step of commit {commit[:12]}, "
-                        "which isn't the change's first step",
-                    )
-                )
-            elif kind == "agent":
-                failures.append(
-                    _other(
-                        move.dependency,
-                        f"{move.where} is moved by the agent step of commit {commit[:12]}, "
-                        f"not by the applier's {move.tooling}",
-                    )
-                )
-            else:
-                failures.append(
-                    _unknown(
-                        f"commit {commit[:12]} moves {move.where} and isn't a step of the change"
-                    )
-                )
-            break
-    return failures
+    return [
+        _unknown(r.detail) if r.unknown else _other(r.dependency, r.detail)
+        for r in provenance.moved_by_tooling(checkout, base, head, moves)
+    ]
 
 
 def _directive_at(checkout: Path, commit: str, *, file: str, name: str) -> list[str] | None:
@@ -1742,14 +1670,3 @@ def _snapshot(checkout: Path, commit: str) -> Iterator[Path]:
         except SubjectError as error:
             raise Unavailable(f"can't take a snapshot of {commit}: {error}") from error
         yield path
-
-
-def _step_kind(message: str) -> str | None:
-    """Who made a commit's step, as its trailers say: the integration branch's, or a unit
-    branch's before the host stamps it. None when the commit isn't a step."""
-    for parse in (integration_branch.parse, branch.parse):
-        try:
-            return parse(message)["step"].get("kind")
-        except ValueError:
-            continue
-    return None

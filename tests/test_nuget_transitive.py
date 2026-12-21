@@ -154,6 +154,17 @@ def test_a_direct_package_at_another_version_than_the_sdk_isnt_implicit():
     )
 
 
+@pytest.mark.parametrize("file", ["Directory.Build.props", "src/Directory.Build.targets"])
+def test_a_package_a_directory_build_file_declares_isnt_implicit(file):
+    """A Directory.Build file above the project may declare a package for it: then the SDK
+    doesn't reference it implicitly."""
+    name = "Aspire.Hosting.Orchestration.linux-x64"
+    inventory = [*base_inventory(), Declared(f"nuget:{file}:{name}", file, name, "13.5.4", 3)]
+    planned = plan(unit_targets(), inventory, base_locks(), base_files())
+    assert name not in planned.sdk_raises[0].implicit
+    assert "Aspire.Hosting.AppHost" in planned.sdk_raises[0].implicit
+
+
 def test_a_unit_without_locked_targets_has_nothing_to_plan():
     declared_only = [target(f"nuget:{PROPS}:Azure.Core", "1.62.0", "1.63.0")]
     assert plan(declared_only, base_inventory(), {}, {}) == Plan((), (), ())

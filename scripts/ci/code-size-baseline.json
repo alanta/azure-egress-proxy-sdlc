@@ -20,8 +20,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/check.py": {
-    "size": 1755,
-    "why": "existing before the budget; not yet reviewed; grew by the NuGet SDK raise and the central raises it forces, which share the judgement of who moved a value with a go directive raise (transitive-nuget, decision 5)"
+    "size": 1688,
+    "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/check.py::_raised": {
     "size": 75,

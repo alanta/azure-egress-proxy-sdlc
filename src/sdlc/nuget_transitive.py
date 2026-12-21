@@ -5,12 +5,13 @@ A target `locked:<lock file>:<package>` is a package of a project's packages.loc
 reached in one of three ways, decided here by one pure function that both the applier and the
 check call, each with its own reading of the commit the change was built on:
 
-- A declaration governs it: a NuGet declaration of that name in the project's file or in the
-  nearest `Directory.Packages.props` above it, the one MSBuild imports, while the lock locks it
-  as `Direct` or `CentralTransitive`. Restore moves the lock with that declaration: the target
-  is lock drift, never pinned. A central version governs a package the project only gets
-  transitively under transitive pinning alone, which the lock shows: one it locks as
-  `Transitive` while a declaration names it can't be told.
+- A declaration governs it: a NuGet declaration of that name in the project's file, in the
+  nearest `Directory.Packages.props` above it, the one MSBuild imports, or in a
+  `Directory.Build.props` or `Directory.Build.targets` above it, which MSBuild may import,
+  while the lock locks it as `Direct` or `CentralTransitive`. Restore moves the lock with that
+  declaration: the target is lock drift, never pinned. A central version governs a package
+  the project only gets transitively under transitive pinning alone, which the lock shows: one
+  it locks as `Transitive` while a declaration names it can't be told.
 - An MSBuild SDK of the project sets it. The lock locks it as `Direct` in every framework
   while nothing declares it (an implicit reference, such as the packages Aspire.AppHost.Sdk
   adds), or locks it at the SDK's current version and every package that depends on it is set
@@ -47,6 +48,9 @@ from sdlc import msbuild, semver
 LOCKED = "locked:"
 NUGET = "nuget:"
 CENTRAL = "Directory.Packages.props"
+# The files above a project that MSBuild may import into it, where a declaration may name a
+# package for it.
+BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
 # How a lock file locks a package that a declaration governs.
 GOVERNED_TYPES = frozenset({"Direct", "CentralTransitive"})
 # A version range's minimum, inclusive: `[1.2.3, )`, `[1.2.3, 2.0.0]` or `[1.2.3]`.
@@ -260,8 +264,9 @@ def _read(path: str, first: str, base: _Base) -> tuple["_Lock", str, list[msbuil
 
 def _governing(project: str, first: str, base: _Base) -> tuple[str | None, set[str]]:
     """The nearest Directory.Packages.props above the project, which MSBuild imports, and the
-    lowercased names the project's file and that central file declare. A central file further
-    up that declares versions too may be imported by the nearest one: that can't be told."""
+    lowercased names the project's file, that central file, and the Directory.Build files
+    above it declare. A central file further up that declares versions too may be imported by
+    the nearest one: that can't be told."""
     declaring = {d.file for d in base.declared}
     above = [str(directory / CENTRAL) for directory in PurePosixPath(project).parents]
     centrals = [c for c in above if c in base.files or c in declaring]
@@ -273,7 +278,12 @@ def _governing(project: str, first: str, base: _Base) -> tuple[str | None, set[s
             f"{', '.join(further)} further up declares versions too, which it may import",
             dependency=first,
         )
-    return central, {d.name.lower() for d in base.declared if d.file in (project, central)}
+    naming = {project, central} | {
+        str(directory / name)
+        for directory in PurePosixPath(project).parents
+        for name in BUILD_FILES
+    }
+    return central, {d.name.lower() for d in base.declared if d.file in naming}
 
 
 def _sdk_raise(
