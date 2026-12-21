@@ -9,8 +9,9 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
   as Direct, hashes included. One that disappears is a change too, and so is a second
   declaration of the same name in a file; one that appears fails as added (below). A lock
-  file's entry for a NuGet target may follow it to its version, but not change how it is
-  locked;
+  file's entry for a NuGet target or derived target may follow it to its version, and so may
+  one an MSBuild SDK references implicitly follow the SDK's raise in its project's lock file,
+  but not change how it is locked;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -29,7 +30,12 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   follow it (`derive`). The check works them out itself, from its own base inventory and the
   raises it accepts, and never takes the applier's list; each counts as one of the unit's own
   declarations, so it isn't "another dependency" when it moves, and its line is a target line
-  for the diff policy. A raise that failed, such as the agent's, derives nothing.
+  for the diff policy. A raise that failed, such as the agent's, derives nothing. Likewise, a
+  unit's locked NuGet targets may need their project's MSBuild SDK raised, and that raise may
+  force a central version up, as restore's NU1109 makes the applier raise it: the check works
+  out both (`nuget_check`), and accepts a forced raise only from the applier's step, as it
+  accepts a go directive raise. Any other moved central version fails with the reason it isn't
+  forced. Both mark the change "needs review".
 
 A declaration the change adds, which the commit it was built on doesn't have, fails as added,
 so that an escalation can hold it. The change is compared with the commit it was built on, not
@@ -79,6 +85,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -92,13 +99,14 @@ from sdlc import (
     gomodver,
     gover,
     integration_branch,
+    nuget_check,
     pseudo,
     renovate,
     semver,
     shown,
 )
 from sdlc.coverage import tracked_files
-from sdlc.prepare_record import is_guarded, is_review_path
+from sdlc.prepare_record import is_guarded, is_review_path, move_reasons
 from sdlc.subject import SubjectError, _git
 
 PASSED = "passed"
@@ -313,8 +321,10 @@ def check(
         else:
             tooling = raised_by_tooling(checkout, base_commit, head_commit, moving)
         derived, undecided = derived_targets(before, after, targets, tooling)
+        nuget = nuget_moves(checkout, base_commit, head_commit, before, after, targets)
+        derived += nuget.derived
         compared, failures, moved, raises = compare(
-            before, after, targets, derived, integration=integration
+            before, after, targets, derived, integration=integration, nuget=nuget
         )
         if go_selection is not None and not integration:
             failures, raised = raised_targets(before, after, targets, failures, go_selection)
@@ -335,7 +345,9 @@ def check(
         "failures": failures,
         "changed_paths": paths,
         "transitive_changes": moved,
-        "needs_review": bool(review or raises or raised),
+        "needs_review": bool(
+            review or raises or move_reasons({"derived_targets": derived, "raised_targets": raised})
+        ),
         "review_paths": review,
         "directive_raises": raises,
         "derived_targets": derived,
@@ -424,6 +436,23 @@ def derived_targets(
     except derive.Undecidable as error:
         return [], [_unknown(f"the derived targets can't be decided: {error}")]
     return derived, None
+
+
+def nuget_moves(
+    checkout: Path, base: str, head: str, before: Inventory, after: Inventory, targets: list[dict]
+) -> nuget_check.Moves:
+    """What the change may move beyond the unit's NuGet targets (`nuget_check`): the MSBuild
+    SDK raises, worked out from the base, and the central raises they force, each only when the
+    applier's step made it (`moved_by_tooling`), as restore's NU1109 makes the applier raise
+    it. Raises SubjectError when git can't read the commits."""
+    moves = nuget_check.moves(checkout, base, head, before, after, targets)
+    for forced in moves.forced:
+        where = f"{forced.package} in {forced.file}"
+        move = Move(forced.dependency, where, "restore", partial(forced.versions_at, checkout))
+        for failure in moved_by_tooling(checkout, base, head, [move])[:1]:
+            refusal = nuget_check.Refusal(failure["detail"], failure["kind"] == UNKNOWN)
+            moves = moves.refusing(forced.dependency, refusal)
+    return moves
 
 
 def _toolchain_unknown(
@@ -1065,16 +1094,22 @@ def compare(
     derived: list[dict[str, Any]] = (),
     *,
     integration: bool = False,
+    nuget: nuget_check.Moves | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The ids compared, every failure of the change against its base, the transitive changes
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
-    make (raised_by_tooling). Each `derived` target must be at its derived version. For the
-    integration's repair, which has no targets, a go.mod requirement `// indirect` is a
-    declared dependency like any other: none may change."""
+    make (raised_by_tooling). Each `derived` target must be at its derived version, and a lock
+    file's entries follow a NuGet one as they follow a target. `nuget` lets the packages an
+    MSBuild SDK references implicitly follow its raise, and says why a moved central version
+    isn't a raise the SDK forces. For the integration's repair, which has no targets, a go.mod
+    requirement `// indirect` is a declared dependency like any other: none may change."""
+    nuget = nuget or nuget_check.Moves()
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     for problem in sorted(branch.problems - base.problems):
         failures.append(_unknown(f"Renovate reports a problem on the change only: {problem}"))
+    if nuget.undecided is not None:
+        failures.append(_unknown(f"the MSBuild SDK raise can't be decided: {nuget.undecided}"))
 
     by_target: dict[str, dict[str, Any]] = {}
     for target in targets:
@@ -1084,8 +1119,6 @@ def compare(
             failures.append(_unknown(f"a target isn't a dependency and a version: {target!r}"))
             continue
         by_target[target["dependency"]] = target
-    # Lock files may follow a NuGet target: per name, its versions and the target's id.
-    follows: dict[str, dict[str, str]] = {}
     # A go.mod directive a target moves: its file and name.
     moving: set[tuple[str, str]] = set()
     for dep_id, target in by_target.items():
@@ -1105,14 +1138,13 @@ def compare(
                     f"not at {target.get('current')}"
                 )
             )
-        if before.origin == DECLARED and before.ecosystem == "nuget":
-            follows.setdefault(before.name.casefold(), {})[target["version"]] = dep_id
         if before.directive:
             moving.add((before.file, before.directive))
 
     directive_failures, raises = _go_mods(base, branch, moving)
     failures += directive_failures
     by_derived = {d["dependency"]: d for d in derived if d["dependency"] not in by_target}
+    follows = _lock_follows(base, [*by_target.values(), *by_derived.values()])
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
@@ -1134,9 +1166,15 @@ def compare(
             before is not None
             and after is not None
             and after.locked
-            and after.name.casefold() in follows
+            and (
+                versions := follows.get(after.name.casefold(), {})
+                | nuget.following(after.file, after.name)
+            )
         ):
-            failures += _follow(dep_id, follows[after.name.casefold()], before, after)
+            failures += [
+                f | {"kind": DERIVED_NOT_REACHED} if f.get("dependency") in by_derived else f
+                for f in _follow(dep_id, versions, before, after)
+            ]
         elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
             # The file already declares the package: a change, not a new dependency.
             failures.append(
@@ -1162,6 +1200,11 @@ def compare(
                     dep_id, f"{before.name} is gone from {before.file}; it was at {before.shown}"
                 )
             )
+        elif before is not None and after is not None and dep_id in nuget.refused:
+            detail, unknown = nuget.refused[dep_id]
+            failures.append(
+                _unknown(detail, dependency=dep_id) if unknown else _other(dep_id, detail)
+            )
         elif before is not None and after is not None:
             failures.append(_other(dep_id, _changed(before, after)))
 
@@ -1176,6 +1219,17 @@ def compare(
             }
         )
     return compared, failures, moved, raises
+
+
+def _lock_follows(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """What lock files' entries may follow: by a NuGet declaration's name, the version each
+    target or derived target moves it to, and its id."""
+    follows: dict[str, dict[str, str]] = {}
+    for target in targets:
+        entry = base.entries.get(target["dependency"])
+        if entry is not None and entry.origin == DECLARED and entry.ecosystem == "nuget":
+            follows.setdefault(entry.name.casefold(), {})[target["version"]] = target["dependency"]
+    return follows
 
 
 def raised_targets(
@@ -1401,63 +1455,91 @@ def _toolchain_removal(
     return None, {"file": file, "directive": "toolchain", "from": removed, "to": None}
 
 
+class Move(NamedTuple):
+    """A value of a file that only the applier's tooling may move: the id a failure names, how
+    it names the value, the tooling, and the value at a commit."""
+
+    dependency: str
+    where: str
+    tooling: str
+    at: Callable[[str], object]
+
+
 def raised_by_tooling(
     checkout: Path, base: str, head: str, raises: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The failures of raises, and toolchain removals, Go's tooling didn't make. Every commit
-    between the base and the change that moves a raised directive must be the applier's step,
-    and the change's first: the applier edits only its targets' recorded lines, which a version
+    """The failures of raises, and toolchain removals, Go's tooling didn't make
+    (`moved_by_tooling`). The applier edits only its targets' recorded lines, which a version
     directive isn't unless a target moves it, and leaves the rest to `go mod tidy`, which raises
     a directive only to what the updated module graph needs. Were the applier's step not the
-    first, another step could have changed the requirements its tidy follows; the step rules
-    allow no such branch, and the check doesn't rely on them. The agent's step fails; a commit
-    that isn't a step says nothing about who made it, so it is unknown. Raises SubjectError
-    when git can't read the commits."""
-    if not raises:
+    first, another step could have changed the requirements its tidy follows. Raises
+    SubjectError when git can't read the commits."""
+    moves = [
+        Move(
+            f"gomod:{r['file']}:{r['directive']}",
+            f"the {r['directive']} directive in {r['file']}",
+            "Go tooling",
+            partial(_directive_at, checkout, file=r["file"], name=r["directive"]),
+        )
+        for r in raises
+    ]
+    return moved_by_tooling(checkout, base, head, moves)
+
+
+def moved_by_tooling(
+    checkout: Path, base: str, head: str, moves: list[Move]
+) -> list[dict[str, Any]]:
+    """The failures of moves the applier's tooling didn't make. Every commit between the base
+    and the change that moves a value must be the applier's step, and the change's first. The
+    step rules allow no other branch, and the check doesn't rely on them. The agent's step
+    fails; a commit that isn't a step says nothing about who made it, so it is unknown, and so
+    is a merge. Raises SubjectError when git can't read the commits."""
+    if not moves:
         return []
     if _git("rev-list", "--merges", f"{base}..{head}", cwd=checkout).strip():
-        return [_unknown("the change has a merge commit, so who raised a Go directive is unknown")]
+        where = ", ".join(move.where for move in moves)
+        return [_unknown(f"the change has a merge commit, so who moved {where} is unknown")]
     commits = _git("rev-list", "--reverse", f"{base}..{head}", cwd=checkout).split()
     failures = []
-    for raised in raises:
-        file, name = raised["file"], raised["directive"]
-        before = _directive_at(checkout, base, file, name)
+    for move in moves:
+        before = move.at(base)
         for commit in commits:
-            now = _directive_at(checkout, commit, file, name)
+            now = move.at(commit)
             if now == before:
                 continue
             before = now
             kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
-            where = f"the {name} directive in {file}"
             if kind == "applier" and commit == commits[0]:
                 continue
             if kind == "applier":
                 # The applier's step is the change's first; one after another step would
-                # attribute to Go's tooling a raise of requirements another step changed.
+                # attribute to the applier's tooling a move that follows another step's.
                 failures.append(
                     _other(
-                        f"gomod:{file}:{name}",
-                        f"{where} is moved by the applier step of commit {commit[:12]}, "
+                        move.dependency,
+                        f"{move.where} is moved by the applier step of commit {commit[:12]}, "
                         "which isn't the change's first step",
                     )
                 )
             elif kind == "agent":
                 failures.append(
                     _other(
-                        f"gomod:{file}:{name}",
-                        f"{where} is moved by the agent step of commit {commit[:12]}, "
-                        "not by the applier's Go tooling",
+                        move.dependency,
+                        f"{move.where} is moved by the agent step of commit {commit[:12]}, "
+                        f"not by the applier's {move.tooling}",
                     )
                 )
             else:
                 failures.append(
-                    _unknown(f"commit {commit[:12]} moves {where} and isn't a step of the change")
+                    _unknown(
+                        f"commit {commit[:12]} moves {move.where} and isn't a step of the change"
+                    )
                 )
             break
     return failures
 
 
-def _directive_at(checkout: Path, commit: str, file: str, name: str) -> list[str] | None:
+def _directive_at(checkout: Path, commit: str, *, file: str, name: str) -> list[str] | None:
     """A go.mod directive's values at a commit, or None when the file isn't there."""
     try:
         text = _git("show", f"{commit}:{file}", cwd=checkout)

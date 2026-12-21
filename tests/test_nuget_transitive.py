@@ -96,7 +96,22 @@ def test_the_subjects_unit_raises_the_sdk_restores_the_drift_and_pins_the_rest()
     StreamJsonRpc, at 2.25.29, depends on it too."""
     planned = plan(unit_targets(), base_inventory(), base_locks(), base_files())
 
-    sdk_raise = SdkRaise(SDK, APPHOST, 1, "13.5.4", "13.6.5", (DASHBOARD, HOSTING, APPHOST_TARGET))
+    sdk_raise = SdkRaise(
+        SDK,
+        APPHOST,
+        1,
+        "13.5.4",
+        "13.6.5",
+        (DASHBOARD, HOSTING, APPHOST_TARGET),
+        APPHOST_LOCK,
+        PROPS,
+        # Aspire.Hosting isn't implicit: it is locked as Transitive.
+        (
+            "Aspire.Dashboard.Sdk.linux-x64",
+            "Aspire.Hosting.AppHost",
+            "Aspire.Hosting.Orchestration.linux-x64",
+        ),
+    )
     assert planned == Plan(
         sdk_raises=(sdk_raise,),
         drift=(HTTP_LOCKED,),
@@ -126,6 +141,17 @@ def test_the_subjects_unit_raises_the_sdk_restores_the_drift_and_pins_the_rest()
         "version": "13.6.5",
         "sets": [DASHBOARD, HOSTING, APPHOST_TARGET],
     }
+
+
+def test_a_direct_package_at_another_version_than_the_sdk_isnt_implicit():
+    """Only what the SDK references at its own version follows its raise."""
+    locks = base_locks()
+    apphost_lock(locks)["Aspire.Hosting.Orchestration.linux-x64"]["resolved"] = "13.5.3"
+    planned = plan(unit_targets(), base_inventory(), locks, base_files())
+    assert planned.sdk_raises[0].implicit == (
+        "Aspire.Dashboard.Sdk.linux-x64",
+        "Aspire.Hosting.AppHost",
+    )
 
 
 def test_a_unit_without_locked_targets_has_nothing_to_plan():

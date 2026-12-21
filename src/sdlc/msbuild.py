@@ -30,7 +30,8 @@ the `Version` next to it, an `Sdk` element's attributes), a reference's version,
 property's value. A condition, an import's project or any other value stays as it is.
 
 `versioned_sdks` reads, with the same parser, which SDKs a project declares with a version
-for `nuget_transitive`.
+for `nuget_transitive`, and `package_versions` the versions a central file gives a package for
+`nuget_check`.
 """
 
 import re
@@ -108,6 +109,24 @@ def versioned_sdks(text: bytes) -> list[Sdk]:
         name, version = (element.get(key, "").strip() for key in ("Sdk", "Version"))
         if _local(element.tag) == "Import" and name and version:
             found.append(Sdk(name, version, imported=True))
+    return found
+
+
+def package_versions(text: bytes, package: str) -> list[str]:
+    """The version each `PackageVersion` item that includes or updates the package gives it,
+    as an attribute or a child, in a file such as Directory.Packages.props. NuGet's package
+    names compare without case. Raises NotAProject when the text can't be read safely."""
+    root = _parse(text).root
+    if root is None:
+        raise NotAProject("not parsed")
+    found = []
+    for element in root.iter():
+        named = (element.get(key, "").strip().lower() for key in ("Include", "Update"))
+        if _local(element.tag) != "PackageVersion" or package.lower() not in named:
+            continue
+        children = [(c.text or "").strip() for c in element if _local(c.tag) == "Version"]
+        found += [element.get("Version", "").strip()] if "Version" in element.attrib else []
+        found += children
     return found
 
 

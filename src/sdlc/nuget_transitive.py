@@ -74,7 +74,10 @@ class Declared:
 
 @dataclass(frozen=True)
 class SdkRaise:
-    """The raise of a project's MSBuild SDK on its declaration's line, and the targets it sets."""
+    """The raise of a project's MSBuild SDK on its declaration's line, and the targets it sets;
+    the project's lock file, the central file that governs the project's versions, if any, and
+    the packages the SDK references implicitly, which follow it: those the lock file locks as
+    Direct in every framework, at the SDK's current version, while no declaration names them."""
 
     dependency: str
     file: str
@@ -82,6 +85,9 @@ class SdkRaise:
     current: str
     version: str
     sets: tuple[str, ...]
+    lock: str
+    central: str | None
+    implicit: tuple[str, ...]
 
     @property
     def target(self) -> dict[str, Any]:
@@ -203,8 +209,23 @@ def _plan_lock(
         for t in wanted
         if t.package.lower() not in named | sdk_set
     ]
-    sdk_raise = _sdk_raise(project, sdks, setting, lock, base) if setting else None
-    return sdk_raise, [t.dependency for t in drift], pins
+    governed = [t.dependency for t in drift]
+    if not setting:
+        return None, governed, pins
+    declaration, line, new = _sdk_raise(project, sdks, setting, lock, base)
+    current = declaration.current
+    sdk_raise = SdkRaise(
+        declaration.dependency,
+        project,
+        line,
+        current,
+        new,
+        tuple(t.dependency for t in setting),
+        path,
+        central,
+        lock.implicit(named, current),
+    )
+    return sdk_raise, governed, pins
 
 
 def _read(path: str, first: str, base: _Base) -> tuple["_Lock", str, list[msbuild.Sdk]]:
@@ -261,9 +282,9 @@ def _sdk_raise(
     setting: list[_Target],
     lock: "_Lock",
     base: _Base,
-) -> SdkRaise:
-    """The SDK that sets the targets, raised from the version they are locked at to their new
-    version, which must agree and be a raise."""
+) -> tuple[Declared, int, str]:
+    """The SDK that sets the targets, its declaration's line, and the targets' new version it is
+    raised to from the version they are locked at: they must agree, and it must be a raise."""
     first = setting[0].dependency
     declaration, line = _setting_sdk(project, sdks, first, base)
     name, current = declaration.name, declaration.current
@@ -289,9 +310,7 @@ def _sdk_raise(
             f"{first} would move {name} from {current} to {new}, which isn't a raise",
             dependency=first,
         )
-    return SdkRaise(
-        declaration.dependency, project, line, current, new, tuple(t.dependency for t in setting)
-    )
+    return declaration, line, new
 
 
 def _setting_sdk(
@@ -368,8 +387,7 @@ class _Lock:
             for entry in packages.values():
                 for needed in entry.dependencies:
                     dependents.setdefault(needed, set()).add(entry.name.lower())
-        direct = ({n for n, e in p.items() if e.type == "Direct"} for p in self.frameworks)
-        found = set.intersection(*direct) - named
+        found = self._undeclared_direct(named)
         names = {name for packages in self.frameworks for name in packages} - named
         while more := {
             name
@@ -380,6 +398,23 @@ class _Lock:
         }:
             found |= more
         return found
+
+    def implicit(self, named: set[str], version: str) -> tuple[str, ...]:
+        """The packages an SDK at `version` references implicitly, sorted: those locked as
+        Direct, at that version, in every framework, that no declaration names."""
+        return tuple(
+            sorted(
+                self.entries(name)[0].name
+                for name in self._undeclared_direct(named)
+                if {e.resolved for e in self.entries(name)} == {version}
+            )
+        )
+
+    def _undeclared_direct(self, named: set[str]) -> set[str]:
+        """The lowercased names of the packages locked as Direct in every framework that no
+        declaration names."""
+        direct = ({n for n, e in p.items() if e.type == "Direct"} for p in self.frameworks)
+        return set.intersection(*direct) - named
 
 
 def _frameworks(data: Any) -> list[dict[str, _Entry]]:

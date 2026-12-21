@@ -62,3 +62,32 @@ def test_only_an_sdk_with_a_version_counts(project, sdks):
 def test_a_file_that_cant_be_read_safely_as_a_project_is_refused(text, reason):
     with pytest.raises(msbuild.NotAProject, match=reason):
         msbuild.versioned_sdks(text)
+
+
+CENTRAL = (
+    Path(__file__).parents[1]
+    / "fixtures/azure-egress-proxy/nuget-transitive/33eb4ad/base/Directory.Packages.props"
+)
+
+
+def test_the_central_file_gives_each_package_its_version():
+    text = CENTRAL.read_bytes()
+    assert msbuild.package_versions(text, "Microsoft.Extensions.Http") == ["10.0.12"]
+    assert msbuild.package_versions(text, "microsoft.extensions.http") == ["10.0.12"]
+    assert msbuild.package_versions(text, "Aspire.Hosting") == []
+
+
+def test_a_package_version_may_be_a_child_an_update_or_given_twice():
+    text = (
+        b"<Project><ItemGroup>\n"
+        b'  <PackageVersion Include="A"><Version>1.0.0</Version></PackageVersion>\n'
+        b'  <PackageVersion Update="A" Version="1.1.0" />\n'
+        b'  <PackageReference Include="A" Version="9.9.9" />\n'
+        b"</ItemGroup></Project>"
+    )
+    assert msbuild.package_versions(text, "A") == ["1.0.0", "1.1.0"]
+
+
+def test_a_central_file_that_cant_be_read_safely_is_refused():
+    with pytest.raises(msbuild.NotAProject, match="a DTD"):
+        msbuild.package_versions(b'<!DOCTYPE p [<!ENTITY v "1">]>\n<Project />', "A")

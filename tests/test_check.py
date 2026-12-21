@@ -18,6 +18,7 @@ from sdlc.check import (
     DERIVED_NOT_REACHED,
     LOCK_DETAILS,
     LOCK_DRIFT,
+    LOCK_FILE,
     LOCKED,
     OTHER_CHANGED,
     TARGET_NOT_REACHED,
@@ -41,7 +42,9 @@ from sdlc.check import (
     sum_entries,
 )
 from sdlc.derive import Declaration
-from sdlc.prepare_record import schema
+from sdlc.nuget_check import Moves
+from sdlc.nuget_transitive import SdkRaise
+from sdlc.prepare_record import check_problems, schema
 from sdlc.subject import SubjectError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
@@ -2401,3 +2404,175 @@ def test_a_target_with_more_than_one_failure_isnt_accepted():
     )
     assert kinds(failures) == [(TARGET_NOT_REACHED, X_CRYPTO), (OTHER_CHANGED, X_CRYPTO)]
     assert raised == []
+
+
+# The NuGet unit nuget-root of the subject at 33eb4ad: the Aspire SDK raise, and the central
+# raise of Microsoft.Extensions.Http it forces (transitive-nuget, design decisions 3 and 5).
+
+ROOT = Path(__file__).parents[1] / "fixtures/azure-egress-proxy/nuget-transitive/33eb4ad"
+APPHOST = "src/AppHost/AppHost.csproj"
+APPHOST_LOCK = "src/AppHost/packages.lock.json"
+SDK = f"nuget:{APPHOST}:Aspire.AppHost.Sdk"
+ASPIRE = [
+    f"locked:{APPHOST_LOCK}:{name}"
+    for name in ("Aspire.Dashboard.Sdk.linux-x64", "Aspire.Hosting", "Aspire.Hosting.AppHost")
+]
+ASPIRE_TARGETS = [target(dep_id, "13.5.4", "13.6.5") for dep_id in ASPIRE]
+ORCHESTRATION = f"locked:{APPHOST_LOCK}:Aspire.Hosting.Orchestration.linux-x64"
+PROJECT_SDK = re.compile(r'<Project Sdk="([^"/]+)/([^"]+)"')
+
+
+def nuget_extract(checkout, *, policy=None, token=None, mode="lookup"):
+    """Renovate's extract of the fixture: the central versions, and each project's SDK."""
+    assert mode == "extract"
+    report = fake_extract(checkout, mode="extract")
+    files = report["repositories"]["local"]["packageFiles"].get("nuget", [])
+    for project in sorted(checkout.glob("src/*/*.csproj")):
+        found = PROJECT_SDK.search(project.read_text())
+        if found:
+            dep = {"depName": found[1], "datasource": "nuget", "depType": "msbuild-sdk"}
+            deps = [dep | {"currentValue": found[2]}]
+            files.append({"packageFile": str(project.relative_to(checkout)), "deps": deps})
+    return {"repositories": {"local": {"packageFiles": {"nuget": files}, "problems": []}}}
+
+
+@pytest.fixture
+def nuget_repo(tmp_path, monkeypatch):
+    """The subject's files of the unit at 33eb4ad, committed, on a unit's branch."""
+    monkeypatch.setattr(renovate, "run", nuget_extract)
+    path = tmp_path / "subject"
+    shutil.copytree(ROOT / "base", path)
+    git(path, "init", "--quiet", "--initial-branch=main")
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "base")
+    git(path, "checkout", "--quiet", "-b", "sdlc/unit")
+    return path, git(path, "rev-parse", "HEAD").strip()
+
+
+def raised(**changes):
+    """The files restore wrote after the SDK raise and the forced raise, with these changes."""
+    files = {
+        str(p.relative_to(ROOT / "raised")): p.read_text()
+        for p in (ROOT / "raised").rglob("*")
+        if p.is_file()
+    }
+    return files | changes
+
+
+def test_an_sdk_raise_reaches_the_packages_it_sets(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **raised())
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["derived_targets"] == [
+        {"dependency": SDK, "current": "13.5.4", "version": "13.6.5", "sets": ASPIRE},
+        {
+            "dependency": HTTP,
+            "current": "10.0.12",
+            "version": "10.0.14",
+            "required_by": {
+                "file": APPHOST_LOCK,
+                "package": "Aspire.Hosting.AppHost",
+                "version": "10.0.14",
+            },
+        },
+    ]
+    # Aspire.Hosting.Orchestration.linux-x64, which no target names, followed the SDK.
+    assert ORCHESTRATION not in {m["dependency"] for m in result["transitive_changes"]}
+    assert result["needs_review"] is True
+    assert valid(result) == []
+    unit = {"targets": ASPIRE_TARGETS, "steps": [{"changed_files": result["changed_paths"]}]}
+    assert check_problems(unit, result, "check") == []
+
+
+def test_a_central_raise_beyond_the_minimum_fails_naming_it(nuget_repo):
+    path, base = nuget_repo
+    props_text = raised()[PROPS].replace('Http" Version="10.0.14"', 'Http" Version="10.0.16"')
+    step_commit(path, base, APPLIER, **raised(**{PROPS: props_text}))
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert result["result"] == "failed"
+    failure = next(f for f in result["failures"] if f.get("dependency") == HTTP)
+    assert failure["kind"] == OTHER_CHANGED
+    assert failure["detail"] == (
+        f"Microsoft.Extensions.Http in {PROPS} is raised from 10.0.12 to 10.0.16, not to "
+        f"10.0.14, the highest minimum a package of {APPHOST_LOCK} records for it "
+        "(Aspire.Hosting.AppHost)"
+    )
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK]
+
+
+def test_a_forced_raise_in_an_agent_step_fails(nuget_repo):
+    path, base = nuget_repo
+    files = raised()
+    step_commit(path, base, APPLIER, **{k: v for k, v in files.items() if k != PROPS})
+    step_commit(path, base, AGENT | {"role": "repair"}, **{PROPS: files[PROPS]})
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert ids(result) == [(OTHER_CHANGED, HTTP)]
+    assert "is moved by the agent step of commit" in result["failures"][0]["detail"]
+    assert "not by the applier's restore" in result["failures"][0]["detail"]
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK]
+    assert valid(result) == []
+
+
+def test_a_forced_raise_in_a_commit_that_isnt_a_step_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    commit(path, **raised())
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert ids(result) == [(UNKNOWN, HTTP)]
+    assert "isn't a step of the change" in result["failures"][0]["detail"]
+
+
+def test_an_sdk_raised_to_another_version_than_its_targets_isnt_reached(nuget_repo):
+    path, base = nuget_repo
+    project = raised()[APPHOST].replace("13.6.5", "13.6.4")
+    step_commit(path, base, APPLIER, **raised(**{APPHOST: project}))
+    result = check(path, base, ASPIRE_TARGETS, None)
+    sdk = next(f for f in result["failures"] if f.get("dependency") == SDK)
+    assert sdk["kind"] == DERIVED_NOT_REACHED
+    assert sdk["detail"] == f"Aspire.AppHost.Sdk in {APPHOST} is at 13.6.4, not at 13.6.5"
+
+
+def test_an_sdk_raise_that_cant_be_decided_is_unknown(nuget_repo):
+    path, base = nuget_repo
+    git(path, "checkout", "--quiet", "main")
+    commit(path, **{"src/AppHost/Second.csproj": "<Project />\n"})
+    git(path, "checkout", "--quiet", "-B", "sdlc/unit")
+    base = git(path, "rev-parse", "HEAD").strip()
+    step_commit(path, base, APPLIER, **raised())
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert result["derived_targets"] == []
+    assert ids(result)[0] == (UNKNOWN, None)
+    assert "the MSBuild SDK raise can't be decided" in result["failures"][0]["detail"]
+    assert "no single project file beside it" in result["failures"][0]["detail"]
+
+
+def test_an_implicit_entry_follows_only_an_sdk_raise():
+    """Aspire.Hosting.Orchestration.linux-x64 is locked Direct at the SDK's version, and no
+    declaration names it: it may follow the SDK's raise in its lock file, and nothing else."""
+    base = ROOT / "base"
+    entries = lock_entries(base, [str(p.relative_to(base)) for p in base.rglob(LOCK_FILE)])
+    implicit = entries[ORCHESTRATION]
+    pins = [pin._replace(resolved="13.6.5") for pin in implicit.pins]
+    before = inventory(*entries.items())
+    after = inventory(
+        *(entries | {ORCHESTRATION: replaced(implicit, facts={"packages": pins})}).items()
+    )
+
+    _, failures, _, _ = compare(before, after, [])
+    assert kinds(failures) == [(OTHER_CHANGED, ORCHESTRATION)]
+
+    sdk_raise = SdkRaise(
+        SDK, APPHOST, 1, "13.5.4", "13.6.5", (ASPIRE[2],), APPHOST_LOCK, PROPS, (implicit.name,)
+    )
+    for raised_sdk, failed in [
+        (sdk_raise, []),
+        # In another lock file, or to another version, it doesn't follow.
+        (
+            replaced(sdk_raise, lock="src/ControlPlane/packages.lock.json"),
+            [(OTHER_CHANGED, ORCHESTRATION)],
+        ),
+        (replaced(sdk_raise, version="13.6.4"), [(DERIVED_NOT_REACHED, SDK)]),
+    ]:
+        nuget = Moves((raised_sdk,))
+        _, failures, _, _ = compare(before, after, [], nuget.derived, nuget=nuget)
+        assert kinds(failures) == failed
