@@ -75,7 +75,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - line-target units restore exactly as before.
 
   Add `nuget_apply` to the code map. **opus high**.
-- [ ] 4.2 Add the pins in `nuget_apply.py` (design decision 4):
+- [x] 4.2 Add the pins in `nuget_apply.py` (design decision 4):
   - after the SDK step, read the lock files with `check.lock_entries`. A target resolved at or above its version, in the same major, needs nothing;
   - pin each target still short with `dotnet add <project> package <id> --version <v>`, once for each project whose lock file the target ids name, in `DOTNET_IMAGE` with the restore environment, then restore the solution;
   - a project with no governing `Directory.Packages.props` that sets `ManagePackageVersionsCentrally` makes the unit `no_applier_yet` before anything is touched (plan time). A target whose package a declaration already governs (lock drift) is never pinned: the restore reaches it, so the applier no longer stops it as "has no declaration line".
