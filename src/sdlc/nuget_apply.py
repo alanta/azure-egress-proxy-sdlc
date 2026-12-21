@@ -3,7 +3,8 @@
 
 `plan` decides how the unit's `locked:` targets are reached (`nuget_transitive.plan`), from the
 commit the unit is built on, read with git as the check reads it (`nuget_check.read_tree`), and
-the scan's NuGet declarations.
+the scan's NuGet declarations; a target it leaves to pin that can't be pinned makes it
+Undecidable.
 
 `restore` runs `dotnet restore --force-evaluate` in the pinned DOTNET_IMAGE for every solution
 in the nearest directory at or above a changed MSBuild file, the project of an MSBuild SDK raise
@@ -22,23 +23,45 @@ error, a message that doesn't read so, a version that isn't a raise in its major
 asked at two versions, or a second failure. An error in another project fails the second
 restore.
 
-Assets files, lock files and restore's output are untrusted data: they are read narrowly and
-never through a symlink, and only versions that are a raise are written.
+After that SDK step, `pin` reads the lock files as the check's inventory does
+(`check.lock_entries`). A target the plan leaves to pin that every framework of its lock file
+now resolves at or above its version, in the same major, needs nothing, as when the SDK raise
+already moved it. Each one still short is pinned in its project with `dotnet add <project>
+package <id> --version <version>`, which adds a `PackageReference` without a version to the
+project and the `PackageVersion` to the central file that governs it, and the solutions they
+belong to are restored once more. Whether a target can be pinned so is decided with the plan,
+before anything is touched (`plan`): its project must be under central package management by
+that central file, which doesn't give the package a version yet, and no reference of the
+project may apply to the package already. A target that a lock file no longer locks, or
+resolves in another major, fails the unit.
+
+Assets files, lock files, project files and restore's output are untrusted data: they are read
+narrowly and never through a symlink, and only versions that are a raise are written. A
+package and version reach `dotnet add` only when they look like one, each as its own argument.
 """
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
-from sdlc import nuget_check, nuget_transitive, semver
+from sdlc import check, msbuild, nuget_check, nuget_transitive, semver
 from sdlc.check import Unavailable, read_inside
 from sdlc.native import CONTAINER_TMP, DOTNET_IMAGE, NativeError, container
 from sdlc.nuget_check import Forced
-from sdlc.nuget_transitive import LOCKED, NUGET, Declared, Plan, SdkRaise, Undecidable
+from sdlc.nuget_transitive import (
+    CENTRAL,
+    LOCKED,
+    NUGET,
+    Declared,
+    PinTarget,
+    Plan,
+    SdkRaise,
+    Undecidable,
+)
 
 ENV = {
     "DOTNET_CLI_HOME": CONTAINER_TMP,
@@ -58,6 +81,12 @@ DOWNGRADE = re.compile(
 )
 # How a NuGet log code looks, to be named in a reason.
 CODE = re.compile(r"[A-Z]{2,8}[0-9]{1,6}")
+# What `dotnet add package` is given, from the record: a NuGet package id, which never starts
+# like an option, and a version of numbers with an optional pre-release and build metadata.
+PACKAGE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+PIN_VERSION = re.compile(
+    r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?"
+)
 
 # Edits derived targets on their recorded lines; a stop is named after the cause of the second
 # argument, the derived target they follow.
@@ -90,13 +119,47 @@ class Place:
 def plan(checkout: Path, base: str, targets: list[dict[str, Any]], nuget: list[Declared]) -> Plan:
     """How the unit's targets of NuGet lock files are reached, from the commit `base` the
     checkout is at and its NuGet declarations (`declared`). Raises Undecidable, also when a file
-    the plan needs can't be read."""
+    the plan needs can't be read, or a target it leaves to pin can't be pinned (`_pinnable`)."""
     locked = sorted(d for t in targets if nuget_transitive.nuget_locked(d := t["dependency"]))
     try:
-        read = nuget_check.read_tree(checkout, base, {_lock(d) for d in locked})
+        locks, files = nuget_check.read_tree(checkout, base, {_lock(d) for d in locked})
     except nuget_check.Unreadable as error:
         raise Undecidable(str(error), dependency=locked[0]) from error
-    return nuget_transitive.plan(targets, nuget, *read)
+    planned = nuget_transitive.plan(targets, nuget, locks, files)
+    for pin in planned.pins:
+        _pinnable(pin, planned.pins, files)
+    return planned
+
+
+def _pinnable(pin: PinTarget, pins: Iterable[PinTarget], files: Mapping[str, bytes]) -> None:
+    """Raises Undecidable when the pin can't be added in the one shape a pin has: its project
+    must be under central package management, by the governing central file, which doesn't
+    give the package a version yet, and no reference of the project may apply to the package
+    already (`msbuild.unreferenced`). The unit's pins of the package under that central file
+    must agree on its version."""
+    stop = partial(Undecidable, dependency=pin.dependency)
+    where = f"{pin.dependency} would be pinned in {pin.project}"
+    central = pin.central
+    if central is None:
+        raise stop(f"{where}, which no {CENTRAL} governs, so it isn't under central management")
+    try:
+        if not msbuild.manages_centrally(files[central]):
+            raise stop(f"{where}, and {central} doesn't set ManagePackageVersionsCentrally")
+        if msbuild.package_versions(files[central], pin.package):
+            raise stop(f"{where}, and {central} already gives {pin.package} a version")
+        if not msbuild.unreferenced(files[pin.project], pin.package):
+            raise stop(f"{where}, which may reference {pin.package} already")
+    except (KeyError, msbuild.NotAProject):
+        raise stop(f"{where}, and {central} or the project can't be read safely") from None
+    versions = sorted(
+        {
+            p.version
+            for p in pins
+            if p.central == central and p.package.casefold() == pin.package.casefold()
+        }
+    )
+    if len(versions) > 1:
+        raise stop(f"{where}, and {pin.package} is pinned at {', '.join(versions)} under {central}")
 
 
 def restore(
@@ -137,6 +200,62 @@ def restore(
         raised = ", ".join(f"{d.declaration.name} to {d.version}" for d in downgrades)
         raise again.stop(f" again after raising {raised}")
     return [_required(checkout, d, planned.sdk_raises).target for d in downgrades]
+
+
+def pin(checkout: Path, planned: Plan) -> None:
+    """Pin each of the plan's targets that its lock file, after the SDK step, still resolves
+    below its version, with `dotnet add <project> package <id> --version <version>` in its
+    project, then restore every solution a pinned project or its central file belongs to. A
+    target resolved at or above its version, in the same major, needs nothing. Raises Failed:
+    also when a lock file can't be read, no longer locks a target, or resolves it in another
+    major, and when a target's package or version doesn't look like one."""
+    short = [p for p in planned.pins if _short(checkout, p)]
+    solutions: dict[str, Place] = {}
+    for target in sorted(short, key=lambda p: (p.project, p.dependency)):
+        place = Place(target.project, target.dependency)
+        if not PACKAGE.fullmatch(target.package) or not PIN_VERSION.fullmatch(target.version):
+            raise Failed(
+                f"{target.package!r} at {target.version!r} isn't a package and version the "
+                "applier pins",
+                target.dependency,
+                target.project,
+            )
+        command = ("add", f"/src/{target.project}", "package", target.package)
+        what = f"dotnet add {target.project} package {target.package} --version {target.version}"
+        error = _dotnet(checkout, place, what, *command, "--version", target.version)
+        if error is not None:
+            raise Failed(f"{what} failed: {error}", target.dependency, target.project)
+        for file in (target.project, cast(str, target.central)):
+            for solution in _solutions(checkout, Place(file, target.dependency)):
+                solutions.setdefault(solution, place)
+    failed = _restore(checkout, solutions)
+    if failed is not None:
+        raise failed.stop()
+
+
+def _short(checkout: Path, target: PinTarget) -> bool:
+    """Whether the target's lock file, as the check's inventory reads it, resolves it below its
+    version in some framework; not when every framework resolves it at or above its version in
+    the same major. Raises Failed when that can't be told, or it resolves it in another major."""
+    stop = partial(Failed, dependency=target.dependency, file=target.lock)
+    try:
+        entries = check.lock_entries(checkout, [target.lock])
+    except Unavailable as error:
+        raise stop(f"{target.lock} can't be read: {error}") from None
+    found = [e.versions for e in entries.values() if e.name.casefold() == target.package.casefold()]
+    if not found:
+        raise stop(
+            f"{target.lock} no longer locks {target.package}, so whether to pin it can't be told"
+        )
+    wanted = semver.key(target.version)
+    for resolved in found[0]:
+        key = semver.key(resolved)
+        if wanted is None or key is None or key[0][0] != wanted[0][0]:
+            raise stop(
+                f"{target.lock} locks {target.package} at {resolved}, which can't be compared "
+                f"to its target {target.version} in one major"
+            )
+    return any(cast(tuple, semver.key(v)) < cast(tuple, wanted) for v in found[0])
 
 
 def declared(inventory: list[dict[str, Any]]) -> list[Declared]:
@@ -197,19 +316,28 @@ class _Failure:
 def _restore(checkout: Path, solutions: dict[str, Place]) -> _Failure | None:
     """Restore each solution, until one fails."""
     for solution, place in sorted(solutions.items()):
-        command = ("dotnet", "restore", f"/src/{solution}", "--force-evaluate")
-        try:
-            container(DOTNET_IMAGE, "/src", checkout, ENV, *command)
-        except NativeError as error:
-            return _Failure(solution, place, str(error))
-        except OSError as error:
-            # The container runtime itself couldn't start, such as one that isn't installed.
-            raise Failed(
-                f"dotnet restore {solution} couldn't start: {error.strerror or error}",
-                place.dependency,
-                place.file,
-                place.line,
-            ) from None
+        command = ("restore", f"/src/{solution}", "--force-evaluate")
+        error = _dotnet(checkout, place, f"dotnet restore {solution}", *command)
+        if error is not None:
+            return _Failure(solution, place, error)
+    return None
+
+
+def _dotnet(checkout: Path, place: Place, what: str, *command: str) -> str | None:
+    """Run a dotnet command on the checkout in the pinned DOTNET_IMAGE with the restore
+    environment, each value its own argument: its message when it fails. Raises Failed, naming
+    the place, when the container runtime itself can't start, such as one that isn't installed."""
+    try:
+        container(DOTNET_IMAGE, "/src", checkout, ENV, "dotnet", *command)
+    except NativeError as error:
+        return str(error)
+    except OSError as error:
+        raise Failed(
+            f"{what} couldn't start: {error.strerror or error}",
+            place.dependency,
+            place.file,
+            place.line,
+        ) from None
     return None
 
 

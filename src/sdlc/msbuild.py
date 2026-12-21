@@ -30,8 +30,10 @@ the `Version` next to it, an `Sdk` element's attributes), a reference's version,
 property's value. A condition, an import's project or any other value stays as it is.
 
 `versioned_sdks` reads, with the same parser, which SDKs a project declares with a version
-for `nuget_transitive`, and `package_versions` the versions a central file gives a package for
-`nuget_check`.
+for `nuget_transitive`; `package_versions` the versions a central file gives a package, and
+`pin_reference` whether a project references it as a pin does, for `nuget_check`; and
+`manages_centrally` whether a central file turns central package management on, and
+`unreferenced` whether a pin's reference may be added to a project, for `nuget_apply`.
 """
 
 import re
@@ -152,6 +154,37 @@ def pin_reference(text: bytes, package: str) -> bool:
         and list(reference.attrib) == ["Include"]
         and reference.get("Include", "").strip().casefold() == package.casefold()
         and len(reference) == 0
+    )
+
+
+def unreferenced(text: bytes, package: str) -> bool:
+    """Whether a pin's reference to the package may be added to the project, so that it is the
+    one item that applies to the package (`pin_reference`): no `PackageReference` names it, and
+    each names its packages literally (`_literal`). Raises NotAProject when the text can't be
+    read safely."""
+    root = _parse(text).root
+    if root is None or _local(root.tag) != "Project":
+        raise NotAProject("not an MSBuild project")
+    references = [e for e in root.iter() if _named_as(e.tag, "PackageReference")]
+    return all(_literal(e) and not _names(e, package) for e in references)
+
+
+def manages_centrally(text: bytes) -> bool:
+    """Whether a central file such as Directory.Packages.props turns on central package
+    management for every project it governs: it sets `ManagePackageVersionsCentrally` to
+    `true`, and every time it sets it, it does so directly in a `PropertyGroup` without
+    attributes under `Project`, without a condition of its own. Raises NotAProject when the
+    text can't be read safely."""
+    root = _parse(text).root
+    if root is None or _local(root.tag) != "Project":
+        raise NotAProject("not an MSBuild project")
+    groups = [g for g in root if _named_as(g.tag, "PropertyGroup") and not g.attrib]
+    plain = {p for g in groups for p in g}
+    found = [e for e in root.iter() if _named_as(e.tag, "ManagePackageVersionsCentrally")]
+    # MSBuild compares the value as its conditions do, without case.
+    return bool(found) and all(
+        e in plain and not e.attrib and len(e) == 0 and (e.text or "").strip().casefold() == "true"
+        for e in found
     )
 
 

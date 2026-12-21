@@ -6,10 +6,8 @@ import pytest
 
 from sdlc import msbuild
 
-APPHOST = (
-    Path(__file__).parents[1]
-    / "fixtures/azure-egress-proxy/nuget-transitive/33eb4ad/base/src/AppHost/AppHost.csproj"
-)
+TRANSITIVE = Path(__file__).parents[1] / "fixtures/azure-egress-proxy/nuget-transitive/33eb4ad"
+APPHOST = TRANSITIVE / "base/src/AppHost/AppHost.csproj"
 
 
 def test_the_subjects_apphost_declares_its_sdk_on_project():
@@ -160,3 +158,71 @@ def test_a_package_version_reads_names_without_case_and_in_lists():
         b"</ItemGroup></Project>"
     )
     assert msbuild.package_versions(text, "A") == ["1.0.0", ""]
+
+
+def test_a_project_without_a_reference_to_the_package_may_gain_a_pin():
+    assert msbuild.unreferenced(project('<PackageReference Include="B" />'), "A")
+    assert msbuild.unreferenced(project('<ProjectReference Include="..\\a\\a.csproj" />'), "A")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        project('<PackageReference Include="a" />'),
+        project('<PackageReference Update="B;A" VersionOverride="2" />'),
+        project('<PackageReference Remove="A" />', group='<ItemGroup Condition="false">'),
+        project('<PackageReference Update="*" VersionOverride="2" />'),
+        project('<PackageReference Include="$(P)" />'),
+        b"<Project><ItemDefinitionGroup><PackageReference><VersionOverride>2</VersionOverride>"
+        b"</PackageReference></ItemDefinitionGroup></Project>",
+    ],
+)
+def test_a_reference_that_may_apply_to_the_package_already_leaves_no_room_for_a_pin(text):
+    assert not msbuild.unreferenced(text, "A")
+
+
+def central(*properties: str, group: str = "<PropertyGroup>") -> bytes:
+    lines = "\n".join(f"    {p}" for p in properties)
+    return f"<Project>\n  {group}\n{lines}\n  </PropertyGroup>\n</Project>\n".encode()
+
+
+def test_the_subjects_central_file_manages_versions_centrally():
+    props = TRANSITIVE / "base" / "Directory.Packages.props"
+    assert msbuild.manages_centrally(props.read_bytes())
+    assert msbuild.manages_centrally(
+        central("<managepackageversionscentrally> True </managepackageversionscentrally>")
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        central(),
+        central("<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>"),
+        central("<ManagePackageVersionsCentrally>$(Cpm)</ManagePackageVersionsCentrally>"),
+        central(
+            "<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>",
+            group="<PropertyGroup Condition=\"'$(X)' == ''\">",
+        ),
+        central(
+            '<ManagePackageVersionsCentrally Condition="false">true'
+            "</ManagePackageVersionsCentrally>"
+        ),
+        central(
+            "<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>",
+            "<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>",
+        ),
+        b"<Project><Target Name='T'><PropertyGroup><ManagePackageVersionsCentrally>true"
+        b"</ManagePackageVersionsCentrally></PropertyGroup></Target></Project>",
+    ],
+)
+def test_anything_else_doesnt_manage_versions_centrally(text):
+    assert not msbuild.manages_centrally(text)
+
+
+@pytest.mark.parametrize(
+    "read", [msbuild.manages_centrally, lambda text: msbuild.unreferenced(text, "A")]
+)
+def test_a_file_that_isnt_a_project_cant_tell(read):
+    with pytest.raises(msbuild.NotAProject):
+        read(b"<Other><PropertyGroup /></Other>")

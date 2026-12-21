@@ -19,9 +19,11 @@ A target of a NuGet lock file (`nuget_locked`) is reached as `nuget_transitive.p
 sets targets is raised on its declaration's line, as a derived target that `sets` them, before
 restore. When restore then fails with NU1109, the central versions it says the raise forces are
 raised as derived targets `required_by` what records the minimum, and restore runs once more
-(`nuget_apply.restore`). A plan that can't be decided makes the unit "no applier yet" with the
-reason, before anything is touched; so does, until the applier pins, a target left to pin. Any
-other `locked:` target, such as a go.sum's, has no declaration line.
+(`nuget_apply.restore`). A target the plan leaves to pin that the lock file still resolves below
+its version is then pinned in its project with `dotnet add package`, and restore runs again
+(`nuget_apply.pin`). A plan that can't be decided, such as a pin in a project not under central
+package management, makes the unit "no applier yet" with the reason, before anything is
+touched. Any other `locked:` target, such as a go.sum's, has no declaration line.
 
 When `go mod tidy` raises a module's `go` directive to another Go line, the other declarations
 of the Go toolchain on the old line move with it, in the same step: `derive` works out these
@@ -320,7 +322,7 @@ def _plan(
     """Where each target is edited, and how the targets of NuGet lock files are reached from
     the NuGet declarations `nuget` (`nuget_apply.plan`). Every target is looked at before
     anything changes, and a target without an applier wins over one that fails, so the outcome
-    says what the unit is: a plan that can't be decided has none, nor yet one that pins."""
+    says what the unit is: a plan that can't be decided has none."""
     by_id = {entry["id"]: entry for entry in inventory}
     edits: list[_Edit] = []
     failures: list[_Stop] = []
@@ -339,14 +341,6 @@ def _plan(
             planned = nuget_apply.plan(checkout, base, targets, nuget)
         except Undecidable as error:
             raise _Stop(NO_APPLIER_YET, str(error), {"dependency": error.dependency}) from None
-    if planned.pins:
-        pin = planned.pins[0]
-        raise _Stop(
-            NO_APPLIER_YET,
-            f"{pin.dependency} would be pinned in {pin.project}, which the applier doesn't do yet",
-            {"dependency": pin.dependency},
-            file=pin.project,
-        )
     if failures:
         raise failures[0]
     return edits, planned
@@ -450,7 +444,8 @@ def _refresh(
 ) -> list[dict[str, Any]]:
     """Refresh the lock files of every solution and module a change belongs to: restore, with
     the central raises an SDK raise forces (`nuget_apply.restore`), which it returns as derived
-    targets, then go mod tidy."""
+    targets, and the pins of the targets still short after it (`nuget_apply.pin`); then go mod
+    tidy."""
     edited: list[nuget_apply.Place] = []
     modules: dict[str, _Edit] = {}
     for edit in edits:
@@ -465,6 +460,7 @@ def _refresh(
 
     try:
         forced = nuget_apply.restore(checkout, edited, planned, nuget, move)
+        nuget_apply.pin(checkout, planned)
     except nuget_apply.Failed as failed:
         target = {"dependency": failed.dependency}
         raise _Stop(APPLY_FAILED, str(failed), target, **failed.where) from None

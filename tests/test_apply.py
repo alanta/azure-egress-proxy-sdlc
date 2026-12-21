@@ -22,6 +22,7 @@ from sdlc.apply import apply_unit as apply_with
 from sdlc.branch import BranchError, _valid, parse
 from sdlc.check import check
 from sdlc.native import DOTNET_IMAGE, NativeError
+from sdlc.nuget_transitive import PinTarget, Plan
 from sdlc.subject import SubjectError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
@@ -1075,22 +1076,269 @@ def test_an_undecidable_unit_has_no_applier_yet_and_touches_nothing(aspire, monk
     assert untouched(path, base)
 
 
-def test_a_unit_that_pins_has_no_applier_yet(aspire, monkeypatch):
-    path, base, found = aspire
-    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran restore"))
-    messagepack = target(f"locked:{APPHOST_LOCK}:MessagePack", "2.5.302", "2.5.303")
-    result = apply_unit(path, unit(*ASPIRE, messagepack), found, base)
+CONTROLPLANE = "src/ControlPlane/ControlPlane.csproj"
+CONTROLPLANE_TESTS = "src/ControlPlane.Tests/ControlPlane.Tests.csproj"
+CONTROLPLANE_LOCK = "src/ControlPlane/packages.lock.json"
+BCL_PACKAGE = "Microsoft.Bcl.Cryptography"
+BCL = [
+    target(f"locked:{lock}:{BCL_PACKAGE}", "10.0.2", "10.0.16")
+    for lock in (TESTS_LOCK, CONTROLPLANE_LOCK)
+]
+# The targets are pinned by project, by path: ControlPlane.Tests sorts first.
+BCL_IDS = [t["dependency"] for t in BCL]
+MESSAGEPACK = target(f"locked:{APPHOST_LOCK}:MessagePack", "2.5.302", "2.5.303")
+BCL_VERSION = '    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />\n'
 
-    assert result == Stopped(
-        NO_APPLIER_YET,
-        {
-            "detail": f"{messagepack['dependency']} would be pinned in {APPHOST}, which the "
-            "applier doesn't do yet",
-            "dependency": messagepack["dependency"],
-            "file": APPHOST,
-        },
+
+def pinned(*files):
+    """The files as dotnet add and restore wrote them after the SDK step (`raised/`)."""
+    return {file: (TRANSITIVE / "pinned" / file).read_bytes() for file in files}
+
+
+def add(project):
+    """dotnet add's command that pins Microsoft.Bcl.Cryptography in the project."""
+    return ("dotnet", "add", f"/src/{project}", "package", "Microsoft.Bcl.Cryptography")
+
+
+ADD = (*add(CONTROLPLANE), "--version", "10.0.16")
+ADD_TESTS = (*add(CONTROLPLANE_TESTS), "--version", "10.0.16")
+# What the two dotnet adds write after the SDK step, and the restore after them: the first adds
+# the central version too.
+PINNED = (
+    (pinned(PROPS, CONTROLPLANE_TESTS, TESTS_LOCK), None),
+    (pinned(CONTROLPLANE, CONTROLPLANE_LOCK), None),
+    ({}, None),
+)
+
+
+def with_pin(props):
+    """The central file with Bcl.Cryptography's version added in order, as dotnet add adds it."""
+    http = props.index('    <PackageVersion Include="Microsoft.Extensions.Http"')
+    return props[:http] + BCL_VERSION + props[http:]
+
+
+def test_a_transitive_package_with_a_fix(aspire, monkeypatch):
+    path, base, found = aspire
+    first = pinned(CONTROLPLANE_TESTS, TESTS_LOCK) | {
+        PROPS: with_pin((path / PROPS).read_text()).encode()
+    }
+    calls = fake_restore(monkeypatch, (first, None), *PINNED[1:])
+    result = apply_unit(path, unit(*BCL), found, base)
+
+    assert isinstance(result, Applied), result
+    assert result.derived == []
+    assert calls == [(DOTNET_IMAGE, "/src", nuget_apply.ENV, c) for c in (ADD_TESTS, ADD, RESTORE)]
+    assert changed_lines(path, base)[:1] == ["+" + BCL_VERSION.rstrip("\n")]
+    for project in (CONTROLPLANE, CONTROLPLANE_TESTS):
+        assert (path / project).read_bytes() == pinned(project)[project]
+    assert result.step["changed_files"] == sorted(
+        [PROPS, CONTROLPLANE, CONTROLPLANE_LOCK, CONTROLPLANE_TESTS, TESTS_LOCK]
     )
+
+
+@containers
+def test_the_real_dotnet_add_pins_the_package_in_both_projects(aspire):
+    path, base, found = aspire
+    props = (path / PROPS).read_text()
+    result = apply_unit(path, unit(*BCL), found, base)
+
+    assert isinstance(result, Applied), result
+    assert (path / PROPS).read_text() == with_pin(props)
+    for project in (CONTROLPLANE, CONTROLPLANE_TESTS):
+        assert (path / project).read_bytes() == pinned(project)[project]
+    for lock in (CONTROLPLANE_LOCK, TESTS_LOCK):
+        locked = json.loads((path / lock).read_text())["dependencies"]["net10.0"][BCL_PACKAGE]
+        assert (locked["type"], locked["requested"], locked["resolved"]) == (
+            "Direct",
+            "[10.0.16, )",
+            "10.0.16",
+        )
+    assert not git(path, "status", "--porcelain")
+
+
+def test_the_sdk_raise_already_fixed_it(aspire, monkeypatch):
+    path, base, found = aspire
+    calls = fake_restore(monkeypatch, FAILS_WITH_NU1109, RESTORED)
+    result = apply_unit(path, unit(*ASPIRE, MESSAGEPACK), found, base)
+
+    assert isinstance(result, Applied), result
+    assert [command for *_, command in calls] == [RESTORE, RESTORE]
+    assert result.derived == [ASPIRE_SDK_RAISE, FORCED_RAISE]
+
+
+def commit(path, edit):
+    """Commit an edit of the checkout's files, as the base of the unit."""
+    edit(path)
+    git(path, "commit", "--quiet", "--allow-empty", "-am", "edited")
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+def replace(file, old, new):
+    def edit(path):
+        (path / file).write_text((path / file).read_text().replace(old, new, 1))
+
+    return edit
+
+
+CPM = "    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n"
+HTTP_VERSION = '    <PackageVersion Include="Microsoft.Extensions.Http" '
+REFERENCE = '    <PackageReference Include="xunit" />\n'
+BCL_DECLARED = entry(f"nuget:{PROPS}:Microsoft.Bcl.Cryptography", PROPS, 28, current="10.0.2")
+
+
+@pytest.mark.parametrize(
+    "edit, declared, version, said",
+    [
+        (
+            replace(PROPS, CPM, ""),
+            [],
+            "10.0.16",
+            f"{PROPS} doesn't set ManagePackageVersionsCentrally",
+        ),
+        (
+            lambda path: git(path, "rm", "--quiet", PROPS),
+            "Directory.Build.props",
+            "10.0.16",
+            f"which no {PROPS} governs, so it isn't under central management",
+        ),
+        (
+            replace(PROPS, HTTP_VERSION, BCL_VERSION.replace("10.0.16", "10.0.2") + HTTP_VERSION),
+            [],
+            "10.0.16",
+            f"{PROPS} already gives Microsoft.Bcl.Cryptography a version",
+        ),
+        (
+            replace(
+                CONTROLPLANE_TESTS,
+                REFERENCE,
+                REFERENCE + '    <PackageReference Update="*" PrivateAssets="all" />\n',
+            ),
+            [],
+            "10.0.16",
+            "which may reference Microsoft.Bcl.Cryptography already",
+        ),
+        (
+            replace(PROPS, HTTP_VERSION, BCL_VERSION.replace("10.0.16", "10.0.2") + HTTP_VERSION),
+            [BCL_DECLARED],
+            "10.0.16",
+            f"is named by a declaration for {CONTROLPLANE_TESTS}, but {TESTS_LOCK} locks it as "
+            "Transitive",
+        ),
+        (
+            lambda path: None,
+            [],
+            "10.0.17",
+            f"Microsoft.Bcl.Cryptography is pinned at 10.0.16, 10.0.17 under {PROPS}",
+        ),
+    ],
+)
+def test_a_pin_the_applier_cant_add_has_no_applier_yet(
+    aspire, monkeypatch, edit, declared, version, said
+):
+    path, _, found = aspire
+    base = commit(path, edit)
+    if isinstance(declared, str):
+        # The versions the central file gave, declared in another file the projects import.
+        moved = {"file": declared, "line": 1}
+        found = [e if e["id"] == SDK else e | {"location": moved} for e in found]
+    else:
+        found = [*found, *declared]
+    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran dotnet"))
+    result = apply_unit(path, unit(BCL[0], BCL[1] | {"version": version}), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET, result
+    assert said in result.stopped["detail"]
+    assert result.stopped["dependency"] == BCL_IDS[0]
     assert untouched(path, base)
+
+
+def cut(lock, package, version=None):
+    """The lock file without the package, or with it resolved at another version."""
+    data = json.loads(lock)
+    packages = data["dependencies"]["net10.0"]
+    if version is None:
+        del packages[package]
+    else:
+        packages[package]["resolved"] = version
+    return json.dumps(data).encode()
+
+
+AFTER_SDK_STEP = [FAILS_WITH_NU1109, RESTORED]
+
+
+@pytest.mark.parametrize(
+    "runs, version, said, file",
+    [
+        (
+            [({}, "exit 1: error NU1101: Unable to find package")],
+            "10.0.16",
+            f"dotnet add {CONTROLPLANE_TESTS} package {BCL_PACKAGE} --version 10.0.16 failed: "
+            "exit 1: error NU1101: Unable to find package",
+            CONTROLPLANE_TESTS,
+        ),
+        (
+            [*PINNED[:2], ({}, "exit 1: boom")],
+            "10.0.16",
+            "dotnet restore AzureEgressProxy.slnx failed: exit 1: boom",
+            CONTROLPLANE_TESTS,
+        ),
+        (
+            [],
+            "v10.0.16",
+            f"'{BCL_PACKAGE}' at 'v10.0.16' isn't a package and version the applier pins",
+            CONTROLPLANE_TESTS,
+        ),
+        (
+            [
+                *AFTER_SDK_STEP[:1],
+                (RESTORED[0] | {TESTS_LOCK: cut(RAISED[TESTS_LOCK], BCL_PACKAGE)}, None),
+            ],
+            "10.0.16",
+            f"{TESTS_LOCK} no longer locks {BCL_PACKAGE}",
+            TESTS_LOCK,
+        ),
+        (
+            [
+                *AFTER_SDK_STEP[:1],
+                (RESTORED[0] | {TESTS_LOCK: cut(RAISED[TESTS_LOCK], BCL_PACKAGE, "11.0.0")}, None),
+            ],
+            "10.0.16",
+            f"locks {BCL_PACKAGE} at 11.0.0, which can't be compared to its target 10.0.16 in one "
+            "major",
+            TESTS_LOCK,
+        ),
+    ],
+)
+def test_a_pin_that_fails_fails_the_unit_and_changes_nothing(
+    aspire, monkeypatch, runs, version, said, file
+):
+    path, base, found = aspire
+    calls = fake_restore(monkeypatch, *runs)
+    targets = [t | {"version": version} for t in BCL]
+    sdk_step = [*ASPIRE] if runs[:1] == AFTER_SDK_STEP[:1] else []
+    result = apply_unit(path, unit(*sdk_step, *targets), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED, result
+    assert said in result.stopped["detail"]
+    assert (result.stopped["dependency"], result.stopped["file"]) == (BCL_IDS[0], file)
+    assert _valid(result.stopped, "stopped")
+    assert len(calls) == len(runs)
+    assert untouched(path, base)
+
+
+def test_a_package_that_doesnt_look_like_one_never_reaches_dotnet_add(tmp_path, monkeypatch):
+    lock = "src/P/packages.lock.json"
+    (tmp_path / "src/P").mkdir(parents=True)
+    package = {"type": "Transitive", "resolved": "1.0.0"}
+    data = {"version": 2, "dependencies": {"net10.0": {"--source=x": package}}}
+    (tmp_path / lock).write_text(json.dumps(data))
+    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran dotnet"))
+    pin = PinTarget(
+        f"locked:{lock}:--source=x", "--source=x", "1.0.1", lock, "src/P/P.csproj", PROPS
+    )
+
+    with pytest.raises(nuget_apply.Failed, match="isn't a package and version the applier pins"):
+        nuget_apply.pin(tmp_path, Plan((), (), (pin,)))
 
 
 def test_lock_drift_is_reached_by_restore(aspire, monkeypatch):
@@ -1213,15 +1461,30 @@ def test_a_locked_target_of_no_nuget_lock_file_has_no_declaration_line(
 
 
 def test_the_check_accepts_what_the_applier_made(aspire, monkeypatch):
+    """The unit nuget-root: the SDK raise, the central raise it forces, MessagePack, which it
+    lifts past its plan, and the pin of Microsoft.Bcl.Cryptography in two projects."""
     path, base, found = aspire
-    fake_restore(monkeypatch, FAILS_WITH_NU1109, RESTORED)
-    applied = apply_unit(path, unit(*ASPIRE), found, base)
+    targets = [*ASPIRE, MESSAGEPACK, *BCL]
+    calls = fake_restore(monkeypatch, *AFTER_SDK_STEP, *PINNED)
+    applied = apply_unit(path, unit(*targets), found, base)
     assert isinstance(applied, Applied), applied
+    assert [command for *_, command in calls] == [RESTORE, RESTORE, ADD_TESTS, ADD, RESTORE]
+    assert (path / PROPS).read_bytes() == pinned(PROPS)[PROPS]
 
     monkeypatch.setattr(renovate, "run", nuget_extract)
-    result = check(path, base, ASPIRE, None)
+    result = check(path, base, targets, None)
     assert result["result"] == "passed", result["failures"]
     assert result["derived_targets"] == applied.derived
+    assert result["pins"] == [
+        {
+            "dependency": f"nuget:{PROPS}:{BCL_PACKAGE}",
+            "version": "10.0.16",
+            "projects": [CONTROLPLANE_TESTS, CONTROLPLANE],
+            "central": PROPS,
+        }
+    ]
+    assert [r["dependency"] for r in result["raised_targets"]] == [MESSAGEPACK["dependency"]]
+    assert result["needs_review"]
 
 
 def test_a_failure_with_a_line_target_and_an_sdk_raise_names_the_sdk_raise(aspire, monkeypatch):
