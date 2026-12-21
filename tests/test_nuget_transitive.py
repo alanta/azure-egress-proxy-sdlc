@@ -498,15 +498,9 @@ def test_a_minimum_that_cant_be_ordered_is_unknown_not_skipped():
 @pytest.mark.parametrize(
     ("frameworks", "reason"),
     [
-        ([], "it has no frameworks"),
-        ({"net10.0": []}, "net10.0 isn't a set of packages"),
-        ({"net10.0": {"A": {}}}, "A in net10.0 has no type"),
-        ({"net10.0": {"A": {"type": "Direct", "resolved": 1}}}, "has a version that isn't text"),
-        (
-            {"net10.0": {"A": {"type": "Direct", "dependencies": {"B": [1]}}}},
-            "A in net10.0 has dependencies that aren't versions",
-        ),
-        ({"net10.0": {"A": {"type": "Direct"}, "a": {"type": "Direct"}}}, "locks a twice"),
+        # nuget_lock's shape, and the plan's own rules on top of it.
+        ({"net10.0": {"A": {}}}, "A in net10.0 has no type or version"),
+        ({}, "it has no frameworks"),
         ({"net10.0/linux-x64": {}}, "it has a section for a runtime, net10.0/linux-x64"),
     ],
 )

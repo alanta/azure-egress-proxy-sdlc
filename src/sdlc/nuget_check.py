@@ -21,10 +21,11 @@ the change was built on, read with git, and never from the applier's list.
 - The pins of the targets the plan leaves to pin, in the one shape a pin has under central
   management: per package and central file, the change adds one `PackageVersion` to that file
   at the targets' version, the one version the file gives the package, and one
-  `PackageReference` without a version to each of one or more of the targets' projects, the
-  one reference the project gives it (`CentralPin`). Both are read with msbuild's own reader
-  too, as Renovate reports a version it can't parse as none. The lock entries of those
-  projects may then lock the package as Direct.
+  plain `PackageReference` to each of one or more of the targets' projects: the one item of
+  the project that names the package, which only includes it, in an unconditional group
+  (`CentralPin`). Renovate's report and msbuild's own reader must both read each so, as
+  Renovate reports a version it can't parse as none. The lock entries of those projects may
+  then lock the package as Direct.
 - A locked target held to another version than its plan, above it in the planned version's
   major (`Raised`). *Superseded* (#37): the unit moves the declaration that governs the
   package in the target's lock file, as a target or a forced raise, and every declaration that
@@ -360,11 +361,12 @@ def _above(planned: str, version: str) -> bool:
 def _pins(change: _Change, planned: tuple[PinTarget, ...]) -> tuple[CentralPin, ...]:
     """The pins the change adds for the targets the plan leaves to pin, by package and the
     central file that governs them: the one `PackageVersion` it adds there, at the targets' one
-    version, which the file then gives the package alone, and the one `PackageReference`
-    without a version it adds to each of one or more of their projects, which the project then
-    gives the package alone. Both are read again with msbuild's own reader, as Renovate reports
-    a version it can't parse, such as a range or a property, as none. Nothing else is a pin; a
-    target without a central file is never pinned."""
+    version, which the file then gives the package alone (`msbuild.package_versions`); and the
+    plain `PackageReference` it adds to each of one or more of their projects, which Renovate
+    reads without a version and msbuild's own reader as the one item of the project that names
+    the package, which only includes it (`msbuild.pin_reference`): Renovate reports a version
+    it can't parse, such as a range or a property, as none. Nothing else is a pin; a target
+    without a central file is never pinned."""
     groups: dict[tuple[str, str], list[PinTarget]] = {}
     for pin in planned:
         if pin.central is not None:
@@ -379,8 +381,14 @@ def _pins(change: _Change, planned: tuple[PinTarget, ...]) -> tuple[CentralPin, 
         versions = sorted({p.version for p in group})
         named = {d: e for d, e in added.items() if e.name.casefold() == package}
         declared = [d for d, e in named.items() if e.file == central and [_value(e)] == versions]
+        # Renovate and MSBuild's own reader must both read a reference without a version.
         references = sorted(
-            (e.file, d) for d, e in named.items() if e.file in {p.project for p in group}
+            (e.file, d)
+            for d, e in named.items()
+            if e.file in {p.project for p in group}
+            and _value(e) is None
+            and not e.facts.get("currentDigest")
+            and _pin_reference(change, e.file, package)
         )
         projects = tuple(file for file, _ in references)
         if (
@@ -388,7 +396,6 @@ def _pins(change: _Change, planned: tuple[PinTarget, ...]) -> tuple[CentralPin, 
             or len(declared) != 1
             or not projects
             or _versions_at(change.checkout, central, package, change.head) != versions
-            or not all(_versionless(change, project, package) for project in projects)
         ):
             continue
         pinned = tuple(p.dependency for p in group if p.project in projects)
@@ -480,13 +487,12 @@ def _versions_at(checkout: Path, file: str, package: str, commit: str) -> object
         return "unreadable"
 
 
-def _versionless(change: _Change, project: str, package: str) -> bool:
-    """Whether the project gives the package one `PackageReference` at the change's head, which
-    includes it without a version (`msbuild.package_references`). Not when it can't be read
-    safely."""
+def _pin_reference(change: _Change, project: str, package: str) -> bool:
+    """Whether the project references the package once at the change's head, as a pin does
+    (`msbuild.pin_reference`). Not when it can't be read safely."""
     try:
         text = git_blob(change.checkout, f"{change.head}:{project}")
-        return msbuild.package_references(text, package) == [("Include", [])]
+        return msbuild.pin_reference(text, package)
     except (SubjectError, msbuild.NotAProject):
         return False
 

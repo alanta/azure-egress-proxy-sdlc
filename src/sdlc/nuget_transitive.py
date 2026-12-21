@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from sdlc import msbuild, semver
+from sdlc import msbuild, nuget_lock, semver
 
 LOCKED = "locked:"
 NUGET = "nuget:"
@@ -205,8 +205,8 @@ def _plan_lock(
                 dependency=target.dependency,
             )
     central, governing = _governing(project, wanted, base)
-    named = {d.name.lower() for d in governing}
-    drift = [t for t in wanted if t.package.lower() in named]
+    named = {d.name.casefold() for d in governing}
+    drift = [t for t in wanted if t.package.casefold() in named]
     for target in drift:
         types = {entry.type for entry in lock.entries(target.package)}
         if not types <= GOVERNED_TYPES:
@@ -219,16 +219,16 @@ def _plan_lock(
     plain = [sdk for sdk in sdks if not sdk.imported]
     version = plain[0].version if len(plain) == len(sdks) == 1 else None
     sdk_set = lock.sdk_set(named, version)
-    setting = [t for t in wanted if t.package.lower() in sdk_set]
+    setting = [t for t in wanted if t.package.casefold() in sdk_set]
     pins = [
         PinTarget(t.dependency, t.package, t.version, path, project, central)
         for t in wanted
-        if t.package.lower() not in named | sdk_set
+        if t.package.casefold() not in named | sdk_set
     ]
     governed = [
         DriftTarget(
             t.dependency,
-            tuple(d.dependency for d in governing if d.name.lower() == t.package.lower()),
+            tuple(d.dependency for d in governing if d.name.casefold() == t.package.casefold()),
         )
         for t in drift
     ]
@@ -305,14 +305,14 @@ def _governing(
         for directory in PurePosixPath(project).parents
         for name in BUILD_FILES
     }
-    packages = {t.package.lower(): t.dependency for t in wanted}
+    packages = {t.package.casefold(): t.dependency for t in wanted}
     for d in base.declared:
-        hidden = d.file not in naming and d.file.lower().endswith((".props", ".targets"))
-        if hidden and d.name.lower() in packages:
+        hidden = d.file not in naming and d.file.casefold().endswith((".props", ".targets"))
+        if hidden and d.name.casefold() in packages:
             raise Undecidable(
-                f"{packages[d.name.lower()]} is named by a declaration in {d.file}, which "
+                f"{packages[d.name.casefold()]} is named by a declaration in {d.file}, which "
                 f"{project} may import, so what governs it can't be told",
-                dependency=packages[d.name.lower()],
+                dependency=packages[d.name.casefold()],
             )
     return central, [d for d in base.declared if d.file in naming]
 
@@ -373,7 +373,9 @@ def _setting_sdk(
     lines = [
         (d, line)
         for d in base.declared
-        if d.file == project and d.name.lower() == name.lower() and (line := d.line) is not None
+        if d.file == project
+        and d.name.casefold() == name.casefold()
+        and (line := d.line) is not None
     ]
     if len(lines) != 1:
         raise Undecidable(
@@ -397,29 +399,26 @@ def _setting_sdk(
     return declaration, line
 
 
-@dataclass(frozen=True)
-class _Entry:
-    """A package as one framework of a lock file locks it."""
-
-    name: str
-    type: str
-    resolved: str | None
-    dependencies: dict[str, str]  # by the lowercased name, the version or range it records
-
-
 class _Lock:
-    """A packages.lock.json, read by framework. Raises ValueError when its shape is wrong, or
-    when it has a section for a runtime, which "every framework" doesn't account for."""
+    """A packages.lock.json, read by framework (`nuget_lock`), as the plan takes it. Raises
+    ValueError when its shape is wrong, when it has no framework, or when it has a section for a
+    runtime, which "every framework" doesn't account for."""
 
     def __init__(self, data: Any) -> None:
-        self.frameworks = _frameworks(data)
+        read = nuget_lock.frameworks(data)
+        if not read:
+            raise ValueError("it has no frameworks")
+        for framework in read:
+            if "/" in framework:
+                raise ValueError(f"it has a section for a runtime, {framework}")
+        self.frameworks = list(read.values())
 
-    def entries(self, name: str) -> list[_Entry]:
+    def entries(self, name: str) -> list[nuget_lock.Locked]:
         """How each framework locks the package; empty when none does."""
-        return [p[name.lower()] for p in self.frameworks if name.lower() in p]
+        return [p[name.casefold()] for p in self.frameworks if name.casefold() in p]
 
     def sdk_set(self, named: set[str], version: str | None) -> set[str]:
-        """The lowercased names of the packages an SDK at `version` sets: those locked as
+        """The casefolded names of the packages an SDK at `version` sets: those locked as
         Direct in every framework that no declaration names, then, until none is added, each
         locked at that version (at any version, without one) that only packages it sets
         depend on."""
@@ -427,7 +426,7 @@ class _Lock:
         for packages in self.frameworks:
             for entry in packages.values():
                 for needed in entry.dependencies:
-                    dependents.setdefault(needed, set()).add(entry.name.lower())
+                    dependents.setdefault(needed, set()).add(entry.name.casefold())
         found = self._undeclared_direct(named)
         names = {name for packages in self.frameworks for name in packages} - named
         while more := {
@@ -452,38 +451,10 @@ class _Lock:
         )
 
     def _undeclared_direct(self, named: set[str]) -> set[str]:
-        """The lowercased names of the packages locked as Direct in every framework that no
+        """The casefolded names of the packages locked as Direct in every framework that no
         declaration names."""
         direct = ({n for n, e in p.items() if e.type == "Direct"} for p in self.frameworks)
         return set.intersection(*direct) - named
-
-
-def _frameworks(data: Any) -> list[dict[str, _Entry]]:
-    """Each framework's packages by their lowercased name. Raises ValueError."""
-    frameworks = data.get("dependencies") if isinstance(data, dict) else None
-    if not isinstance(frameworks, dict) or not frameworks:
-        raise ValueError("it has no frameworks")
-    read = []
-    for framework, packages in frameworks.items():
-        if "/" in framework:
-            raise ValueError(f"it has a section for a runtime, {framework}")
-        if not isinstance(packages, dict):
-            raise ValueError(f"{framework} isn't a set of packages")
-        entries: dict[str, _Entry] = {}
-        for name, entry in packages.items():
-            if not isinstance(entry, dict) or not isinstance(entry.get("type"), str):
-                raise ValueError(f"{name} in {framework} has no type")
-            resolved, needs = entry.get("resolved"), entry.get("dependencies", {})
-            if resolved is not None and not isinstance(resolved, str):
-                raise ValueError(f"{name} in {framework} has a version that isn't text")
-            if not isinstance(needs, dict) or not all(isinstance(v, str) for v in needs.values()):
-                raise ValueError(f"{name} in {framework} has dependencies that aren't versions")
-            if name.lower() in entries:
-                raise ValueError(f"{framework} locks {name} twice")
-            lowered = {k.lower(): v for k, v in needs.items()}
-            entries[name.lower()] = _Entry(name, entry["type"], resolved, lowered)
-        read.append(entries)
-    return read
 
 
 def required_minimum(lock: Any, package: str) -> tuple[str, str] | None:
@@ -494,7 +465,7 @@ def required_minimum(lock: Any, package: str) -> tuple[str, str] | None:
     found = []
     for packages in _Lock(lock).frameworks:
         for entry in packages.values():
-            recorded = entry.dependencies.get(package.lower())
+            recorded = entry.dependencies.get(package.casefold())
             if recorded is None:
                 continue
             ranged = RANGE.fullmatch(recorded.strip())

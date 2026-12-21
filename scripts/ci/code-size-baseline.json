@@ -21,7 +21,7 @@
   },
   "src/sdlc/check.py": {
     "size": 1659,
-    "why": "existing before the budget; not yet reviewed; shrank as reading a lock file moved to nuget_lock"
+    "why": "existing before the budget; not yet reviewed; holds the whole check every change must pass, in one place: the inventories of both commits, the comparison and its rules for every ecosystem, the diff policy and the go.mod reading it needs"
   },
   "src/sdlc/check.py::_raised": {
     "size": 75,

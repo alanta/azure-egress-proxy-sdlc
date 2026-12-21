@@ -93,18 +93,56 @@ def test_a_central_file_that_cant_be_read_safely_is_refused():
         msbuild.package_versions(b'<!DOCTYPE p [<!ENTITY v "1">]>\n<Project />', "A")
 
 
-def test_a_package_reference_gives_its_versions_and_how_it_names_the_package():
+def project(*references: str, group: str = "<ItemGroup>") -> bytes:
+    lines = "\n".join(f"    {r}" for r in references)
+    return f"<Project>\n  {group}\n{lines}\n  </ItemGroup>\n</Project>\n".encode()
+
+
+def test_a_plain_reference_that_includes_the_package_alone_is_a_pin():
+    assert msbuild.pin_reference(project('<PackageReference Include="A" />'), "a")
+    assert msbuild.pin_reference(
+        project('<PackageReference Include="A" />', '<X Include="A" />'), "A"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        project('<PackageReference Include="A" Version="1.0" />'),
+        project('<PackageReference Include="A" versionOverride="[1.0,2.0)" />'),
+        project('<PackageReference Include="A"><version>1.0</version></PackageReference>'),
+        project('<PackageReference Include="A" PrivateAssets="all" />'),
+        project('<packagereference Include="A" />', '<PackageReference Include="A" />'),
+        project(
+            '<PackageReference Include="B;a" VersionOverride="2.0" />',
+            '<PackageReference Include="A" />',
+        ),
+        project(
+            '<PackageReference include="A" />', '<PackageReference UPDATE="A" Version="2.0" />'
+        ),
+        project('<PackageReference Include="A" />', '<PackageReference Remove="A" />'),
+        project('<PackageReference Include="A;B" />'),
+        project('<PackageReference Include="A" />', group='<ItemGroup Condition="false">'),
+        b'<Project><Target Name="T"><ItemGroup><PackageReference Include="A" />'
+        b"</ItemGroup></Target></Project>",
+        b'<Other><ItemGroup><PackageReference Include="A" /></ItemGroup></Other>',
+        project(),
+    ],
+)
+def test_anything_else_isnt_a_pin(text):
+    assert not msbuild.pin_reference(text, "A")
+
+
+def test_a_pin_reference_that_cant_be_read_safely_is_refused():
+    with pytest.raises(msbuild.NotAProject, match="a DTD"):
+        msbuild.pin_reference(b'<!DOCTYPE p [<!ENTITY v "1">]>\n<Project />', "A")
+
+
+def test_a_package_version_reads_names_without_case_and_in_lists():
     text = (
         b"<Project><ItemGroup>\n"
-        b'  <PackageReference Include="A" />\n'
-        b'  <PackageReference Include="a" VersionOverride="[1.0,2.0)" />\n'
-        b'  <PackageReference Update="A"><Version>$(AVersion)</Version></PackageReference>\n'
-        b'  <PackageVersion Include="A" Version="9.9.9" />\n'
-        b'  <PackageReference Include="B" Version="1.0.0" />\n'
+        b'  <packageversion include="B;a" version="1.0.0" />\n'
+        b'  <PackageVersion Remove="A" />\n'
         b"</ItemGroup></Project>"
     )
-    assert msbuild.package_references(text, "A") == [
-        ("Include", []),
-        ("Include", ["[1.0,2.0)"]),
-        ("Update", ["$(AVersion)"]),
-    ]
+    assert msbuild.package_versions(text, "A") == ["1.0.0", ""]

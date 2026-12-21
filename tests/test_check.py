@@ -2844,7 +2844,28 @@ def test_a_pin_in_a_project_whose_lock_file_doesnt_name_the_target_fails_as_adde
                     f'<PackageReference Include="{BCL}" />\n<PackageReference Include="{BCL}" />',
                 )
             },
-            BCL_PIN,
+            f"nuget:{CONTROL_PLANE}:{BCL}",
+        ),
+        # A second item that names it, which Renovate doesn't report: in another case, in a list.
+        (
+            {
+                CONTROL_PLANE: bcl_reference(
+                    CONTROL_PLANE,
+                    f'<PackageReference Include="{BCL}" />\n'
+                    f'<packagereference update="{BCL.upper()}" versionOverride="[10.0.16,11)" />',
+                )
+            },
+            f"nuget:{CONTROL_PLANE}:{BCL}",
+        ),
+        (
+            {
+                CONTROL_PLANE: bcl_reference(
+                    CONTROL_PLANE,
+                    f'<PackageReference Include="{BCL}" />\n'
+                    f'<PackageReference Update="Other;{BCL}" VersionOverride="10.0.17" />',
+                )
+            },
+            f"nuget:{CONTROL_PLANE}:{BCL}",
         ),
         # A reference whose version Renovate can't parse: a property, a range.
         (
@@ -3010,11 +3031,25 @@ def test_a_locked_target_an_agent_step_raises_above_its_plan_fails(nuget_repo):
     assert "raised_targets" not in result
 
 
-def test_a_locked_target_whose_requirements_cant_be_read_is_unknown(nuget_repo):
+def with_a_runtime_section(text):
+    lock_data = json.loads(text)
+    lock_data["dependencies"]["net10.0/linux-x64"] = {}
+    return json.dumps(lock_data, indent=2)
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [
+        # A minimum that can't be ordered.
+        lambda text: text.replace('"MessagePack": "2.5.302"', '"MessagePack": "latest"', 1),
+        # A section for a runtime, which the plan's reading of a lock file refuses.
+        with_a_runtime_section,
+    ],
+)
+def test_a_locked_target_whose_requirements_cant_be_read_is_unknown(nuget_repo, unread):
+    """The check's inventory reads the lock file, but not the minimum it requires."""
     path, base = nuget_repo
-    lock_text = raised()[APPHOST_LOCK].replace(
-        '"MessagePack": "2.5.302"', '"MessagePack": "latest"', 1
-    )
+    lock_text = unread(raised()[APPHOST_LOCK])
     step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock_text}))
     result = check(path, base, MESSAGEPACK_TARGETS, None)
     failure = next(f for f in result["failures"] if f.get("dependency") == MESSAGEPACK)
@@ -3248,3 +3283,22 @@ def test_a_lock_drift_target_restore_reaches_at_its_plan_passes(drifted, declare
     result = check(path, base, targets, None)
     assert result["result"] == "passed", result["failures"]
     assert "raised_targets" not in result
+
+
+def test_a_pin_reference_renovate_reads_a_version_for_fails_as_added(nuget_repo, monkeypatch):
+    """Renovate and MSBuild's own reader must agree that the reference has no version."""
+
+    def versioned(checkout, **kwargs):
+        report = nuget_extract(checkout, **kwargs)
+        for package_file in report["repositories"]["local"]["packageFiles"]["nuget"]:
+            for dep in package_file["deps"] if package_file["packageFile"] == CONTROL_PLANE else []:
+                if dep["depName"] == BCL:
+                    dep["currentValue"] = "10.0.16"
+        return report
+
+    monkeypatch.setattr(renovate, "run", versioned)
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
+    assert (DECLARATION_ADDED, f"nuget:{CONTROL_PLANE}:{BCL}") in ids(result)
+    assert result["pins"][0]["projects"] == [TESTS]
