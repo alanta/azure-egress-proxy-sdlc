@@ -20,8 +20,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/check.py": {
-    "size": 1697,
-    "why": "existing before the budget; not yet reviewed; grew by describing the NuGet pins and locked targets held above their plan that the check accepts (transitive-nuget, task 3.2)"
+    "size": 1659,
+    "why": "existing before the budget; not yet reviewed; shrank as reading a lock file moved to nuget_lock"
   },
   "src/sdlc/check.py::_raised": {
     "size": 75,

@@ -130,6 +130,27 @@ def package_versions(text: bytes, package: str) -> list[str]:
     return found
 
 
+def package_references(text: bytes, package: str) -> list[tuple[str, list[str]]]:
+    """Each `PackageReference` item that includes or updates the package, in a project file:
+    the attribute that names it (`Include` or `Update`), and each version it gives, as a
+    `Version` or `VersionOverride` attribute or child. NuGet's package names compare without
+    case. Raises NotAProject when the text can't be read safely."""
+    root = _parse(text).root
+    if root is None:
+        raise NotAProject("not parsed")
+    found = []
+    for element in root.iter():
+        if _local(element.tag) != "PackageReference":
+            continue
+        for key in ("Include", "Update"):
+            if element.get(key, "").strip().lower() != package.lower():
+                continue
+            versions = [element.get(v, "").strip() for v in VERSIONS if v in element.attrib]
+            versions += [(c.text or "").strip() for c in element if _local(c.tag) in VERSIONS]
+            found.append((key, versions))
+    return found
+
+
 def changed_beyond(base: bytes, new: bytes, lines: Mapping[int, Iterable[tuple[str, str]]]) -> bool:
     """Whether the project changed beyond its references, its plain properties, and its
     targets' versions (`lines`: by the base's line a target is recorded on, each current

@@ -91,3 +91,20 @@ def test_a_package_version_may_be_a_child_an_update_or_given_twice():
 def test_a_central_file_that_cant_be_read_safely_is_refused():
     with pytest.raises(msbuild.NotAProject, match="a DTD"):
         msbuild.package_versions(b'<!DOCTYPE p [<!ENTITY v "1">]>\n<Project />', "A")
+
+
+def test_a_package_reference_gives_its_versions_and_how_it_names_the_package():
+    text = (
+        b"<Project><ItemGroup>\n"
+        b'  <PackageReference Include="A" />\n'
+        b'  <PackageReference Include="a" VersionOverride="[1.0,2.0)" />\n'
+        b'  <PackageReference Update="A"><Version>$(AVersion)</Version></PackageReference>\n'
+        b'  <PackageVersion Include="A" Version="9.9.9" />\n'
+        b'  <PackageReference Include="B" Version="1.0.0" />\n'
+        b"</ItemGroup></Project>"
+    )
+    assert msbuild.package_references(text, "A") == [
+        ("Include", []),
+        ("Include", ["[1.0,2.0)"]),
+        ("Update", ["$(AVersion)"]),
+    ]

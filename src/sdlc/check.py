@@ -104,6 +104,7 @@ from sdlc import (
     gomodver,
     gover,
     nuget_check,
+    nuget_lock,
     provenance,
     pseudo,
     renovate,
@@ -111,6 +112,7 @@ from sdlc import (
     shown,
 )
 from sdlc.coverage import tracked_files
+from sdlc.nuget_lock import TRANSITIVE_TYPES, Pin
 from sdlc.prepare_record import is_guarded, is_review_path, move_reasons
 from sdlc.subject import SubjectError, _git
 
@@ -129,10 +131,6 @@ GO_SUM = "go.sum"
 # Files the go command reads that the check doesn't: a change to them is unknown.
 UNREAD_GO_FILES = ("go.work", "go.work.sum")
 VENDOR = "vendor"
-# The lock-file types of packages NuGet resolves for a project, rather than ones it asks for.
-TRANSITIVE_TYPES = ("Transitive", "CentralTransitive")
-# What a lock file records about a package besides its type and version.
-LOCK_DETAILS = ("requested", "contentHash", "dependencies")
 # Renovate's gomod dependency types of go.mod's version directives, by the directive's name.
 DIRECTIVES = {"golang": "go", "toolchain": "toolchain"}
 # go.mod's version directives, which Go's tooling raises when an updated module needs a newer Go.
@@ -170,15 +168,6 @@ class Unavailable(Exception):
 DECLARED = "declared"
 LOCKED = "locked"
 SUMMED = "summed"
-
-
-class Pin(NamedTuple):
-    """How a lock file locks a package for one framework."""
-
-    framework: str
-    type: str
-    resolved: str
-    details: str  # LOCK_DETAILS as canonical JSON
 
 
 @dataclass(frozen=True)
@@ -953,25 +942,15 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     """Every package of every NuGet lock file among the tracked files, as
     `locked:<lock file>:<name>`.
 
-    Read as JSON, without restoring anything. A lock file that can't be read, or isn't shaped
-    as NuGet writes it, makes the inventory unavailable rather than empty.
+    Read as JSON, without restoring anything (`nuget_lock`). A lock file that can't be read, or
+    isn't shaped as NuGet writes it, makes the inventory unavailable rather than empty.
     """
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == LOCK_FILE):
-        packages: dict[str, tuple[str, list[Pin]]] = {}
-        for framework, name, package in _lock_packages(checkout, file):
-            kind = package.get("type")
-            if kind == "Project":
-                continue  # one of the subject's own projects, which has no version
-            resolved = package.get("resolved")
-            if not isinstance(kind, str) or not isinstance(resolved, str) or not resolved:
-                raise Unavailable(f"{file}: {name} for {framework} has no type or version")
-            details = json.dumps({k: package.get(k) for k in LOCK_DETAILS}, sort_keys=True)
-            # NuGet ids aren't case-sensitive.
-            pins = packages.setdefault(name.casefold(), (name, []))[1]
-            if any(pin.framework == framework for pin in pins):
-                raise Unavailable(f"{file}: {name} is locked twice for {framework}")
-            pins.append(Pin(framework, kind, resolved, details))
+        try:
+            packages = nuget_lock.packages(file, _read(checkout, file))
+        except ValueError as error:
+            raise Unavailable(str(error)) from error
         for name, pins in packages.values():
             found[f"locked:{file}:{name}"] = Entry(
                 "nuget",
@@ -1019,23 +998,6 @@ def _read(checkout: Path, file: str) -> str:
         return path.read_bytes().decode("utf-8")
     except (OSError, ValueError) as error:
         raise Unavailable(f"{file} can't be read: {error}") from error
-
-
-def _lock_packages(checkout: Path, file: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
-    try:
-        lock = json.loads(_read(checkout, file))
-    except ValueError as error:
-        raise Unavailable(f"{file} can't be read: {error}") from error
-    frameworks = lock.get("dependencies") if isinstance(lock, dict) else None
-    if not isinstance(frameworks, dict):
-        raise Unavailable(f"{file} has no dependencies by framework")
-    for framework, packages in frameworks.items():
-        if not isinstance(packages, dict):
-            raise Unavailable(f"{file}: {framework} isn't a list of packages")
-        for name, package in packages.items():
-            if not isinstance(package, dict):
-                raise Unavailable(f"{file}: {name} for {framework} isn't a package")
-            yield framework, name, package
 
 
 def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
