@@ -103,7 +103,7 @@ from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
 from sdlc.shown import Known
 from sdlc.shown import name as _name
-from sdlc.subject import SAFE, SubjectError, _git, git_env
+from sdlc.subject import SAFE, SubjectError, _git, git_blob, git_env
 from sdlc.verify_policy import NO_POLICY, VerifyPolicy
 
 MODEL = "claude-sonnet-5-5"
@@ -1021,10 +1021,10 @@ def _project_beyond(
     if path not in base:
         return True
     try:
-        new = _blob(checkout, sides.blob(path))
+        new = git_blob(checkout, sides.blob(path))
     except SubjectError:
         return True  # removed
-    return msbuild.changed_beyond(_blob(checkout, base[path][1]), new, lines.get(path) or {})
+    return msbuild.changed_beyond(git_blob(checkout, base[path][1]), new, lines.get(path) or {})
 
 
 def _adds_testing(
@@ -1037,7 +1037,7 @@ def _adds_testing(
     if not path.endswith(".go") or path.lower().endswith("_test.go") or mode == "000000":
         return False
     try:
-        new = _blob(checkout, sides.blob(path))
+        new = git_blob(checkout, sides.blob(path))
     except SubjectError:
         return True
     if not goimport.imports_testing(new):
@@ -1045,7 +1045,7 @@ def _adds_testing(
     if path not in base:
         return True
     try:
-        old = _blob(checkout, base[path][1])
+        old = git_blob(checkout, base[path][1])
     except SubjectError:
         return True
     return goimport.testing_import(old) is not True
@@ -1091,7 +1091,7 @@ def _held(checkout: Path, path: str, base: dict[str, tuple[str, str]]) -> bool:
         return False
     if path not in base or base[path][0] not in ("100644", "100755"):
         return False
-    return footprints.is_test_project(path, _blob(checkout, base[path][1]))
+    return footprints.is_test_project(path, git_blob(checkout, base[path][1]))
 
 
 def _guidance(
@@ -1353,7 +1353,7 @@ def _unchanged_rejected(
                 f"the agent left {_kind(mode, path)}, {_name(path, known)}, which isn't taken"
             )
         base_mode, oid = had
-        content = _blob(checkout, oid)
+        content = git_blob(checkout, oid)
         if base_mode == SYMLINK_MODE and stat.S_ISLNK(mode):
             same = os.fsencode(os.readlink(work / relative)) == content
         elif base_mode in ("100644", "100755") and stat.S_ISREG(mode):
@@ -1366,21 +1366,6 @@ def _unchanged_rejected(
             )
         kept[path] = (base_mode, content)
     return kept
-
-
-def _blob(checkout: Path, oid: str) -> bytes:
-    """A blob of the base, as bytes, read from the host's checkout: never from the workspace's
-    own .git, which is the agent's."""
-    result = subprocess.run(  # noqa: S603 - fixed git command, the object id is data
-        ["git", *SAFE, "cat-file", "blob", oid],  # noqa: S607 - git from PATH
-        cwd=checkout,
-        env=git_env(),
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise SubjectError(f"git cat-file failed for {oid}")
-    return result.stdout
 
 
 def _read(path: Path, name: str, known: "Known") -> bytes:

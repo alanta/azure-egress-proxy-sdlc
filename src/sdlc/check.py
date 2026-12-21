@@ -5,12 +5,17 @@ the scan's inventory stage on the change and on the commit it was built on, each
 snapshot of its commit: Renovate in extract mode, which reads every declaration and asks no
 registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only when:
 
-- every target of the unit is at its version, in the declaration the scan recorded;
+- every target of the unit is at its version, in the declaration the scan recorded. A NuGet
+  target only a lock file names is there when every framework resolves it at that version,
+  locked the same way, or as Direct where a pin references it; or, from the applier's step,
+  above it in the same major, where a package of the lock file requires it or its
+  declaration's move supersedes it (`nuget_check`): such a target is listed;
 - every other declaration is exactly as it was, and so is every lock-file package NuGet resolves
   as Direct, hashes included. One that disappears is a change too, and so is a second
   declaration of the same name in a file; one that appears fails as added (below). A lock
-  file's entry for a NuGet target may follow it to its version, but not change how it is
-  locked;
+  file's entry for a NuGet target or derived target may follow it to its version, and so may
+  one an MSBuild SDK references implicitly follow the SDK's raise in its project's lock file,
+  but not change how it is locked;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -29,14 +34,21 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   follow it (`derive`). The check works them out itself, from its own base inventory and the
   raises it accepts, and never takes the applier's list; each counts as one of the unit's own
   declarations, so it isn't "another dependency" when it moves, and its line is a target line
-  for the diff policy. A raise that failed, such as the agent's, derives nothing.
+  for the diff policy. A raise that failed, such as the agent's, derives nothing. Likewise, a
+  unit's locked NuGet targets may need their project's MSBuild SDK raised, and that raise may
+  force a central version up, as restore's NU1109 makes the applier raise it: the check works
+  out both (`nuget_check`), and accepts a forced raise only from the applier's step, as it
+  accepts a go directive raise. Any other moved central version fails with the reason it isn't
+  forced. Both mark the change "needs review".
 
 A declaration the change adds, which the commit it was built on doesn't have, fails as added,
-so that an escalation can hold it. The change is compared with the commit it was built on, not
-with the scanned commit, so that only its own commits count: the units below it on the
-integration branch are theirs. The integration's own repair has no targets, and passes only
-when no declared dependency changed, `// indirect` requirements included, and no go.mod
-directive moved.
+so that an escalation can hold it, except the `PackageVersion` and `PackageReference`s that pin
+a NuGet target only a lock file names, in the shape `nuget_check` gives; each pin is listed and
+marks the change "needs review", as does a target a package requires above its plan. The
+change is compared with the commit it was built on, not with the scanned commit, so that only
+its own commits count: the units below it on the integration branch are theirs. The
+integration's own repair has no targets, and passes only when no declared dependency changed,
+`// indirect` requirements included, and no go.mod directive moved.
 
 While the derived targets can't be decided, because who raised the go directive is unknown or
 the raise is one `derive` can't follow, a move of a Go toolchain declaration is unknown, not
@@ -79,6 +91,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -86,18 +99,21 @@ from typing import Any, NamedTuple
 from packaging.version import InvalidVersion, Version
 
 from sdlc import (
-    branch,
     consistency,
     derive,
     gomodver,
     gover,
-    integration_branch,
+    nuget_check,
+    nuget_lock,
+    provenance,
     pseudo,
     renovate,
+    semver,
     shown,
 )
 from sdlc.coverage import tracked_files
-from sdlc.prepare_record import is_guarded, is_review_path
+from sdlc.nuget_lock import TRANSITIVE_TYPES, Pin
+from sdlc.prepare_record import is_guarded, is_review_path, move_reasons
 from sdlc.subject import SubjectError, _git
 
 PASSED = "passed"
@@ -115,16 +131,10 @@ GO_SUM = "go.sum"
 # Files the go command reads that the check doesn't: a change to them is unknown.
 UNREAD_GO_FILES = ("go.work", "go.work.sum")
 VENDOR = "vendor"
-# The lock-file types of packages NuGet resolves for a project, rather than ones it asks for.
-TRANSITIVE_TYPES = ("Transitive", "CentralTransitive")
-# What a lock file records about a package besides its type and version.
-LOCK_DETAILS = ("requested", "contentHash", "dependencies")
 # Renovate's gomod dependency types of go.mod's version directives, by the directive's name.
 DIRECTIVES = {"golang": "go", "toolchain": "toolchain"}
 # go.mod's version directives, which Go's tooling raises when an updated module needs a newer Go.
 VERSION_DIRECTIVES = tuple(DIRECTIVES.values())
-# A version as NuGet and Go write them: numbers, a pre-release and build metadata.
-SEMVER = re.compile(r"^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 # What Renovate reports about a declaration that says where or how it is written rather than
 # what it declares: its line moves when a line is added above it, and its text holds the
@@ -158,15 +168,6 @@ class Unavailable(Exception):
 DECLARED = "declared"
 LOCKED = "locked"
 SUMMED = "summed"
-
-
-class Pin(NamedTuple):
-    """How a lock file locks a package for one framework."""
-
-    framework: str
-    type: str
-    resolved: str
-    details: str  # LOCK_DETAILS as canonical JSON
 
 
 @dataclass(frozen=True)
@@ -314,34 +315,41 @@ def check(
         else:
             tooling = raised_by_tooling(checkout, base_commit, head_commit, moving)
         derived, undecided = derived_targets(before, after, targets, tooling)
+        nuget = nuget_check.moves(checkout, base_commit, head_commit, before, after, targets)
+        derived += nuget.derived
         compared, failures, moved, raises = compare(
-            before, after, targets, derived, integration=integration
+            before, after, targets, derived, integration=integration, nuget=nuget
         )
         if go_selection is not None and not integration:
             failures, raised = raised_targets(before, after, targets, failures, go_selection)
+        raised = sorted(raised + nuget.reached(failures), key=lambda r: r["dependency"])
+        pins = [pin.record for pin in nuget.pins]
         if undecided is not None:
             failures = _toolchain_unknown(failures, before, targets) + undecided
         failures += tooling
         target_lines = _target_lines(before, [*targets, *derived])
     except Unavailable as error:
         failures, moved = [{"kind": UNKNOWN, "detail": str(error)}], []
-        raised = []
+        raised, pins = [], []
         target_lines = {}
     review = review_paths(checkout, base_commit, head_commit, paths, target_lines)
     failures += [_unknown(f"{p} changed, and the check doesn't read it") for p in unread(paths)]
     failures = _described(checkout, base_commit, paths, failures)
+    beyond = {"raised_targets": raised, "pins": pins}  # what it moves beyond its plan
     checked = {
         "result": FAILED if failures else PASSED,
         "compared": compared,
         "failures": failures,
         "changed_paths": paths,
         "transitive_changes": moved,
-        "needs_review": bool(review or raises or raised),
+        "needs_review": bool(
+            review or raises or move_reasons({"derived_targets": derived, **beyond})
+        ),
         "review_paths": review,
         "directive_raises": raises,
         "derived_targets": derived,
     }
-    return checked | ({"raised_targets": raised} if raised else {})
+    return checked | {k: v for k, v in beyond.items() if v}
 
 
 def _described(
@@ -878,7 +886,7 @@ def parse_go_mod(checkout: Path, file: str) -> GoMod:
     A requirement is marked indirect by `// indirect` (or `// indirect; ...`, as the go command
     reads it). Every other line, in a block or not, is a directive with its words, comments
     left out."""
-    return parse_go_mod_text(_read(checkout, file), file)
+    return parse_go_mod_text(read_inside(checkout, file), file)
 
 
 def parse_go_mod_text(text: str, file: str) -> GoMod:
@@ -934,25 +942,15 @@ def lock_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     """Every package of every NuGet lock file among the tracked files, as
     `locked:<lock file>:<name>`.
 
-    Read as JSON, without restoring anything. A lock file that can't be read, or isn't shaped
-    as NuGet writes it, makes the inventory unavailable rather than empty.
+    Read as JSON, without restoring anything (`nuget_lock`). A lock file that can't be read, or
+    isn't shaped as NuGet writes it, makes the inventory unavailable rather than empty.
     """
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == LOCK_FILE):
-        packages: dict[str, tuple[str, list[Pin]]] = {}
-        for framework, name, package in _lock_packages(checkout, file):
-            kind = package.get("type")
-            if kind == "Project":
-                continue  # one of the subject's own projects, which has no version
-            resolved = package.get("resolved")
-            if not isinstance(kind, str) or not isinstance(resolved, str) or not resolved:
-                raise Unavailable(f"{file}: {name} for {framework} has no type or version")
-            details = json.dumps({k: package.get(k) for k in LOCK_DETAILS}, sort_keys=True)
-            # NuGet ids aren't case-sensitive.
-            pins = packages.setdefault(name.casefold(), (name, []))[1]
-            if any(pin.framework == framework for pin in pins):
-                raise Unavailable(f"{file}: {name} is locked twice for {framework}")
-            pins.append(Pin(framework, kind, resolved, details))
+        try:
+            packages = nuget_lock.packages(file, read_inside(checkout, file))
+        except ValueError as error:
+            raise Unavailable(str(error)) from error
         for name, pins in packages.values():
             found[f"locked:{file}:{name}"] = Entry(
                 "nuget",
@@ -972,7 +970,7 @@ def sum_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     found = {}
     for file in (f for f in files if PurePosixPath(f).name == GO_SUM):
         modules: dict[str, dict[str, str]] = {}
-        for number, line in enumerate(_read(checkout, file).splitlines(), 1):
+        for number, line in enumerate(read_inside(checkout, file).splitlines(), 1):
             words = line.split()
             if not words:
                 continue
@@ -989,7 +987,7 @@ def sum_entries(checkout: Path, files: list[str]) -> dict[str, Entry]:
     return found
 
 
-def _read(checkout: Path, file: str) -> str:
+def read_inside(checkout: Path, file: str) -> str:
     """A file of the checkout as text; never through a symlink, which could lead outside it."""
     path = checkout
     for part in PurePosixPath(file).parts:
@@ -1000,23 +998,6 @@ def _read(checkout: Path, file: str) -> str:
         return path.read_bytes().decode("utf-8")
     except (OSError, ValueError) as error:
         raise Unavailable(f"{file} can't be read: {error}") from error
-
-
-def _lock_packages(checkout: Path, file: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
-    try:
-        lock = json.loads(_read(checkout, file))
-    except ValueError as error:
-        raise Unavailable(f"{file} can't be read: {error}") from error
-    frameworks = lock.get("dependencies") if isinstance(lock, dict) else None
-    if not isinstance(frameworks, dict):
-        raise Unavailable(f"{file} has no dependencies by framework")
-    for framework, packages in frameworks.items():
-        if not isinstance(packages, dict):
-            raise Unavailable(f"{file}: {framework} isn't a list of packages")
-        for name, package in packages.items():
-            if not isinstance(package, dict):
-                raise Unavailable(f"{file}: {name} for {framework} isn't a package")
-            yield framework, name, package
 
 
 def drift(entries: dict[str, Entry]) -> frozenset[Drift]:
@@ -1066,16 +1047,22 @@ def compare(
     derived: list[dict[str, Any]] = (),
     *,
     integration: bool = False,
+    nuget: nuget_check.Moves | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The ids compared, every failure of the change against its base, the transitive changes
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
-    make (raised_by_tooling). Each `derived` target must be at its derived version. For the
-    integration's repair, which has no targets, a go.mod requirement `// indirect` is a
-    declared dependency like any other: none may change."""
+    make (raised_by_tooling). Each `derived` target must be at its derived version, and a lock
+    file's entries follow a NuGet one as they follow a target. `nuget` lets the packages an
+    MSBuild SDK references implicitly follow its raise, and says why a moved central version
+    isn't a raise the SDK forces. For the integration's repair, which has no targets, a go.mod
+    requirement `// indirect` is a declared dependency like any other: none may change."""
+    nuget = nuget or nuget_check.Moves()
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     for problem in sorted(branch.problems - base.problems):
         failures.append(_unknown(f"Renovate reports a problem on the change only: {problem}"))
+    if nuget.undecided is not None:
+        failures.append(_unknown(f"the MSBuild SDK raise can't be decided: {nuget.undecided}"))
 
     by_target: dict[str, dict[str, Any]] = {}
     for target in targets:
@@ -1085,8 +1072,6 @@ def compare(
             failures.append(_unknown(f"a target isn't a dependency and a version: {target!r}"))
             continue
         by_target[target["dependency"]] = target
-    # Lock files may follow a NuGet target: per name, its versions and the target's id.
-    follows: dict[str, dict[str, str]] = {}
     # A go.mod directive a target moves: its file and name.
     moving: set[tuple[str, str]] = set()
     for dep_id, target in by_target.items():
@@ -1106,22 +1091,25 @@ def compare(
                     f"not at {target.get('current')}"
                 )
             )
-        if before.origin == DECLARED and before.ecosystem == "nuget":
-            follows.setdefault(before.name.casefold(), {})[target["version"]] = dep_id
         if before.directive:
             moving.add((before.file, before.directive))
 
     directive_failures, raises = _go_mods(base, branch, moving)
     failures += directive_failures
     by_derived = {d["dependency"]: d for d in derived if d["dependency"] not in by_target}
+    follows = _lock_follows(base, [*by_target.values(), *by_derived.values()])
 
     compared = sorted(set(base.entries) | set(branch.entries))
     for dep_id in compared:
         before, after = base.entries.get(dep_id), branch.entries.get(dep_id)
         sides = [e for e in (before, after) if e is not None]
         if dep_id in by_target:
-            if before is not None:
-                failures += _target(dep_id, by_target[dep_id]["version"], before, after)
+            held = nuget.raised.get(dep_id)
+            version = held.version if held else by_target[dep_id]["version"]
+            if dep_id in nuget.refused:
+                failures.append(_refused(nuget.refused[dep_id], TARGET_NOT_REACHED))
+            elif before is not None:
+                failures += _target(dep_id, version, before, after, dep_id in nuget.direct)
         elif dep_id in by_derived and before is not None:
             failures += [
                 f | {"kind": DERIVED_NOT_REACHED}
@@ -1129,15 +1117,26 @@ def compare(
             ]
         elif before is not None and after is not None and before.facts == after.facts:
             continue
+        elif before is None and dep_id in nuget.added:
+            continue  # a pin's declaration
         elif any(e.directive for e in sides):
             continue  # go.mod's directives are compared as go.mod writes them (_go_mods)
         elif (
             before is not None
             and after is not None
             and after.locked
-            and after.name.casefold() in follows
+            and (
+                versions := follows.get(after.name.casefold(), {})
+                | nuget.following(after.file, after.name)
+            )
         ):
-            failures += _follow(dep_id, follows[after.name.casefold()], before, after)
+            followed = _follow(dep_id, versions, before, after)
+            # A version a derived target moves the entry to, not reached, is the derived
+            # target's failure.
+            failures += [
+                f | {"kind": DERIVED_NOT_REACHED} if f.get("dependency") in by_derived else f
+                for f in followed
+            ]
         elif before is None and after is not None and after.origin == DECLARED and "#" in dep_id:
             # The file already declares the package: a change, not a new dependency.
             failures.append(
@@ -1163,6 +1162,8 @@ def compare(
                     dep_id, f"{before.name} is gone from {before.file}; it was at {before.shown}"
                 )
             )
+        elif before is not None and after is not None and dep_id in nuget.refused:
+            failures.append(_refused(nuget.refused[dep_id]))
         elif before is not None and after is not None:
             failures.append(_other(dep_id, _changed(before, after)))
 
@@ -1177,6 +1178,24 @@ def compare(
             }
         )
     return compared, failures, moved, raises
+
+
+def _refused(refusal: provenance.Refusal, kind: str = OTHER_CHANGED) -> dict[str, Any]:
+    """A move the check refuses, as its failure: unknown, or of the kind given."""
+    if refusal.unknown:
+        return _unknown(refusal.detail, dependency=refusal.dependency)
+    return {"kind": kind, "dependency": refusal.dependency, "detail": refusal.detail}
+
+
+def _lock_follows(base: Inventory, targets: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """What lock files' entries may follow: by a NuGet declaration's name, the version each
+    target or derived target moves it to, and its id."""
+    follows: dict[str, dict[str, str]] = {}
+    for target in targets:
+        entry = base.entries.get(target["dependency"])
+        if entry is not None and entry.origin == DECLARED and entry.ecosystem == "nuget":
+            follows.setdefault(entry.name.casefold(), {})[target["version"]] = target["dependency"]
+    return follows
 
 
 def raised_targets(
@@ -1405,60 +1424,24 @@ def _toolchain_removal(
 def raised_by_tooling(
     checkout: Path, base: str, head: str, raises: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The failures of raises, and toolchain removals, Go's tooling didn't make. Every commit
-    between the base and the change that moves a raised directive must be the applier's step,
-    and the change's first: the applier edits only its targets' recorded lines, which a version
+    """The failures of raises, and toolchain removals, Go's tooling didn't make
+    (`provenance`). The applier edits only its targets' recorded lines, which a version
     directive isn't unless a target moves it, and leaves the rest to `go mod tidy`, which raises
-    a directive only to what the updated module graph needs. Were the applier's step not the
-    first, another step could have changed the requirements its tidy follows; the step rules
-    allow no such branch, and the check doesn't rely on them. The agent's step fails; a commit
-    that isn't a step says nothing about who made it, so it is unknown. Raises SubjectError
-    when git can't read the commits."""
-    if not raises:
-        return []
-    if _git("rev-list", "--merges", f"{base}..{head}", cwd=checkout).strip():
-        return [_unknown("the change has a merge commit, so who raised a Go directive is unknown")]
-    commits = _git("rev-list", "--reverse", f"{base}..{head}", cwd=checkout).split()
-    failures = []
-    for raised in raises:
-        file, name = raised["file"], raised["directive"]
-        before = _directive_at(checkout, base, file, name)
-        for commit in commits:
-            now = _directive_at(checkout, commit, file, name)
-            if now == before:
-                continue
-            before = now
-            kind = _step_kind(_git("log", "-1", "--format=%B", commit, cwd=checkout))
-            where = f"the {name} directive in {file}"
-            if kind == "applier" and commit == commits[0]:
-                continue
-            if kind == "applier":
-                # The applier's step is the change's first; one after another step would
-                # attribute to Go's tooling a raise of requirements another step changed.
-                failures.append(
-                    _other(
-                        f"gomod:{file}:{name}",
-                        f"{where} is moved by the applier step of commit {commit[:12]}, "
-                        "which isn't the change's first step",
-                    )
-                )
-            elif kind == "agent":
-                failures.append(
-                    _other(
-                        f"gomod:{file}:{name}",
-                        f"{where} is moved by the agent step of commit {commit[:12]}, "
-                        "not by the applier's Go tooling",
-                    )
-                )
-            else:
-                failures.append(
-                    _unknown(f"commit {commit[:12]} moves {where} and isn't a step of the change")
-                )
-            break
-    return failures
+    a directive only to what the updated module graph needs. Raises SubjectError when git can't
+    read the commits."""
+    moves = [
+        provenance.Move(
+            f"gomod:{r['file']}:{r['directive']}",
+            f"the {r['directive']} directive in {r['file']}",
+            "Go tooling",
+            partial(_directive_at, checkout, file=r["file"], name=r["directive"]),
+        )
+        for r in raises
+    ]
+    return [_refused(r) for r in provenance.moved_by_tooling(checkout, base, head, moves)]
 
 
-def _directive_at(checkout: Path, commit: str, file: str, name: str) -> list[str] | None:
+def _directive_at(checkout: Path, commit: str, *, file: str, name: str) -> list[str] | None:
     """A go.mod directive's values at a commit, or None when the file isn't there."""
     try:
         text = _git("show", f"{commit}:{file}", cwd=checkout)
@@ -1539,26 +1522,12 @@ def _transitive_problem(before: Entry | None, after: Entry | None) -> str | None
 def _downward(where: str, old: Any, new: Any) -> str | None:
     if old == new:
         return None
-    keys = _version_key(old), _version_key(new)
+    keys = semver.key(old), semver.key(new)
     if keys[0] is None or keys[1] is None:
         return f"{where} moved from {old} to {new}, which can't be told apart as up or down"
     if keys[1] < keys[0]:
         return f"{where} moved down from {old} to {new}"
     return None
-
-
-def _version_key(value: Any) -> tuple | None:
-    """A version's order as SemVer gives it, for NuGet's and Go's versions: numbers (with
-    NuGet's fourth), then a release above its pre-releases, compared by identifier."""
-    found = SEMVER.match(value) if isinstance(value, str) else None
-    if not found:
-        return None
-    numbers = tuple(int(n) for n in found[1].split("."))
-    numbers += (0,) * (4 - len(numbers))
-    if found[2] is None:
-        return (numbers, 1, ())
-    identifiers = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in found[2].split("."))
-    return (numbers, 0, identifiers)
 
 
 def _details(where: str, framework: str, was: Pin, now: Pin) -> str:
@@ -1593,13 +1562,26 @@ def _pins(entry: Entry) -> str:
     return json.dumps(entry.facts, sort_keys=True)
 
 
-def _target(dep_id: str, version: str, before: Entry, after: Entry | None) -> list[dict]:
+def _target(
+    dep_id: str, version: str, before: Entry, after: Entry | None, direct: bool = False
+) -> list[dict]:
+    """Why the target isn't reached at the version. A lock file's entry is reached when every
+    framework resolves it at the version, locked the same way, or, where a pin's reference
+    makes it `direct`, as Direct instead of Transitive or CentralTransitive."""
     where = f"{before.name} in {before.file}"
     if after is None:
         return [_missed(dep_id, f"{where} is gone")]
     if before.locked:
         if after.versions != {version}:
             return [_missed(dep_id, f"{where} is locked at {after.shown}, not at {version}")]
+        was = {pin.framework: pin.type for pin in before.pins}
+        now = {pin.framework: pin.type for pin in after.pins}
+        if set(was) != set(now) or any(
+            now[f] != t and not (direct and t in TRANSITIVE_TYPES and now[f] == "Direct")
+            for f, t in was.items()
+        ):
+            detail = f"{where} is locked differently: {_pins(before)} became {_pins(after)}"
+            return [_missed(dep_id, detail)]
         return []
     changed = sorted(
         k
@@ -1675,14 +1657,3 @@ def _snapshot(checkout: Path, commit: str) -> Iterator[Path]:
         except SubjectError as error:
             raise Unavailable(f"can't take a snapshot of {commit}: {error}") from error
         yield path
-
-
-def _step_kind(message: str) -> str | None:
-    """Who made a commit's step, as its trailers say: the integration branch's, or a unit
-    branch's before the host stamps it. None when the commit isn't a step."""
-    for parse in (integration_branch.parse, branch.parse):
-        try:
-            return parse(message)["step"].get("kind")
-        except ValueError:
-            continue
-    return None

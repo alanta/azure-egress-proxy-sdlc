@@ -95,6 +95,21 @@ def _git(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None)
     return result.stdout
 
 
+def git_blob(checkout: Path, spec: str) -> bytes:
+    """A file of the checkout's repository as git stores it, as bytes: by a blob's id or
+    `commit:path`. Raises SubjectError when git can't read it."""
+    result = subprocess.run(  # noqa: S603 - fixed git command, the object is data
+        ["git", *SAFE, "cat-file", "blob", spec],  # noqa: S607 - git from PATH
+        cwd=checkout,
+        env=git_env(),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SubjectError(f"git cat-file failed for {spec}")
+    return result.stdout
+
+
 def commit_as(checkout: Path, identity: tuple[str, str], *args: str) -> str:
     """Run a git command that makes commits, such as `commit` or `cherry-pick`, in the checkout,
     with `identity` as their author and committer, unsigned and with no hooks: every commit a

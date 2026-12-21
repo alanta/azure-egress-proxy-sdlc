@@ -7,7 +7,8 @@ scanned commit; `Sdlc-Targets`; `Sdlc-Reasons`; `Sdlc-Repair`; `Sdlc-Step`):
 
 - `Sdlc-Unit`: the unit's name, or `integration` for the integration's repair;
 - `Sdlc-Derived`: the derived targets of the unit's change as it stands after the commit, each
-  with the go directive raise it follows, as the host's check worked them out;
+  with its cause (a go directive raise, the targets an MSBuild SDK raise sets, or the minimum a
+  lock-file package requires), as the host's check worked them out;
 - `Sdlc-Review`: every reason the change, as it stands after the commit, needs review, as the
   host worked them out from the unit, its steps and its check;
 - `Sdlc-Rules`: the version of the gate rules the commit was judged by (`RULES`): the
@@ -63,7 +64,7 @@ KEYS = (UNIT, *branch.KEYS, DERIVED_KEY, REVIEW, RULES_KEY)
 # The version of the gate rules: bump it whenever a rule of the copy-back (`agent`), the check
 # (`check`) or the footprint (`footprint`) changes, or what `Sdlc-Review` holds, so that no
 # kept or carried group escapes it. A commit without `Sdlc-Rules` was judged by version 1.
-RULES = 5
+RULES = 6
 UNVERSIONED = 1
 
 # Step fields no trailer holds: whether this run took it and the files it changed, which come
@@ -75,8 +76,11 @@ REVIEW_ORDER = (
     "breaking",
     "agent",
     "directive_raise",
+    "sdk_raise",
+    "forced_raise",
     "pseudo_version",
     "raised_target",
+    "pin",
     "path",
     "transitive_modules",
 )
@@ -155,18 +159,21 @@ class Unreadable:
 
 
 def canonical_derived(derived: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The derived targets with only their recorded fields, sorted by all of them. Raises
-    ValueError on anything that isn't the record's derived targets."""
+    """The derived targets with only the recorded fields of each and of its cause, sorted by
+    all of them. Raises ValueError on anything that isn't the record's derived targets."""
+    kept: list[dict[str, Any]] = []
     try:
-        kept = [
-            {
-                "dependency": d["dependency"],
-                "current": d["current"],
-                "version": d["version"],
-                "raise": {k: d["raise"][k] for k in ("file", "from", "to")},
-            }
-            for d in derived
-        ]
+        for d in derived:
+            entry = {k: d[k] for k in ("dependency", "current", "version")}
+            if "raise" in d:
+                entry["raise"] = {k: d["raise"][k] for k in ("file", "from", "to")}
+            if "sets" in d:
+                entry["sets"] = d["sets"]
+            if "required_by" in d:
+                entry["required_by"] = {
+                    k: d["required_by"][k] for k in ("file", "package", "version")
+                }
+            kept.append(entry)
     except (KeyError, TypeError) as error:
         raise ValueError("not derived targets the prepare record accepts") from error
     if not _valid(kept, "derived_targets"):

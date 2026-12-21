@@ -4,7 +4,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 
 ## Scan: `sdlc scan`
 
-- `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit a prepare run makes).
+- `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit a prepare run makes, `git_blob` for a file's bytes).
 - `renovate`, `native`, `osv`, `govulncheck`, `dependabot`, `lifecycle`, `coverage`, `consistency` — the sources an inventory and its candidates come from.
 - `policy` — the subject's update policy. `selection` — which units to prepare, why and to which versions; `pseudo`, `gover`, `gomodver`, `scope` help it.
 - `record`, `report`, `outputs` — the scan record (its one schema, `schemas/scan-record.json`, and the checks a schema can't express), its report and the run directory.
@@ -19,8 +19,9 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
 - `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
 - `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `agent_log` (the agent's stream: its result line, its readable log in `logs/`, its tool calls; `Run.start_agent` names the log), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
+- `nuget_transitive` — how a NuGet package that a lock file names but nothing declares is reached: by restore, by raising its MSBuild SDK, or by a pin; which `locked:` ids are a NuGet lock file's (`nuget_locked`); and the highest minimum lock files require of a package (`highest_minimum`), which the check and the applier share. `nuget_check` — what a NuGet unit's change may move beyond its targets, as the check works it out: that MSBuild SDK raise, the packages the SDK references implicitly, the central versions the raise forces, the pins it adds, and the locked targets it holds to another version than their plan, as required or superseded. `nuget_apply` — the applier's .NET commands, for `apply`: how a unit's locked NuGet targets are reached, read from the commit it is built on as the check reads it (`plan`), `dotnet restore`, which, when it fails after an MSBuild SDK raise with NU1109, raises the central versions that raise forces and restores once more; and the pins, with `dotnet add package`, of the targets the lock files still resolve below their version after that (`pin`). `nuget_lock` — a NuGet lock file, parsed as NuGet writes it, the one reader of lock files: by framework for `nuget_transitive`, by package for `check` and `nuget_check`. `semver` — the version order they and `check` share.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
-- `integration_branch` — `sdlc/integration`: trailers, reading it back as groups, stamping, and `reusable`, whether a found group may be reused. `branch` — a step's trailers. `marker` — the marker on `sdlc/<unit>`.
+- `integration_branch` — `sdlc/integration`: trailers, reading it back as groups, stamping, and `reusable`, whether a found group may be reused. `branch` — a step's trailers. `provenance` — who made a move in a change, read from its steps' trailers: only the applier's first step may make the moves its tooling makes. `marker` — the marker on `sdlc/<unit>`.
 - `prepare/fork` — push to the fork, its CI, the PR inside the fork, the dry run, the release CI, and `releasable` with the state of each stage. `deliver` (pushes and PRs, behind `guard`), `fork_guard`, `fork_ci`, `ci`.
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.

@@ -1253,14 +1253,17 @@ def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
 @pytest.mark.parametrize(
     "change, expected",
     [
-        (lambda u: u["check"].update(raised_targets=[RAISED]), "not the targets its check found"),
-        (lambda u: u["review"].append(RAISED_REVIEW), "not the targets its check found"),
+        (
+            lambda u: u["check"].update(raised_targets=[RAISED]),
+            "not the raises and pins its check found",
+        ),
+        (lambda u: u["review"].append(RAISED_REVIEW), "not the raises and pins its check found"),
         (
             lambda u: (
                 u["check"].update(raised_targets=[RAISED]),
                 u["review"].append(RAISED_REVIEW | {"version": "v0.61.0"}),
             ),
-            "not the targets its check found",
+            "not the raises and pins its check found",
         ),
         (lambda u: u["review"].append({"kind": "raised_target", "dependency": CRYPTO}), "version"),
         (lambda u: u["review"].append({"kind": "breaking", "version": "v1.0.0"}), "version"),
@@ -1270,7 +1273,7 @@ def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
                 u["check"].update(raised_targets=[RAISED | {"planned": "v0.59.0"}]),
                 u["review"].append(RAISED_REVIEW),
             ),
-            "not a target raised by another target the change reached",
+            "not a target raised for the cause it names",
         ),
         (
             lambda u: (
@@ -1281,7 +1284,7 @@ def test_a_target_gos_version_selection_raised_is_listed_for_review(record):
                 ),
                 u["review"].append(RAISED_REVIEW),
             ),
-            "not a target raised by another target the change reached",
+            "not a target raised for the cause it names",
         ),
     ],
 )
@@ -1301,7 +1304,297 @@ def test_the_report_says_which_target_go_raised_and_why(record):
         f"{CRYPTO} v0.58.1-0.20261009181718-2f1f834330b2 → v0.60.0, which "
         "gomod:proxy/go.mod:golang.org/x/net at v0.64.0 requires"
     ) in out
-    assert f"raised by Go's version selection to v0.60.0 ({CRYPTO})" in out
+    assert (
+        f"{CRYPTO} went past its target to v0.60.0: Go's version selection raised it, since "
+        "another target requires that version"
+    ) in out
+
+
+APPHOST_LOCK = "src/AppHost/packages.lock.json"
+ASPIRE_HOSTING = f"locked:{APPHOST_LOCK}:Aspire.Hosting"
+MESSAGEPACK = f"locked:{APPHOST_LOCK}:MessagePack"
+HTTP_DRIFT = f"locked:{APPHOST_LOCK}:Microsoft.Extensions.Http"
+BCL = "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography"
+BCL_TESTS = "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography"
+SDK = "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk"
+HTTP = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
+PROJECTS = [
+    "src/ControlPlane.Tests/ControlPlane.Tests.csproj",
+    "src/ControlPlane/ControlPlane.csproj",
+]
+SDK_RAISE = {"dependency": SDK, "current": "13.5.4", "version": "13.6.5", "sets": [ASPIRE_HOSTING]}
+FORCED = {"file": APPHOST_LOCK, "package": "Aspire.Hosting.AppHost", "version": "10.0.14"}
+FORCED_RAISE = {
+    "dependency": HTTP,
+    "current": "10.0.12",
+    "version": "10.0.14",
+    "required_by": FORCED,
+}
+PIN = {
+    "dependency": "nuget:Directory.Packages.props:Microsoft.Bcl.Cryptography",
+    "version": "10.0.16",
+    "projects": PROJECTS,
+    "central": "Directory.Packages.props",
+}
+REQUIRED = {
+    "dependency": MESSAGEPACK,
+    "planned": "2.5.303",
+    "version": "2.5.307",
+    "required_by": {"file": APPHOST_LOCK, "package": "Aspire.Hosting", "version": "2.5.307"},
+}
+SUPERSEDED = {
+    "dependency": HTTP_DRIFT,
+    "planned": "10.0.12",
+    "version": "10.0.14",
+    "superseded_by": {"dependency": HTTP, "version": "10.0.14"},
+}
+
+
+def nuget_unit(record):
+    """actions-minor-patch, given the nuget-root targets of the subject at 33eb4ad, reached
+    through an SDK raise, the central raise it forces, a pin, and two targets ending above
+    their plan: one required by another package, one superseded by the forced raise."""
+    actions = unit(record, "actions-minor-patch")
+    actions["targets"] += [
+        {"dependency": ASPIRE_HOSTING, "current": "13.5.4", "version": "13.6.5"},
+        {"dependency": MESSAGEPACK, "current": "2.5.302", "version": "2.5.303"},
+        {"dependency": HTTP_DRIFT, "current": "10.0.11", "version": "10.0.12"},
+        {"dependency": BCL, "current": "10.0.11", "version": "10.0.16"},
+        {"dependency": BCL_TESTS, "current": "10.0.11", "version": "10.0.16"},
+    ]
+    changed = [
+        "Directory.Packages.props",
+        "src/AppHost/AppHost.csproj",
+        APPHOST_LOCK,
+        *PROJECTS,
+        "src/ControlPlane.Tests/packages.lock.json",
+        "src/ControlPlane/packages.lock.json",
+    ]
+    actions["steps"][0]["changed_files"] += changed
+    check = actions["check"]
+    check["compared"] += [t["dependency"] for t in actions["targets"][1:]] + [SDK, HTTP]
+    check["changed_paths"] += changed
+    check["derived_targets"] = copy.deepcopy([SDK_RAISE, FORCED_RAISE])
+    check["pins"] = copy.deepcopy([PIN])
+    check["raised_targets"] = copy.deepcopy([REQUIRED, SUPERSEDED])
+    actions["review"] += [
+        {"kind": "sdk_raise", "dependency": SDK, "version": "13.6.5"},
+        {"kind": "forced_raise", "dependency": HTTP, "version": "10.0.14", "required_by": FORCED},
+        {"kind": "raised_target", "dependency": MESSAGEPACK, "version": "2.5.307"},
+        {
+            "kind": "pin",
+            "dependency": PIN["dependency"],
+            "version": "10.0.16",
+            "projects": PROJECTS,
+        },
+    ]
+    return actions
+
+
+def test_a_nuget_change_with_an_sdk_raise_a_forced_raise_and_a_pin_passes(record):
+    nuget_unit(record)
+    assert validate(record) == []
+
+
+def test_the_report_says_each_raise_and_pin_with_its_cause(record):
+    nuget_unit(record)
+    out = render(record)
+    assert (
+        "- Needs review: path (.github/workflows/ci.yml); raises the MSBuild SDK "
+        "Aspire.AppHost.Sdk to 13.6.5; raises the central version of Microsoft.Extensions.Http "
+        f"to 10.0.14, required by Aspire.Hosting.AppHost in {APPHOST_LOCK}; {MESSAGEPACK} went "
+        "past its target to 2.5.307: NuGet's resolution raised it, since another package of its "
+        "lock file requires that version; pins Microsoft.Bcl.Cryptography 10.0.16 in "
+        f"{PROJECTS[0]} and {PROJECTS[1]}"
+    ) in out
+    assert (
+        f"  - raised past target by NuGet's resolution: {MESSAGEPACK} 2.5.303 \u2192 2.5.307, "
+        f"the minimum Aspire.Hosting requires in {APPHOST_LOCK}"
+    ) in out
+    assert (
+        f"  - raised past target, superseded by {HTTP}'s move to 10.0.14: {HTTP_DRIFT} "
+        "10.0.12 \u2192 10.0.14"
+    ) in out
+    assert (
+        f"  - pin: {PIN['dependency']} at 10.0.16 in {PROJECTS[0]} and {PROJECTS[1]}, declared "
+        "in Directory.Packages.props"
+    ) in out
+    assert (
+        "  - needs review: .github/workflows/ci.yml; the MSBuild SDK raise; the forced raise; "
+        "the raised target; the pin"
+    ) in out
+    assert (
+        f"  - derived target: {SDK} 13.5.4 to 13.6.5, the MSBuild SDK raise that sets "
+        f"{ASPIRE_HOSTING}"
+    ) in out
+    assert (
+        f"  - derived target: {HTTP} 10.0.12 to 10.0.14, the minimum Aspire.Hosting.AppHost "
+        f"requires in {APPHOST_LOCK}"
+    ) in out
+
+
+def _review(kind):
+    def change(u):
+        u["review"] = [r for r in u["review"] if r["kind"] != kind]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (
+            lambda u: u["check"]["derived_targets"][1].update(sets=[ASPIRE_HOSTING]),
+            "is valid under each of {'required': ['required_by']}, {'required': ['sets']}",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][1].pop("required_by"),
+            "derived_targets[1]: {'dependency': 'nuget:Directory.Packages.props:Microsoft."
+            "Extensions.Http', 'current': '10.0.12', 'version': '10.0.14'} is not valid under any "
+            "of the given schemas",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][0].update(sets=[MESSAGEPACK, ASPIRE_HOSTING]),
+            "derived_targets[0].sets: not sorted",
+        ),
+        (
+            # A forced raise, but no SDK raise of the change forces it.
+            lambda u: u["check"]["derived_targets"].pop(0),
+            "derived_targets[0].required_by: not in a lock file an SDK raise reaches",
+        ),
+        (
+            # A forced raise in a lock file where the SDK raise reaches no target.
+            lambda u: u["check"]["derived_targets"][1]["required_by"].update(
+                file="src/ControlPlane/packages.lock.json"
+            ),
+            "derived_targets[1].required_by: not in a lock file an SDK raise reaches",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][0].update(sets=[HTTP]),
+            "sets: not a NuGet SDK's raise of locked targets of the unit",
+        ),
+        (
+            # A target of the unit, but not a locked one.
+            lambda u: u["check"]["derived_targets"][0].update(sets=[u["targets"][0]["dependency"]]),
+            "sets: not a NuGet SDK's raise of locked targets of the unit",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][0].update(dependency="regex:global.json:sdk"),
+            "derived_targets[0].sets: not a NuGet SDK's raise of locked targets of the unit",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][1].update(version="10.0.15"),
+            "required_by: not the minimum a NuGet declaration rose to",
+        ),
+        (
+            lambda u: u["check"]["derived_targets"][1].update(dependency="regex:a.props:Http"),
+            "derived_targets[1].required_by: not the minimum a NuGet declaration rose to",
+        ),
+        (
+            # A go raise the check lists, given for a NuGet declaration.
+            lambda u: (
+                u["check"]["directive_raises"].append(
+                    {"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.26.0"}
+                ),
+                u["check"]["derived_targets"][1].pop("required_by"),
+                u["check"]["derived_targets"][1].update(
+                    {"raise": {"file": "proxy/go.mod", "from": "1.25.14", "to": "1.26.0"}}
+                ),
+            ),
+            "derived_targets[1].raise: not a go raise the check lists of a Go declaration",
+        ),
+        (lambda u: u["check"]["pins"][0].update(projects=PROJECTS[::-1]), "projects: not sorted"),
+        (
+            lambda u: u["check"]["pins"][0].update(central="src/Directory.Packages.props"),
+            "not a declaration in its central file",
+        ),
+        (lambda u: u["check"].update(pins=[]), "pins"),
+        (
+            lambda u: u["check"]["pins"][0].update(version="10.0.15"),
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
+        ),
+        (
+            lambda u: u["check"]["pins"][0].update(
+                dependency="nuget:Directory.Packages.props:MessagePack"
+            ),
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
+        ),
+        (
+            # The package is a target in the other project's lock file only.
+            lambda u: u["targets"].remove(
+                {"dependency": BCL_TESTS, "current": "10.0.11", "version": "10.0.16"}
+            ),
+            "pins[0].projects[0]: its lock file has no target of the unit at the pin",
+        ),
+        (
+            # A superseding declaration of another package.
+            lambda u: u["check"]["raised_targets"][1].update(
+                version="13.6.5", superseded_by={"dependency": SDK, "version": "13.6.5"}
+            ),
+            "raised_targets[1]: not a target raised for the cause it names",
+        ),
+        (
+            # A Go module target's cause, given for a locked target.
+            lambda u: u["check"]["raised_targets"][0].update(
+                required_by={"dependency": HTTP_DRIFT, "version": "10.0.12"}
+            ),
+            "raised_targets[0]: not a target raised for the cause it names",
+        ),
+        (
+            lambda u: u["check"]["raised_targets"][0].update(
+                superseded_by=SUPERSEDED["superseded_by"]
+            ),
+            "raised_targets[0]",
+        ),
+        (
+            lambda u: u["check"]["raised_targets"][0]["required_by"].update(package="MessagePack"),
+            "not a target raised for the cause it names",
+        ),
+        (
+            lambda u: u["check"]["raised_targets"][0]["required_by"].update(version="2.5.306"),
+            "not a target raised for the cause it names",
+        ),
+        (
+            lambda u: u["check"]["raised_targets"][1]["superseded_by"].update(version="10.0.15"),
+            "not a target raised for the cause it names",
+        ),
+        (_review("sdk_raise"), "not the raises and pins its check found"),
+        (_review("forced_raise"), "not the raises and pins its check found"),
+        (_review("pin"), "not the raises and pins its check found"),
+        (
+            lambda u: u["review"].append(
+                {"kind": "raised_target", "dependency": HTTP_DRIFT, "version": "10.0.14"}
+            ),
+            "not the raises and pins its check found",
+        ),
+        (
+            lambda u: u["review"].append({"kind": "pin", "dependency": SDK, "version": "1"}),
+            "projects",
+        ),
+        (
+            lambda u: u["review"].append(
+                {"kind": "sdk_raise", "dependency": SDK, "version": "13.6.5", "projects": PROJECTS}
+            ),
+            "projects",
+        ),
+    ],
+)
+def test_a_nuget_change_is_held_to_what_its_check_found(record, change, expected):
+    change(nuget_unit(record))
+    problems = validate(record)
+    assert any(expected in p for p in problems), problems
+
+
+def test_a_change_needs_review_for_its_moves_beyond_its_plan_alone(record):
+    actions = nuget_unit(record)
+    ci = ".github/workflows/ci.yml"
+    actions["steps"][0]["changed_files"].remove(ci)
+    actions["check"]["changed_paths"].remove(ci)
+    actions["check"]["review_paths"] = []
+    actions["review"] = [r for r in actions["review"] if r["kind"] != "path"]
+    assert validate(record) == []
+    actions["check"]["needs_review"] = False
+    assert any(".needs_review: disagrees" in p for p in validate(record))
 
 
 def test_a_record_without_the_closing_sections_is_valid(record):

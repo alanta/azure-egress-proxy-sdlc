@@ -1129,7 +1129,7 @@ def test_a_go_file_that_cant_be_read_imports_testing_and_a_removed_one_doesnt(su
     def unreadable(checkout, oid):
         raise SubjectError("git cat-file failed")
 
-    monkeypatch.setattr(agent, "_blob", unreadable)
+    monkeypatch.setattr(agent, "git_blob", unreadable)
     assert agent._adds_testing(subject, sides, "proxy/server.go", "100644", base)
 
 

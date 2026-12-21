@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc import branch, closed, deliver, integration_branch, prepare_report, report
-from sdlc.prepare_record import DETAIL_LENGTH, canonical_targets
+from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, canonical_targets
 from sdlc.report import count, text
 from sdlc.subject import COMMIT, SubjectError, _git, github_url
 
@@ -86,7 +86,8 @@ def _secured(selected: dict[str, Any] | None) -> set[str]:
 
 def review_text(reason: dict[str, Any], secured: set[str]) -> str:
     """A "needs review" reason as the body says it. A pseudo-version pins a commit; for a
-    security target, it is chosen only when no tagged release reaches the fix (decision 2)."""
+    security target, it is chosen only when no tagged release reaches the fix (decision 2). The
+    raises and pins a check found are said as the report says them."""
     kind = reason["kind"]
     if kind == "pseudo_version":
         dependency = reason["dependency"]
@@ -96,11 +97,8 @@ def review_text(reason: dict[str, Any], secured: set[str]) -> str:
             else "it pins a commit"
         )
         return f"pseudo-version target {text(dependency)}: {why}"
-    if kind == "raised_target":
-        return (
-            f"{text(reason['dependency'])} went past its target to {text(reason['version'])}: "
-            "Go's version selection raised it, since another target requires that version"
-        )
+    if kind in MOVE_KINDS:
+        return text(prepare_report.move_text(reason))
     if kind == "transitive_modules":
         return f"adds {count(len(reason['modules']), 'module')} transitively (supply chain)"
     if kind == "path":
@@ -180,11 +178,7 @@ def body(record: dict[str, Any], scan: dict[str, Any]) -> str:
             lines.pop()
         lines += ["", f"- **Made by:** {_made_by(unit)}"]
         for d in _derived(unit):
-            lines.append(
-                f"- **Derived target:** {text(d['dependency'])} {text(d['current'])} to "
-                f"{text(d['version'])}, after go in {text(d['raise']['file'])} went to "
-                f"{text(d['raise']['to'])}"
-            )
+            lines.append(f"- **Derived target:** {prepare_report.derived_text(d)}")
         lines.append(f"- **Local verification:** {_verified(unit)}")
         lines.append("")
     if _repaired(record):

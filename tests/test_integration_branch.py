@@ -522,6 +522,33 @@ def test_derived_targets_are_canonical_whatever_their_order():
     assert one == two
 
 
+def test_nuget_derived_targets_round_trip_with_their_causes():
+    lock = "src/AppHost/packages.lock.json"
+    derived = [
+        {
+            "dependency": "nuget:src/AppHost/AppHost.csproj:Aspire.AppHost.Sdk",
+            "current": "13.5.4",
+            "version": "13.6.5",
+            "sets": [f"locked:{lock}:Aspire.Hosting"],
+        },
+        {
+            "dependency": "nuget:Directory.Packages.props:Microsoft.Extensions.Http",
+            "current": "10.0.12",
+            "version": "10.0.14",
+            "required_by": {
+                "file": lock,
+                "package": "Aspire.Hosting.AppHost",
+                "version": "10.0.14",
+            },
+        },
+    ]
+    recorded = [d | {"note": "not recorded"} for d in derived]
+    text = message("Apply x", "x", APPLY, "a" * 40, DOCKER, ["batch"], False, recorded, [])
+    assert sorted(parse(text)["derived"], key=lambda d: d["dependency"]) == sorted(
+        derived, key=lambda d: d["dependency"]
+    )
+
+
 @pytest.mark.parametrize(
     "change",
     [

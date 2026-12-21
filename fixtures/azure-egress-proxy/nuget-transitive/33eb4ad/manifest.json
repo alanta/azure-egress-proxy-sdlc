@@ -1,0 +1,12 @@
+{
+  "subject": "alanta/azure-egress-proxy",
+  "commit": "33eb4ad464e0bb2e4c4ca76f5cc644e2d529ba03",
+  "captured_at": "2026-12-20",
+  "purpose": "The unit nuget-root of the transitive-nuget change: the Aspire SDK raise, the forced central raise of Microsoft.Extensions.Http and the pin of Microsoft.Bcl.Cryptography, as restore and dotnet add made them in the pinned DOTNET_IMAGE with DOTNET_CLI_UI_LANGUAGE=en.",
+  "files": {
+    "base/": "as in the commit, but AzureEgressProxy.slnx, which is cut down to ControlPlane, ControlPlane.Tests and ServiceDefaults, the projects the image test restores",
+    "raised/": "after raising Aspire.AppHost.Sdk on line 1 of src/AppHost/AppHost.csproj to 13.6.5 and Microsoft.Extensions.Http in Directory.Packages.props to 10.0.14, then dotnet restore AzureEgressProxy.slnx --force-evaluate on the whole commit; only the files a test reads",
+    "pinned/": "after raised/, then dotnet add <project> package Microsoft.Bcl.Cryptography --version 10.0.16 for ControlPlane and ControlPlane.Tests, then restore of the whole solution",
+    "nu1109.project.assets.json": "the version and logs of src/AppHost/obj/project.assets.json after the restore that raised only the SDK, which failed with NU1109"
+  }
+}

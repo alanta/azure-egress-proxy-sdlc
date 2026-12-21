@@ -15,25 +15,21 @@
     "size": 89,
     "why": "existing before the budget; not yet reviewed"
   },
-  "src/sdlc/apply.py::_derive": {
-    "size": 74,
-    "why": "existing before the budget; not yet reviewed"
-  },
   "src/sdlc/check.py": {
-    "size": 1688,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 1659,
+    "why": "existing before the budget; not yet reviewed; holds the whole check every change must pass, in one place: the inventories of both commits, the comparison and its rules for every ecosystem, the diff policy and the go.mod reading it needs"
   },
   "src/sdlc/check.py::_raised": {
     "size": 75,
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/check.py::check": {
-    "size": 76,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 83,
+    "why": "existing before the budget; not yet reviewed; grew by what a NuGet unit's change moves beyond its targets, its pins and its locked targets held above their plan, and the review that needs (transitive-nuget, decision 5)"
   },
   "src/sdlc/check.py::compare": {
-    "size": 118,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 138,
+    "why": "existing before the budget; not yet reviewed; grew by lock entries following NuGet derived targets and the packages an SDK references implicitly, a moved central version saying why it isn't a forced raise, and a locked target held to another version than its plan, a pin's declarations and why a held target's move is refused (transitive-nuget, decision 5)"
   },
   "src/sdlc/ci.py::read": {
     "size": 63,
@@ -136,8 +132,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record.py": {
-    "size": 1177,
-    "why": "the prepare record's one validator: its shared policy and the checks that hold the record to what the design says follows from what; checks of the integration were not yet reviewed"
+    "size": 1296,
+    "why": "the prepare record's one validator: its shared policy and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares; checks of the integration were not yet reviewed"
   },
   "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
@@ -150,6 +146,10 @@
   "src/sdlc/prepare_record.py::check_problems": {
     "size": 66,
     "why": "existing before the budget; not yet reviewed"
+  },
+  "src/sdlc/prepare_report.py": {
+    "size": 605,
+    "why": "the prepare report's one renderer, a function per part of the record, and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body and the escalation's evidence share, so all say them alike"
   },
   "src/sdlc/prepare_report.py::render": {
     "size": 76,

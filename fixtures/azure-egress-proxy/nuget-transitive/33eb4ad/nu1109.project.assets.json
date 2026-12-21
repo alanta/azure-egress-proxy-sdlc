@@ -1,0 +1,14 @@
+{
+  "version": 4,
+  "logs": [
+    {
+      "code": "NU1109",
+      "level": "Error",
+      "message": "Detected package downgrade: Microsoft.Extensions.Http from 10.0.14 to centrally defined 10.0.12. Update the centrally managed package version to a higher version. \n AppHost -> Aspire.Hosting.AppHost 13.6.5 -> Microsoft.Extensions.Http (>= 10.0.14) \n AppHost -> Microsoft.Extensions.Http (>= 10.0.12)",
+      "libraryId": "Microsoft.Extensions.Http",
+      "targetGraphs": [
+        "net10.0"
+      ]
+    }
+  ]
+}

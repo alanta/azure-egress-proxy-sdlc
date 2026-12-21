@@ -28,12 +28,19 @@ the change's only by a target's version replaced by its new version, as a whole 
 only where a version is written on the target's recorded line: an SDK's (the `Sdk` attribute,
 the `Version` next to it, an `Sdk` element's attributes), a reference's version, or a
 property's value. A condition, an import's project or any other value stays as it is.
+
+`versioned_sdks` reads, with the same parser, which SDKs a project declares with a version
+for `nuget_transitive`; `package_versions` the versions a central file gives a package, and
+`pin_reference` whether a project references it as a pin does, for `nuget_check`; and
+`manages_centrally` whether a central file turns central package management on,
+`sets_property` whether a project may set a property, and `unreferenced` whether a pin's
+reference may be added to a project, for `nuget_apply`.
 """
 
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 from xml.parsers import expat
 
 PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
@@ -73,6 +80,156 @@ class NotAProject(ValueError):
 
 def is_project(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower().endswith(PROJECT_FILES)
+
+
+class Sdk(NamedTuple):
+    """An SDK a project declares with a version, and whether an `Import` declares it."""
+
+    name: str
+    version: str
+    imported: bool = False
+
+
+def versioned_sdks(text: bytes) -> list[Sdk]:
+    """Each SDK the project declares with a version: in the `Sdk` attribute of `Project`, which
+    may list several (`A/1.0;B`), in an `Sdk` element under `Project`, or in an `Import`
+    anywhere that names an SDK and its version (`imported`). An SDK without a version, which
+    global.json or the .NET SDK resolves, isn't one. Raises NotAProject when the text can't be
+    read safely."""
+    root = _parse(text).root
+    if root is None or _local(root.tag) != "Project":
+        raise NotAProject("not an MSBuild project")
+    found = []
+    for sdk in root.get("Sdk", "").split(";"):
+        name, slash, version = (part.strip() for part in sdk.partition("/"))
+        if name and slash and version:
+            found.append(Sdk(name, version))
+    for element in root:
+        name, version = (element.get(key, "").strip() for key in ("Name", "Version"))
+        if _local(element.tag) == "Sdk" and name and version:
+            found.append(Sdk(name, version))
+    for element in root.iter():
+        name, version = (element.get(key, "").strip() for key in ("Sdk", "Version"))
+        if _local(element.tag) == "Import" and name and version:
+            found.append(Sdk(name, version, imported=True))
+    return found
+
+
+def package_versions(text: bytes, package: str) -> list[str]:
+    """The versions each `PackageVersion` item that names the package gives it, in a file such
+    as Directory.Packages.props: as a `Version` attribute or child, or "" for an item that gives
+    none, such as one that removes it. MSBuild compares item types and metadata names without
+    case, and NuGet package names too (`_names`). Raises NotAProject when the text can't be read
+    safely."""
+    root = _parse(text).root
+    if root is None:
+        raise NotAProject("not parsed")
+    found = []
+    for element in root.iter():
+        if not _named_as(element.tag, "PackageVersion") or not _names(element, package):
+            continue
+        given = [v.strip() for k, v in element.attrib.items() if _named_as(k, "Version")]
+        given += [(c.text or "").strip() for c in element if _named_as(c.tag, "Version")]
+        found += given or [""]
+    return found
+
+
+def pin_reference(text: bytes, package: str) -> bool:
+    """Whether the project references the package once, as a pin does: one `PackageReference`
+    names it (`_names`), and that one includes it alone, as its only attribute, with no
+    version or other child, in an `ItemGroup` without attributes directly under `Project`. Not
+    when another `PackageReference` may apply to it too: one that doesn't name its packages
+    literally (`_literal`), such as `Update="*"`, or an item definition, which names none.
+    Raises NotAProject when the text can't be read safely."""
+    root = _parse(text).root
+    if root is None:
+        raise NotAProject("not parsed")
+    references = [e for e in root.iter() if _named_as(e.tag, "PackageReference")]
+    named = [e for e in references if _names(e, package)]
+    if not all(_literal(e) for e in references) or len(named) != 1 or _local(root.tag) != "Project":
+        return False
+    (reference,) = named
+    groups = [g for g in root if _local(g.tag) == "ItemGroup" and not g.attrib]
+    return (
+        any(reference in list(group) for group in groups)
+        and list(reference.attrib) == ["Include"]
+        and reference.get("Include", "").strip().casefold() == package.casefold()
+        and len(reference) == 0
+    )
+
+
+def unreferenced(text: bytes, package: str) -> bool:
+    """Whether a pin's reference to the package may be added to the project, so that it is the
+    one item that applies to the package (`pin_reference`): no `PackageReference` names it, and
+    each names its packages literally (`_literal`). Raises NotAProject when the text can't be
+    read safely."""
+    references = [e for e in _project(text).iter() if _named_as(e.tag, "PackageReference")]
+    return all(_literal(e) and not _names(e, package) for e in references)
+
+
+def manages_centrally(text: bytes) -> bool:
+    """Whether a central file such as Directory.Packages.props turns on central package
+    management for every project it governs: it sets `ManagePackageVersionsCentrally` to
+    `true`, and every time it sets it, it does so directly in a `PropertyGroup` without
+    attributes under `Project`, without a condition of its own. MSBuild keeps a property's
+    whitespace and NuGet compares its value as MSBuild conditions do, `'$(…)' == 'true'`: exactly,
+    but for case. Raises NotAProject when the text can't be read safely."""
+    root = _project(text)
+    groups = [g for g in root if _named_as(g.tag, "PropertyGroup") and not g.attrib]
+    plain = {p for g in groups for p in g}
+    found = _elements(root, "ManagePackageVersionsCentrally")
+    return bool(found) and all(
+        e in plain and not e.attrib and len(e) == 0 and (e.text or "").casefold() == "true"
+        for e in found
+    )
+
+
+def sets_property(text: bytes, name: str) -> bool:
+    """Whether the project may set the property: an element of that name anywhere in it, in a
+    `PropertyGroup` with a condition or without, or in a target. Raises NotAProject when the
+    text can't be read safely."""
+    return bool(_elements(_project(text), name))
+
+
+def _project(text: bytes) -> ET.Element:
+    """The root of an MSBuild project. Raises NotAProject when the text can't be read safely or
+    isn't a project."""
+    root = _parse(text).root
+    if root is None or _local(root.tag) != "Project":
+        raise NotAProject("not an MSBuild project")
+    return root
+
+
+def _elements(root: ET.Element, name: str) -> list[ET.Element]:
+    """The elements of that name, in any case, as MSBuild compares names."""
+    return [e for e in root.iter() if _named_as(e.tag, name)]
+
+
+def _names(element: ET.Element, package: str) -> bool:
+    """Whether the item includes, updates or removes the package: each of `Include`, `Update`
+    and `Remove`, in any case, is a `;` list. NuGet's package names compare without case."""
+    return any(
+        package.casefold() in {p.strip().casefold() for p in value.split(";")}
+        for value in _naming(element)
+    )
+
+
+def _literal(element: ET.Element) -> bool:
+    """Whether the item names its packages literally: by `Include`, `Update` or `Remove`, none
+    with a property, an item list, metadata or a wildcard, which may name any package."""
+    naming = _naming(element)
+    return bool(naming) and not any(c in value for value in naming for c in "$@%*?")
+
+
+def _naming(element: ET.Element) -> list[str]:
+    """The values of the item's `Include`, `Update` and `Remove`, in any case."""
+    return [v for k, v in element.attrib.items() if any(_named_as(k, n) for n in NAMING)]
+
+
+def _named_as(name: object, wanted: str) -> bool:
+    """Whether a tag or an attribute has that name: MSBuild compares item types and metadata
+    names without case."""
+    return _local(name).casefold() == wanted.casefold()
 
 
 def changed_beyond(base: bytes, new: bytes, lines: Mapping[int, Iterable[tuple[str, str]]]) -> bool:
