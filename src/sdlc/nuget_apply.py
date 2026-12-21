@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import Any
 
 from sdlc import nuget_check, nuget_transitive, semver
 from sdlc.check import Unavailable, read_inside
@@ -87,35 +87,32 @@ class Place:
     line: int | None = None
 
 
-def plan(
-    checkout: Path, base: str, targets: list[dict[str, Any]], inventory: list[dict[str, Any]]
-) -> Plan:
-    """How the unit's locked targets are reached, from the commit `base` the checkout is at and
-    the scan's inventory of it. Raises Undecidable, also when a file the plan needs can't be
-    read."""
-    ids = [t["dependency"] for t in targets]
-    locked = sorted(d for d in ids if d.startswith(LOCKED))
-    locks = {d.removeprefix(LOCKED).rpartition(":")[0] for d in locked}
+def plan(checkout: Path, base: str, targets: list[dict[str, Any]], nuget: list[Declared]) -> Plan:
+    """How the unit's targets of NuGet lock files are reached, from the commit `base` the
+    checkout is at and its NuGet declarations (`declared`). Raises Undecidable, also when a file
+    the plan needs can't be read."""
+    locked = sorted(d for t in targets if nuget_transitive.nuget_locked(d := t["dependency"]))
     try:
-        read = nuget_check.read_tree(checkout, base, locks)
+        read = nuget_check.read_tree(checkout, base, {_lock(d) for d in locked})
     except nuget_check.Unreadable as error:
         raise Undecidable(str(error), dependency=locked[0]) from error
-    return nuget_transitive.plan(targets, _declared(inventory), *read)
+    return nuget_transitive.plan(targets, nuget, *read)
 
 
 def restore(
     checkout: Path,
     edited: list[Place],
     planned: Plan,
-    inventory: list[dict[str, Any]],
+    nuget: list[Declared],
     move: Move,
 ) -> list[dict[str, Any]]:
-    """Restore every solution the changed MSBuild files, the SDK raises and the drift targets
+    """Restore every solution the SDK raises, the changed MSBuild files and the drift targets
     belong to; when that fails after an SDK raise, raise the central versions restore says it
-    forces and restore once more. The forced raises, as derived targets. Raises Failed."""
+    forces, of the NuGet declarations `nuget`, and restore once more. The forced raises, as
+    derived targets. Raises Failed, which names a solution's first SDK raise, if it has one."""
     places = [
-        *edited,
         *(Place(r.file, r.sets[0], r.line) for r in planned.sdk_raises),
+        *edited,
         *(Place(_lock(d.dependency), d.dependency) for d in planned.drift),
     ]
     solutions: dict[str, Place] = {}
@@ -128,7 +125,7 @@ def restore(
     if not planned.sdk_raises:
         raise failed.stop()
     try:
-        downgrades = _downgrades(checkout, planned.sdk_raises, inventory)
+        downgrades = _downgrades(checkout, planned.sdk_raises, nuget)
     except _NotForced as why:
         raise failed.stop(f", and {why}") from None
     for sdk_raise in planned.sdk_raises:
@@ -142,7 +139,7 @@ def restore(
     return [_required(checkout, d, planned.sdk_raises).target for d in downgrades]
 
 
-def _declared(inventory: list[dict[str, Any]]) -> list[Declared]:
+def declared(inventory: list[dict[str, Any]]) -> list[Declared]:
     """The scan's NuGet declarations, as the plan takes them."""
     found = []
     for entry in inventory:
@@ -236,17 +233,16 @@ class _Downgrade:
 
 
 def _downgrades(
-    checkout: Path, sdk_raises: Iterable[SdkRaise], inventory: list[dict[str, Any]]
+    checkout: Path, sdk_raises: Iterable[SdkRaise], nuget: list[Declared]
 ) -> list[_Downgrade]:
     """The central raises the errors in the SDK raises' projects ask for, by declaration."""
-    declared = _declared(inventory)
     found: dict[str, _Downgrade] = {}
     read = []
     for sdk_raise in sdk_raises:
         assets = str(PurePosixPath(sdk_raise.file).parent / ASSETS)
         read.append(assets)
         for log in _errors(checkout, assets):
-            downgrade = _downgrade(log, assets, sdk_raise, declared)
+            downgrade = _downgrade(log, assets, sdk_raise, nuget)
             seen = found.setdefault(downgrade.declaration.dependency, downgrade)
             if seen.version != downgrade.version:
                 raise _NotForced(
@@ -273,7 +269,7 @@ def _errors(checkout: Path, assets: str) -> list[dict[str, Any]]:
 
 
 def _downgrade(
-    log: dict[str, Any], assets: str, sdk_raise: SdkRaise, declared: list[Declared]
+    log: dict[str, Any], assets: str, sdk_raise: SdkRaise, nuget: list[Declared]
 ) -> _Downgrade:
     """The central raise an error of the assets file asks for, or why it isn't one."""
     code, package, message = log.get("code"), log.get("libraryId"), log.get("message")
@@ -284,14 +280,16 @@ def _downgrade(
     if not isinstance(package, str) or said is None or said[1].casefold() != package.casefold():
         raise _NotForced(f"an NU1109 in {assets} doesn't read as its package's downgrade")
     central, needed, defined = sdk_raise.central, said[2], said[3]
+    named = f"an NU1109 in {assets} names {said[1]}"
+    if central is None:
+        raise _NotForced(f"{named}, and no central file governs {sdk_raise.file}")
     found = [
         d
-        for d in declared
+        for d in nuget
         if d.file == central and d.name.casefold() == package.casefold() and d.line is not None
     ]
-    if central is None or len(found) != 1:
-        where = central or f"no central file of {sdk_raise.file}"
-        raise _NotForced(f"an NU1109 in {assets} names {said[1]}, which {where} doesn't declare")
+    if len(found) != 1:
+        raise _NotForced(f"{named}, which {central} doesn't declare on one line")
     (declaration,) = found
     name, current = declaration.name, declaration.current
     if defined != current:
@@ -304,30 +302,27 @@ def _downgrade(
 def _required(checkout: Path, downgrade: _Downgrade, sdk_raises: Iterable[SdkRaise]) -> Forced:
     """The forced raise with what requires it, after the restore that took it: the highest
     minimum a package of the lock file of an SDK raise its central file governs records for
-    the package, as the check works it out, which must be the version it was raised to."""
+    the package (`highest_minimum`, as the check works it out), which must be the version it
+    was raised to."""
     declaration, version = downgrade.declaration, downgrade.version
-    governing = sorted(
-        (r for r in sdk_raises if r.central == declaration.file), key=lambda r: r.lock
-    )
     raised = f"{declaration.name} in {declaration.file} was raised to {version}, as restore asked"
     stop = partial(
         Failed, dependency=downgrade.by.sets[0], file=declaration.file, line=declaration.line
     )
-    minima = []
-    for sdk_raise in governing:
+    locks = {}
+    for sdk_raise in (r for r in sdk_raises if r.central == declaration.file):
         try:
-            lock = json.loads(read_inside(checkout, sdk_raise.lock))
-            found = nuget_transitive.required_minimum(lock, declaration.name)
+            locks[sdk_raise.lock] = json.loads(read_inside(checkout, sdk_raise.lock))
         except (Unavailable, ValueError):
             raise stop(f"{raised}, and {sdk_raise.lock} can't be read after restore") from None
-        if found is not None:
-            # required_minimum orders every minimum it gives.
-            minima.append((cast(tuple, semver.key(found[0])), sdk_raise.lock, *found))
-    best = max(minima, key=lambda m: m[0]) if minima else None
-    if best is None or best[2] != version:
-        recorded = f"{best[2]}, in {best[1]}" if best else "none"
+    try:
+        best = nuget_transitive.highest_minimum(locks, declaration.name)
+    except ValueError as error:
+        raise stop(f"{raised}, and {error}") from None
+    if best is None or best[0] != version:
+        recorded = f"{best[0]}, in {best[1]}" if best else "none"
         raise stop(f"{raised}, but the highest minimum its SDK raises' locks record is {recorded}")
-    _, lock_file, minimum, package = best
+    minimum, lock_file, package = best
     required_by = {"file": lock_file, "package": package, "version": minimum}
     return Forced(
         declaration.dependency,

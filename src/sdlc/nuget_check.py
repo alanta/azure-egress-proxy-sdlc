@@ -212,7 +212,8 @@ def moves(
     SubjectError when git can't read the commits between them."""
     targets = [t for t in targets if isinstance(t, dict)]
     ids = {d for t in targets if isinstance(d := t.get("dependency"), str)}
-    locks = {d.removeprefix(LOCKED).rpartition(":")[0] for d in ids if d.startswith(LOCKED)}
+    locked = [d for d in ids if nuget_transitive.nuget_locked(d)]
+    locks = {d.removeprefix(LOCKED).rpartition(":")[0] for d in locked}
     if not locks:
         return Moves()
     declared = [
@@ -413,24 +414,23 @@ def _requirement(
             dep_id,
             f"{where}, but the change reaches no MSBuild SDK raise in a project that file governs",
         )
-    minima = []
-    for sdk_raise in sorted(governing, key=lambda r: r.lock):
+    locks = {}
+    for sdk_raise in governing:
         try:
-            lock = json.loads(git_blob(change.checkout, f"{change.head}:{sdk_raise.lock}"))
-            found = nuget_transitive.required_minimum(lock, entry.name)
-        except (SubjectError, ValueError) as error:
-            detail = (
-                f"{where}; whether the MSBuild SDK raise forces it is unknown, as "
-                f"{sdk_raise.lock} can't be read: {error}"
+            locks[sdk_raise.lock] = json.loads(
+                git_blob(change.checkout, f"{change.head}:{sdk_raise.lock}")
             )
-            return Refusal(dep_id, detail, unknown=True)
-        if found is not None:
-            # required_minimum orders every minimum it gives.
-            minima.append((cast(tuple, semver.key(found[0])), sdk_raise.lock, *found))
-    if not minima:
-        locks = ", ".join(r.lock for r in governing)
-        return Refusal(dep_id, f"{where}, which no package of {locks} records a minimum for")
-    minimum_key, lock, minimum, by = max(minima, key=lambda m: m[0])
+        except (SubjectError, ValueError) as error:
+            return _unknown_minimum(dep_id, where, f"{sdk_raise.lock} can't be read: {error}")
+    try:
+        found = nuget_transitive.highest_minimum(locks, entry.name)
+    except ValueError as error:
+        return _unknown_minimum(dep_id, where, str(error))
+    if found is None:
+        return Refusal(
+            dep_id, f"{where}, which no package of {', '.join(sorted(locks))} records a minimum for"
+        )
+    minimum, lock, by = found
     if new != minimum:
         detail = (
             f"{where}, not to {minimum}, the highest minimum a package of {lock} records "
@@ -444,11 +444,18 @@ def _requirement(
             "can order"
         )
         return Refusal(dep_id, detail, unknown=True)
+    minimum_key = cast(tuple, semver.key(minimum))  # highest_minimum orders every minimum
     if minimum_key <= old_key:
         return Refusal(dep_id, f"{where}, which isn't a raise")
     if minimum_key[0][0] != old_key[0][0]:
         return Refusal(dep_id, f"{where}, a new major, which a forced raise never is")
     return {"file": lock, "package": by, "version": minimum}
+
+
+def _unknown_minimum(dep_id: str, where: str, why: str) -> Refusal:
+    """Whether the move is forced is unknown, as a lock file it needs can't be read."""
+    detail = f"{where}; whether the MSBuild SDK raise forces it is unknown, as {why}"
+    return Refusal(dep_id, detail, unknown=True)
 
 
 def _by_the_applier(change: _Change, raised: Forced) -> Refusal | None:

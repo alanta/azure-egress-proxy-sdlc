@@ -6,8 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_check import nuget_extract
 
-from sdlc import derive, nuget_apply
+from sdlc import derive, nuget_apply, renovate
 from sdlc.apply import (
     APPLY_FAILED,
     NO_APPLIER_YET,
@@ -19,6 +20,7 @@ from sdlc.apply import (
 )
 from sdlc.apply import apply_unit as apply_with
 from sdlc.branch import BranchError, _valid, parse
+from sdlc.check import check
 from sdlc.native import DOTNET_IMAGE, NativeError
 from sdlc.subject import SubjectError
 
@@ -100,6 +102,7 @@ PATHS_FILTER = "github-actions:.github/workflows/ci.yml:dorny/paths-filter"
 X_NET = "gomod:proxy/go.mod:golang.org/x/net"
 HTTP = "nuget:Directory.Packages.props:Microsoft.Extensions.Http"
 LOCKED = "locked:src/EgressProxy.Client/packages.lock.json:Azure.Core"
+AZURE_CORE = "nuget:Directory.Packages.props:Azure.Core"
 
 INVENTORY = [
     entry(GOLANG_IMAGE, "proxy/Dockerfile", 5),
@@ -107,6 +110,7 @@ INVENTORY = [
     entry(X_NET, "proxy/go.mod", 47, ecosystem="go"),
     entry(HTTP, "Directory.Packages.props", 24, ecosystem="nuget"),
     entry(LOCKED, "src/EgressProxy.Client/packages.lock.json", 60, origin="locked"),
+    entry(AZURE_CORE, "Directory.Packages.props", 10, ecosystem="nuget", current="1.62.0"),
 ]
 DOCKERFILE_TAG = target(GOLANG_IMAGE, "1.25-alpine", "1.27-alpine")
 
@@ -157,8 +161,11 @@ def test_a_dockerfile_tag_changes_on_its_line_and_nowhere_else(subject):
         (target(PATHS_FILTER, "v4.0.3", "v4.1.0"), "pinned by digest on its line"),
         (target(GOLANG_IMAGE, "1.25-alpine", "1.25-alpine", "digest"), "pinned by digest"),
         (target(GOLANG_IMAGE, "1.25-alpine", "1.25-alpine@sha256:" + "a" * 64), "by digest"),
-        # Azure.Core is Direct in its lock, with no versioned SDK to have set it.
-        (target(LOCKED, "1.53.0", "1.54.0"), "so which SDK sets it can't be told"),
+        # A target its lock file doesn't lock can't be planned.
+        (
+            target("locked:src/EgressProxy.Client/packages.lock.json:Not.Locked", "1", "2"),
+            "doesn't lock Not.Locked",
+        ),
     ],
 )
 def test_a_target_without_an_applier_stops_the_whole_unit_before_any_change(subject, pinned, why):
@@ -808,28 +815,12 @@ FORCED_RAISE = {
 }
 
 
-@pytest.mark.parametrize(
-    "stopped, said",
-    [
-        (SDK_RAISE, f"the MSBuild SDK raise for {ASPIRE_HOSTING}"),
-        (FORCED_RAISE, f"what Aspire.Hosting.AppHost requires in {APPHOST_LOCK}"),
-    ],
-)
-def test_a_nuget_derived_targets_stop_names_the_target_behind_its_cause(stopped, said):
+def test_an_sdk_raises_stop_names_the_first_target_it_sets():
     # The unit's targets are locked-only, so none of them is a line edit.
-    where = {"file": stopped["dependency"].split(":")[1], "line": 3}
-    stop = _Stop(APPLY_FAILED, "no line to edit", stopped, **where)
-
-    # An SDK raise in another lock file, listed first, is no cause of the forced raise.
-    other = {
-        "dependency": "nuget:src/Worker/Worker.csproj:Aspire.AppHost.Sdk",
-        "current": "13.5.4",
-        "version": "13.6.5",
-        "sets": ["locked:src/Worker/packages.lock.json:Aspire.Hosting"],
-    }
-    named = _derived_stop(stop, stopped, [], [other, FORCED_RAISE, SDK_RAISE]).result
-    assert named.stopped == {
-        "detail": f"derived from {said}: no line to edit",
+    where = {"file": "src/AppHost/AppHost.csproj", "line": 3}
+    stop = _Stop(APPLY_FAILED, "no line to edit", SDK_RAISE, **where)
+    assert _derived_stop(stop, SDK_RAISE, []).result.stopped == {
+        "detail": f"derived from the MSBuild SDK raise for {ASPIRE_HOSTING}: no line to edit",
         "dependency": ASPIRE_HOSTING,
         **where,
     }
@@ -872,6 +863,8 @@ def downgrade(old, new):
     return NU1109["logs"][0]["message"].replace(old, new)
 
 
+# A lock file in which no package records a minimum for Microsoft.Extensions.Http.
+NO_HTTP_LOCK = b'{"version": 2, "dependencies": {"net10.0": {}}}'
 FAILS_WITH_NU1109 = (assets(nu1109()), "exit 1: error NU1109: Detected package downgrade")
 RESTORED = (RAISED, None)
 
@@ -1027,9 +1020,13 @@ def test_aspire_needs_a_newer_microsoft_extensions_http(aspire, monkeypatch):
             "restore asks Microsoft.Extensions.Http at 10.0.14 and 10.0.13",
         ),
         (
+            [FAILS_WITH_NU1109, (RAISED | {APPHOST_LOCK: NO_HTTP_LOCK}, None)],
+            "the highest minimum its SDK raises' locks record is none",
+        ),
+        (
             [FAILS_WITH_NU1109, (RAISED | {APPHOST_LOCK: b"{}"}, None)],
             "Microsoft.Extensions.Http in Directory.Packages.props was raised to 10.0.14, as "
-            f"restore asked, and {APPHOST_LOCK} can't be read after restore",
+            f"restore asked, and {APPHOST_LOCK} can't be read: it has no dependencies by framework",
         ),
         (
             [
@@ -1181,3 +1178,145 @@ def test_a_lock_file_the_plan_cant_read_leaves_the_unit_without_an_applier(aspir
     assert result.stopped["detail"].startswith(f"{APPHOST_LOCK} can't be read: ")
     assert result.stopped["dependency"] == SETS[0]
     assert untouched(path, base)
+
+
+def test_lock_drift_of_a_central_version_is_reached_by_restore(subject, monkeypatch):
+    path, base = subject
+    lock = "src/EgressProxy.Client/packages.lock.json"
+    text = (path / lock).read_text().replace('"resolved": "1.53.0"', '"resolved": "1.62.0"')
+    calls = fake_restore(monkeypatch, ({lock: text.encode()}, None))
+    result = apply_unit(path, unit(target(LOCKED, "1.53.0", "1.62.0")), INVENTORY, base)
+
+    assert isinstance(result, Applied), result
+    assert [command for *_, command in calls] == [RESTORE]
+    assert result.step["changed_files"] == [lock]
+
+
+@pytest.mark.parametrize(
+    "dependency, file",
+    [
+        ("locked:proxy/go.sum:golang.org/x/text", "proxy/go.sum"),
+        (f"{LOCKED}#2", "src/EgressProxy.Client/packages.lock.json"),
+    ],
+)
+def test_a_locked_target_of_no_nuget_lock_file_has_no_declaration_line(
+    subject, monkeypatch, dependency, file
+):
+    path, base = subject
+    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran restore"))
+    found = [*INVENTORY, entry(dependency, file, origin="locked")]
+    result = apply_unit(path, unit(target(dependency, "1.0.0", "1.1.0")), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET
+    assert result.stopped["detail"] == f"{dependency} has no declaration line"
+    assert untouched(path, base)
+
+
+def test_the_check_accepts_what_the_applier_made(aspire, monkeypatch):
+    path, base, found = aspire
+    fake_restore(monkeypatch, FAILS_WITH_NU1109, RESTORED)
+    applied = apply_unit(path, unit(*ASPIRE), found, base)
+    assert isinstance(applied, Applied), applied
+
+    monkeypatch.setattr(renovate, "run", nuget_extract)
+    result = check(path, base, ASPIRE, None)
+    assert result["result"] == "passed", result["failures"]
+    assert result["derived_targets"] == applied.derived
+
+
+def test_a_failure_with_a_line_target_and_an_sdk_raise_names_the_sdk_raise(aspire, monkeypatch):
+    path, base, found = aspire
+    fake_restore(monkeypatch, (assets(nu1109(code="NU1101")), "exit 1: NU1101"))
+    azure_core = target(f"nuget:{PROPS}:Azure.Core", "1.62.0", "1.63.0")
+    result = apply_unit(path, unit(azure_core, *ASPIRE), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert (result.stopped["dependency"], result.stopped["file"]) == (SETS[0], APPHOST)
+    assert result.stopped["line"] == 1
+    assert untouched(path, base)
+
+
+def test_a_runtime_that_cant_start_fails_restore(aspire, monkeypatch):
+    path, base, found = aspire
+
+    def missing(*args):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr("sdlc.nuget_apply.container", missing)
+    result = apply_unit(path, unit(*ASPIRE), found, base)
+    assert result == Stopped(
+        APPLY_FAILED,
+        {
+            "detail": "dotnet restore AzureEgressProxy.slnx couldn't start: No such file or "
+            "directory",
+            "dependency": SETS[0],
+            "file": APPHOST,
+            "line": 1,
+        },
+    )
+    assert untouched(path, base)
+
+
+def test_an_nu1109_in_a_project_without_a_central_file_fails(aspire, monkeypatch):
+    path, _, found = aspire
+    git(path, "rm", "--quiet", PROPS)
+    git(path, "commit", "--quiet", "-m", "no central file")
+    base = git(path, "rev-parse", "HEAD").strip()
+    fake_restore(monkeypatch, FAILS_WITH_NU1109)
+    result = apply_unit(path, unit(*ASPIRE), [e for e in found if e["id"] == SDK], base)
+
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert (
+        f"an NU1109 in {ASSETS} names Microsoft.Extensions.Http, and no central file governs "
+        f"{APPHOST}"
+    ) in result.stopped["detail"]
+    assert untouched(path, base)
+
+
+def test_a_central_target_below_what_the_sdk_raise_needs_fails(aspire, monkeypatch):
+    path, base, found = aspire
+    message = downgrade("centrally defined 10.0.12", "centrally defined 10.0.13")
+    fake_restore(monkeypatch, (assets(nu1109(message=message)), "exit 1: NU1109"))
+    http = target(f"nuget:{PROPS}:Microsoft.Extensions.Http", "10.0.12", "10.0.13")
+    result = apply_unit(path, unit(http, *ASPIRE), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert (
+        "restore says Microsoft.Extensions.Http is centrally defined at 10.0.13, not 10.0.12"
+        in result.stopped["detail"]
+    )
+    assert untouched(path, base)
+
+
+def test_two_sdk_raises_force_one_central_raise(aspire, monkeypatch):
+    """A second AppHost, like the first: both restores ask for the same Http, which follows the
+    first SDK raise, and requires it of the first lock file by path."""
+    path, _, found = aspire
+    second = "src/Second"
+    for name in ("AppHost.csproj", "packages.lock.json"):
+        (path / second).mkdir(exist_ok=True)
+        shutil.copy(path / "src/AppHost" / name, path / second / name.replace("AppHost", "Second"))
+    git(path, "add", "--all")
+    git(path, "commit", "--quiet", "-m", "second")
+    base = git(path, "rev-parse", "HEAD").strip()
+    second_sdk = f"nuget:{second}/Second.csproj:Aspire.AppHost.Sdk"
+    found = [*found, entry(second_sdk, f"{second}/Second.csproj", 1, current="13.5.4")]
+    second_targets = [
+        t | {"dependency": t["dependency"].replace("src/AppHost", second)} for t in ASPIRE
+    ]
+    second_assets = f"{second}/obj/project.assets.json"
+    failing = (assets(nu1109()) | {second_assets: assets(nu1109())[ASSETS]}, "exit 1: NU1109")
+    restored = RAISED | {
+        f"{second}/packages.lock.json": RAISED[APPHOST_LOCK],
+        second_assets: RAISED[ASSETS],
+    }
+    calls = fake_restore(monkeypatch, failing, (restored, None))
+    result = apply_unit(path, unit(*ASPIRE, *second_targets), found, base)
+
+    assert isinstance(result, Applied), result
+    second_raise = ASPIRE_SDK_RAISE | {
+        "dependency": second_sdk,
+        "sets": sorted(t["dependency"] for t in second_targets),
+    }
+    assert result.derived == [ASPIRE_SDK_RAISE, second_raise, FORCED_RAISE]
+    assert len(calls) == 2

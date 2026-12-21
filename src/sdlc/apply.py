@@ -14,13 +14,14 @@ name the dependency, or a current value that isn't on it exactly once, fails the
 it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
 the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
 
-A NuGet target only a lock file names (`locked:`) is reached as `nuget_transitive.plan` decides
+A target of a NuGet lock file (`nuget_locked`) is reached as `nuget_transitive.plan` decides
 (`nuget_apply.plan`): restore reaches the lock drift of a declaration, and an MSBuild SDK that
 sets targets is raised on its declaration's line, as a derived target that `sets` them, before
 restore. When restore then fails with NU1109, the central versions it says the raise forces are
 raised as derived targets `required_by` what records the minimum, and restore runs once more
 (`nuget_apply.restore`). A plan that can't be decided makes the unit "no applier yet" with the
-reason, before anything is touched; so does, until the applier pins, a target left to pin.
+reason, before anything is touched; so does, until the applier pins, a target left to pin. Any
+other `locked:` target, such as a go.sum's, has no declaration line.
 
 When `go mod tidy` raises a module's `go` directive to another Go line, the other declarations
 of the Go toolchain on the old line move with it, in the same step: `derive` works out these
@@ -48,7 +49,7 @@ from sdlc import derive, gotoolchain, gover, nuget_apply
 from sdlc.branch import BranchError, commit_step
 from sdlc.check import Unavailable, parse_go_mod_text
 from sdlc.native import CONTAINER_TMP, GO_IMAGE, NativeError, container
-from sdlc.nuget_transitive import LOCKED, Plan, Undecidable
+from sdlc.nuget_transitive import Declared, Plan, Undecidable, nuget_locked
 from sdlc.prepare_record import DETAIL_LENGTH
 from sdlc.subject import SubjectError, _git
 
@@ -146,8 +147,9 @@ def apply_unit(
     Any other exception, an interrupt included, resets the checkout and is raised again; a
     reset that fails raises BranchError."""
     targets = unit["targets"]
+    nuget = nuget_apply.declared(inventory)
     try:
-        edits, planned = _plan(checkout, targets, inventory, base)
+        edits, planned = _plan(checkout, targets, inventory, base, nuget)
     except _Stop as stop:
         return stop.result
 
@@ -157,7 +159,7 @@ def apply_unit(
         _edit(checkout, edits)
         derived = [r.target for r in planned.sdk_raises]
         _move(checkout, derived, inventory, edits)
-        derived += _refresh(checkout, edits, planned, inventory)
+        derived += _refresh(checkout, edits, planned, inventory, nuget)
         derived += _derive(checkout, edits, modules, inventory, toolchains)
         step = commit_step(
             checkout,
@@ -270,7 +272,7 @@ def _move(
         try:
             moves.append(_locate(checkout, target, by_id.get(target["dependency"])))
         except _Stop as stop:
-            stops.append(_derived_stop(stop, behind or target, edits, derived))
+            stops.append(_derived_stop(stop, behind or target, edits))
     # As for targets: one without an applier says what the unit is, over one that fails.
     stops.sort(key=lambda s: s.result.outcome != NO_APPLIER_YET)
     if stops:
@@ -279,7 +281,7 @@ def _move(
         _edit(checkout, moves)
     except _Stop as stop:
         target = next(m.target for m in moves if m.target["dependency"] == stop.dependency)
-        raise _derived_stop(stop, behind or target, edits, derived) from None
+        raise _derived_stop(stop, behind or target, edits) from None
 
 
 def directive_on(text: str, line: int) -> str | None:
@@ -289,27 +291,17 @@ def directive_on(text: str, line: int) -> str | None:
     return words[0] if words else None
 
 
-def _derived_stop(
-    stop: "_Stop", target: dict[str, Any], edits: list[_Edit], derived: list[dict[str, Any]]
-) -> "_Stop":
+def _derived_stop(stop: "_Stop", target: dict[str, Any], edits: list[_Edit]) -> "_Stop":
     """A derived target's stop, named as the unit's target behind its cause, as the record
     names what stopped a unit: the one whose go.mod raised its go directive; for an SDK raise,
-    the first target it sets; for a central raise an SDK raise forces, the first target that
-    the SDK raise among the unit's `derived` targets sets in the lock file that requires it.
-    A forced raise follows an SDK raise in its lock file, as the record requires, so there is
-    one. Where, and the detail, name the derived declaration."""
+    the first target it sets. Where, and the detail, name the derived declaration."""
     if "raise" in target:
         file = target["raise"]["file"]
         behind = next(e.target["dependency"] for e in edits if e.file == file)
         cause = f"the go directive raise in {file}"
-    elif "sets" in target:
+    else:
         behind = target["sets"][0]
         cause = f"the MSBuild SDK raise for {behind}"
-    else:
-        by = target["required_by"]
-        lock = f"locked:{by['file']}:"
-        behind = next(s for d in derived for s in d.get("sets", []) if s.startswith(lock))
-        cause = f"what {by['package']} requires in {by['file']}"
     return _Stop(
         stop.result.outcome,
         f"derived from {cause}: " + stop.result.stopped["detail"],
@@ -319,17 +311,21 @@ def _derived_stop(
 
 
 def _plan(
-    checkout: Path, targets: list[dict[str, Any]], inventory: list[dict[str, Any]], base: str
+    checkout: Path,
+    targets: list[dict[str, Any]],
+    inventory: list[dict[str, Any]],
+    base: str,
+    nuget: list[Declared],
 ) -> tuple[list[_Edit], Plan]:
-    """Where each target is edited, and how the NuGet targets only a lock file names are
-    reached (`nuget_apply.plan`). Every target is looked at before anything changes, and a
-    target without an applier wins over one that fails, so the outcome says what the unit is:
-    a plan that can't be decided has none, nor yet one that pins."""
+    """Where each target is edited, and how the targets of NuGet lock files are reached from
+    the NuGet declarations `nuget` (`nuget_apply.plan`). Every target is looked at before
+    anything changes, and a target without an applier wins over one that fails, so the outcome
+    says what the unit is: a plan that can't be decided has none, nor yet one that pins."""
     by_id = {entry["id"]: entry for entry in inventory}
     edits: list[_Edit] = []
     failures: list[_Stop] = []
     for target in targets:
-        if target["dependency"].startswith(LOCKED):
+        if nuget_locked(target["dependency"]):
             continue
         try:
             edits.append(_locate(checkout, target, by_id.get(target["dependency"])))
@@ -338,9 +334,9 @@ def _plan(
                 raise
             failures.append(stop)
     planned = Plan((), (), ())
-    if any(t["dependency"].startswith(LOCKED) for t in targets):
+    if any(nuget_locked(t["dependency"]) for t in targets):
         try:
-            planned = nuget_apply.plan(checkout, base, targets, inventory)
+            planned = nuget_apply.plan(checkout, base, targets, nuget)
         except Undecidable as error:
             raise _Stop(NO_APPLIER_YET, str(error), {"dependency": error.dependency}) from None
     if planned.pins:
@@ -446,7 +442,11 @@ def _edit(checkout: Path, edits: list[_Edit]) -> None:
 
 
 def _refresh(
-    checkout: Path, edits: list[_Edit], planned: Plan, inventory: list[dict[str, Any]]
+    checkout: Path,
+    edits: list[_Edit],
+    planned: Plan,
+    inventory: list[dict[str, Any]],
+    nuget: list[Declared],
 ) -> list[dict[str, Any]]:
     """Refresh the lock files of every solution and module a change belongs to: restore, with
     the central raises an SDK raise forces (`nuget_apply.restore`), which it returns as derived
@@ -464,7 +464,7 @@ def _refresh(
         _move(checkout, derived, inventory, edits, behind)
 
     try:
-        forced = nuget_apply.restore(checkout, edited, planned, inventory, move)
+        forced = nuget_apply.restore(checkout, edited, planned, nuget, move)
     except nuget_apply.Failed as failed:
         target = {"dependency": failed.dependency}
         raise _Stop(APPLY_FAILED, str(failed), target, **failed.where) from None

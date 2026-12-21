@@ -43,12 +43,14 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from sdlc import msbuild, nuget_lock, semver
 
 LOCKED = "locked:"
 NUGET = "nuget:"
+# The name NuGet gives a project's lock file.
+LOCK_FILE = "packages.lock.json"
 CENTRAL = "Directory.Packages.props"
 # The files above a project that MSBuild may import into it, where a declaration may name a
 # package for it.
@@ -57,6 +59,18 @@ BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
 GOVERNED_TYPES = frozenset({"Direct", "CentralTransitive"})
 # A version range's minimum, inclusive: `[1.2.3, )`, `[1.2.3, 2.0.0]` or `[1.2.3]`.
 RANGE = re.compile(r"\[\s*([^\s,\[\]()]+)\s*(?:,[^\[\]()]*)?[\])]")
+
+
+def nuget_locked(dependency: str) -> bool:
+    """Whether an id is a `locked:` target of a NuGet lock file, which the plan reaches: not one
+    of a go.sum, nor a second entry of a package that the scan tells apart with `#n`."""
+    lock, _, package = dependency.removeprefix(LOCKED).rpartition(":")
+    return (
+        dependency.startswith(LOCKED)
+        and PurePosixPath(lock).name == LOCK_FILE
+        and bool(package)
+        and "#" not in package
+    )
 
 
 class Undecidable(Exception):
@@ -161,10 +175,10 @@ def plan(
     locks: Mapping[str, Any],
     files: Mapping[str, bytes],
 ) -> Plan:
-    """How each `locked:` target of the unit is reached. `inventory` holds the base's
-    declarations, of which only NuGet's count; `locks` each lock file's parsed JSON by its
-    path; `files` the text of every project file and every Directory.Packages.props of the
-    tree, by path. Raises Undecidable."""
+    """How each `locked:` target of a NuGet lock file in the unit (`nuget_locked`) is reached.
+    `inventory` holds the base's declarations, of which only NuGet's count; `locks` each lock
+    file's parsed JSON by its path; `files` the text of every project file and every
+    Directory.Packages.props of the tree, by path. Raises Undecidable."""
     targets = list(targets)
     ids = frozenset(d for t in targets if isinstance(d := t.get("dependency"), str))
     nuget = [d for d in inventory if d.dependency.startswith(NUGET)]
@@ -172,13 +186,13 @@ def plan(
     by_lock: dict[str, list[_Target]] = {}
     for target in targets:
         dependency = target.get("dependency")
-        if not isinstance(dependency, str) or not dependency.startswith(LOCKED):
+        if not isinstance(dependency, str) or not nuget_locked(dependency):
             continue
         lock, _, package = dependency.removeprefix(LOCKED).rpartition(":")
         version = target.get("version")
-        if not lock or not package or not isinstance(version, str) or not version:
+        if not isinstance(version, str) or not version:
             raise Undecidable(
-                f"{dependency} doesn't name a lock file, a package and a version to move to",
+                f"{dependency} doesn't name a version to move to",
                 dependency=dependency,
             )
         by_lock.setdefault(lock, []).append(_Target(dependency, package, version))
@@ -479,3 +493,23 @@ def required_minimum(lock: Any, package: str) -> tuple[str, str] | None:
     highest = max(key for key, *_ in found)
     _, _, by, minimum = min(f for f in found if f[0] == highest)
     return minimum, by
+
+
+def highest_minimum(locks: Mapping[str, Any], package: str) -> tuple[str, str, str] | None:
+    """The highest minimum version that a package of any of the lock files, by path, records for
+    `package` (`required_minimum`), the lock file and the package that records it: on a tie, the
+    first lock file by path. None when none records one. Raises ValueError naming a lock file
+    that can't be read."""
+    found = []
+    for path, lock in sorted(locks.items()):
+        try:
+            minimum = required_minimum(lock, package)
+        except ValueError as error:
+            raise ValueError(f"{path} can't be read: {error}") from error
+        if minimum is not None:
+            # required_minimum orders every minimum it gives.
+            found.append((cast(tuple, semver.key(minimum[0])), minimum[0], path, minimum[1]))
+    if not found:
+        return None
+    _, minimum, path, by = max(found, key=lambda f: f[0])
+    return minimum, path, by

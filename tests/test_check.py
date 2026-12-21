@@ -3324,3 +3324,12 @@ def test_a_pin_beside_a_reference_that_updates_every_package_fails_as_added(nuge
     result = check(path, base, ASPIRE_TARGETS + BCL_TARGETS, None)
     assert (DECLARATION_ADDED, f"nuget:{CONTROL_PLANE}:{BCL}") in ids(result)
     assert result["pins"][0]["projects"] == [TESTS]
+
+
+@pytest.mark.parametrize("dependency", ["locked:go.sum:golang.org/x/text", f"{ASPIRE[0]}#2"])
+def test_a_locked_target_of_no_nuget_lock_file_moves_nothing(nuget_repo, dependency):
+    path, _ = nuget_repo
+    # A go.sum isn't JSON: read as a lock file, it would make the plan unknown.
+    base = rebased(path, **{"go.sum": "golang.org/x/text v0.1.0 h1:x=\n"})
+    targets = [target(dependency, "1.0.0", "1.1.0")]
+    assert nuget_check.moves(path, base, base, inventory(), inventory(), targets) == Moves()

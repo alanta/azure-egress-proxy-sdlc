@@ -15,6 +15,8 @@ from sdlc.nuget_transitive import (
     Plan,
     SdkRaise,
     Undecidable,
+    highest_minimum,
+    nuget_locked,
     plan,
     required_minimum,
 )
@@ -309,8 +311,8 @@ def not_locked(files, locks, inventory, targets):
     targets.append(target(locked(APPHOST_LOCK, "Not.Locked"), "1.0.0", "1.0.1"))
 
 
-def without_a_package(files, locks, inventory, targets):
-    targets.append(target(f"locked:{APPHOST_LOCK}", "1.0.0", "1.0.1"))
+def without_a_version(files, locks, inventory, targets):
+    targets.append(target(locked(APPHOST_LOCK, "Aspire.Hosting"), "13.5.4", ""))
 
 
 def hosting_alone(files, locks, inventory, targets):
@@ -414,7 +416,7 @@ def a_runtime_section(files, locks, inventory, targets):
             f"locked:{APPHOST_LOCK}:Not.Locked",
             f"{APPHOST_LOCK} doesn't lock Not.Locked",
         ),
-        (without_a_package, f"locked:{APPHOST_LOCK}", "doesn't name a lock file, a package"),
+        (without_a_version, HOSTING, "doesn't name a version to move to"),
         (
             hosting_alone_with_its_sdk_only_in_global_json,
             HOSTING,
@@ -507,3 +509,31 @@ def test_a_minimum_that_cant_be_ordered_is_unknown_not_skipped():
 def test_a_lock_file_of_the_wrong_shape_has_no_required_minimum(frameworks, reason):
     with pytest.raises(ValueError, match=re.escape(reason)):
         required_minimum({"dependencies": frameworks}, "MessagePack")
+
+
+@pytest.mark.parametrize(
+    ("dependency", "planned"),
+    [
+        (HOSTING, True),
+        ("locked:proxy/go.sum:golang.org/x/text", False),
+        (f"{HOSTING}#2", False),
+        (f"locked:{APPHOST_LOCK}", False),
+        (f"nuget:{PROPS}:Microsoft.Extensions.Http", False),
+    ],
+)
+def test_only_a_target_of_a_nuget_lock_file_is_planned(dependency, planned):
+    assert nuget_locked(dependency) is planned
+
+
+def test_the_highest_minimum_is_the_first_lock_files_on_a_tie():
+    locks = base_locks()
+    raised = json.loads((FIXTURE / "raised" / APPHOST_LOCK).read_text())
+    found = {"src/Z/packages.lock.json": raised, APPHOST_LOCK: copy.deepcopy(raised)}
+    assert highest_minimum(found, "Microsoft.Extensions.Http") == (
+        "10.0.14",
+        APPHOST_LOCK,
+        "Aspire.Hosting.AppHost",
+    )
+    assert highest_minimum({APPHOST_LOCK: locks[APPHOST_LOCK]}, "No.Such.Package") is None
+    with pytest.raises(ValueError, match=f"^{APPHOST_LOCK} can't be read: "):
+        highest_minimum({APPHOST_LOCK: {}}, "Microsoft.Extensions.Http")
