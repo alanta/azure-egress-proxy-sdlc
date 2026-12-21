@@ -41,7 +41,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - an SDK raised to a version other than the targets' fails as a derived target not reached.
 
   **opus high**.
-- [ ] 3.2 In `check.py`, accept pins and locked targets above their plan (design decision 5):
+- [x] 3.2 In `check.py`, accept pins and locked targets above their plan (design decision 5):
   - `compare` accepts, for each target `nuget_transitive.plan` leaves for pinning, one added `PackageReference` without a version in each project its lock files name, and one added `PackageVersion` at the target version in the central file that governs them;
   - the target's lock entry may go from `Transitive` or `CentralTransitive` to `Direct` at its version;
   - `_target` takes a locked target as reached above its plan in the same major, from the applier's step, for one of two causes. *Required*: the version is exactly `required_minimum` of its lock file. *Superseded* (#37): the unit moves the declaration that governs the package in that lock file, as a target or a derived target, and the lock resolves it at exactly that declaration's new version. It lists the target in `raised_targets` with its cause; only *required* adds a review reason;
