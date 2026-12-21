@@ -22,7 +22,6 @@ from sdlc.apply import apply_unit as apply_with
 from sdlc.branch import BranchError, _valid, parse
 from sdlc.check import check
 from sdlc.native import DOTNET_IMAGE, NativeError
-from sdlc.nuget_transitive import PinTarget, Plan
 from sdlc.subject import SubjectError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
@@ -1186,26 +1185,50 @@ REFERENCE = '    <PackageReference Include="xunit" />\n'
 BCL_DECLARED = entry(f"nuget:{PROPS}:Microsoft.Bcl.Cryptography", PROPS, 28, current="10.0.2")
 
 
+SAME = ("10.0.16", "10.0.16")
+OWN_CPM = "    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>\n"
+PACKABLE = "    <IsPackable>false</IsPackable>\n"
+
+
 @pytest.mark.parametrize(
-    "edit, declared, version, said",
+    "edit, declared, versions, said",
     [
+        (replace(PROPS, CPM, ""), [], SAME, f"{PROPS} doesn't set ManagePackageVersionsCentrally"),
         (
-            replace(PROPS, CPM, ""),
+            replace(PROPS, CPM, CPM.replace(">true<", "> true <")),
             [],
-            "10.0.16",
+            SAME,
             f"{PROPS} doesn't set ManagePackageVersionsCentrally",
         ),
         (
             lambda path: git(path, "rm", "--quiet", PROPS),
             "Directory.Build.props",
-            "10.0.16",
+            SAME,
             f"which no {PROPS} governs, so it isn't under central management",
+        ),
+        (
+            lambda path: git(path, "rm", "--quiet", PROPS),
+            [],
+            SAME,
+            f"{PROPS}, which the inventory declares, isn't in the commit",
+        ),
+        (
+            replace(PROPS, "<Project>", "<!DOCTYPE p>\n<Project>"),
+            [],
+            SAME,
+            f"{PROPS} or the project can't be read safely: a DTD or an entity declaration",
         ),
         (
             replace(PROPS, HTTP_VERSION, BCL_VERSION.replace("10.0.16", "10.0.2") + HTTP_VERSION),
             [],
-            "10.0.16",
+            SAME,
             f"{PROPS} already gives Microsoft.Bcl.Cryptography a version",
+        ),
+        (
+            replace(CONTROLPLANE_TESTS, PACKABLE, PACKABLE + OWN_CPM),
+            [],
+            SAME,
+            "which sets ManagePackageVersionsCentrally itself",
         ),
         (
             replace(
@@ -1214,26 +1237,32 @@ BCL_DECLARED = entry(f"nuget:{PROPS}:Microsoft.Bcl.Cryptography", PROPS, 28, cur
                 REFERENCE + '    <PackageReference Update="*" PrivateAssets="all" />\n',
             ),
             [],
-            "10.0.16",
+            SAME,
             "which may reference Microsoft.Bcl.Cryptography already",
         ),
         (
             replace(PROPS, HTTP_VERSION, BCL_VERSION.replace("10.0.16", "10.0.2") + HTTP_VERSION),
             [BCL_DECLARED],
-            "10.0.16",
+            SAME,
             f"is named by a declaration for {CONTROLPLANE_TESTS}, but {TESTS_LOCK} locks it as "
             "Transitive",
         ),
         (
             lambda path: None,
             [],
-            "10.0.17",
+            ("10.0.16", "10.0.17"),
             f"Microsoft.Bcl.Cryptography is pinned at 10.0.16, 10.0.17 under {PROPS}",
+        ),
+        (
+            lambda path: None,
+            [],
+            ("v10.0.16", "v10.0.16"),
+            f"'{BCL_PACKAGE}' at 'v10.0.16' isn't a package and version the applier pins",
         ),
     ],
 )
 def test_a_pin_the_applier_cant_add_has_no_applier_yet(
-    aspire, monkeypatch, edit, declared, version, said
+    aspire, monkeypatch, edit, declared, versions, said
 ):
     path, _, found = aspire
     base = commit(path, edit)
@@ -1244,11 +1273,31 @@ def test_a_pin_the_applier_cant_add_has_no_applier_yet(
     else:
         found = [*found, *declared]
     monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran dotnet"))
-    result = apply_unit(path, unit(BCL[0], BCL[1] | {"version": version}), found, base)
+    targets = [t | {"version": v} for t, v in zip(BCL, versions, strict=True)]
+    result = apply_unit(path, unit(*targets), found, base)
 
     assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET, result
     assert said in result.stopped["detail"]
     assert result.stopped["dependency"] == BCL_IDS[0]
+    assert untouched(path, base)
+
+
+def test_a_package_that_doesnt_look_like_one_never_reaches_dotnet_add(aspire, monkeypatch):
+    path, _, found = aspire
+
+    def lock_it(path):
+        data = json.loads((path / CONTROLPLANE_LOCK).read_text())
+        package = {"type": "Transitive", "resolved": "1.0.0", "contentHash": "x"}
+        data["dependencies"]["net10.0"]["--source=x"] = package
+        (path / CONTROLPLANE_LOCK).write_text(json.dumps(data))
+
+    base = commit(path, lock_it)
+    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran dotnet"))
+    odd = target(f"locked:{CONTROLPLANE_LOCK}:--source=x", "1.0.0", "1.0.1")
+    result = apply_unit(path, unit(odd), found, base)
+
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET, result
+    assert "'--source=x' at '1.0.1' isn't a package and version" in result.stopped["detail"]
     assert untouched(path, base)
 
 
@@ -1280,12 +1329,6 @@ AFTER_SDK_STEP = [FAILS_WITH_NU1109, RESTORED]
             [*PINNED[:2], ({}, "exit 1: boom")],
             "10.0.16",
             "dotnet restore AzureEgressProxy.slnx failed: exit 1: boom",
-            CONTROLPLANE_TESTS,
-        ),
-        (
-            [],
-            "v10.0.16",
-            f"'{BCL_PACKAGE}' at 'v10.0.16' isn't a package and version the applier pins",
             CONTROLPLANE_TESTS,
         ),
         (
@@ -1324,21 +1367,6 @@ def test_a_pin_that_fails_fails_the_unit_and_changes_nothing(
     assert _valid(result.stopped, "stopped")
     assert len(calls) == len(runs)
     assert untouched(path, base)
-
-
-def test_a_package_that_doesnt_look_like_one_never_reaches_dotnet_add(tmp_path, monkeypatch):
-    lock = "src/P/packages.lock.json"
-    (tmp_path / "src/P").mkdir(parents=True)
-    package = {"type": "Transitive", "resolved": "1.0.0"}
-    data = {"version": 2, "dependencies": {"net10.0": {"--source=x": package}}}
-    (tmp_path / lock).write_text(json.dumps(data))
-    monkeypatch.setattr("sdlc.nuget_apply.container", lambda *a: pytest.fail("ran dotnet"))
-    pin = PinTarget(
-        f"locked:{lock}:--source=x", "--source=x", "1.0.1", lock, "src/P/P.csproj", PROPS
-    )
-
-    with pytest.raises(nuget_apply.Failed, match="isn't a package and version the applier pins"):
-        nuget_apply.pin(tmp_path, Plan((), (), (pin,)))
 
 
 def test_lock_drift_is_reached_by_restore(aspire, monkeypatch):

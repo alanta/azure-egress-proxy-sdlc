@@ -30,14 +30,16 @@ already moved it. Each one still short is pinned in its project with `dotnet add
 package <id> --version <version>`, which adds a `PackageReference` without a version to the
 project and the `PackageVersion` to the central file that governs it, and the solutions they
 belong to are restored once more. Whether a target can be pinned so is decided with the plan,
-before anything is touched (`plan`): its project must be under central package management by
-that central file, which doesn't give the package a version yet, and no reference of the
-project may apply to the package already. A target that a lock file no longer locks, or
-resolves in another major, fails the unit.
+before anything is touched (`plan`): its package and version must look like one; its project
+must be under central package management by that central file, which doesn't give the package
+a version yet and which the project doesn't override; and no reference of the project may
+apply to the package already. A target that a lock file no longer locks, or resolves in
+another major, fails the unit.
 
 Assets files, lock files, project files and restore's output are untrusted data: they are read
 narrowly and never through a symlink, and only versions that are a raise are written. A
-package and version reach `dotnet add` only when they look like one, each as its own argument.
+package and version reach `dotnet add` only when the plan found they look like one, each as its
+own argument.
 """
 
 import json
@@ -132,25 +134,37 @@ def plan(checkout: Path, base: str, targets: list[dict[str, Any]], nuget: list[D
 
 
 def _pinnable(pin: PinTarget, pins: Iterable[PinTarget], files: Mapping[str, bytes]) -> None:
-    """Raises Undecidable when the pin can't be added in the one shape a pin has: its project
-    must be under central package management, by the governing central file, which doesn't
-    give the package a version yet, and no reference of the project may apply to the package
-    already (`msbuild.unreferenced`). The unit's pins of the package under that central file
-    must agree on its version."""
+    """Raises Undecidable when the pin can't be added in the one shape a pin has. Its package
+    and version must look like a NuGet package id and version (`PACKAGE`, `PIN_VERSION`), as
+    they reach `dotnet add`; its project must be under central package management by the
+    governing central file, which doesn't give the package a version yet, while the project
+    doesn't set `ManagePackageVersionsCentrally` itself; and no reference of the project may
+    apply to the package already (`msbuild.unreferenced`). The unit's pins of the package under
+    that central file must agree on its version."""
     stop = partial(Undecidable, dependency=pin.dependency)
     where = f"{pin.dependency} would be pinned in {pin.project}"
+    if not PACKAGE.fullmatch(pin.package) or not PIN_VERSION.fullmatch(pin.version):
+        raise stop(
+            f"{where}, and {pin.package!r} at {pin.version!r} isn't a package and version the "
+            "applier pins"
+        )
     central = pin.central
     if central is None:
         raise stop(f"{where}, which no {CENTRAL} governs, so it isn't under central management")
+    if central not in files:
+        raise stop(f"{where}, and {central}, which the inventory declares, isn't in the commit")
     try:
         if not msbuild.manages_centrally(files[central]):
             raise stop(f"{where}, and {central} doesn't set ManagePackageVersionsCentrally")
         if msbuild.package_versions(files[central], pin.package):
             raise stop(f"{where}, and {central} already gives {pin.package} a version")
-        if not msbuild.unreferenced(files[pin.project], pin.package):
+        project = files[pin.project]
+        if msbuild.sets_property(project, "ManagePackageVersionsCentrally"):
+            raise stop(f"{where}, which sets ManagePackageVersionsCentrally itself")
+        if not msbuild.unreferenced(project, pin.package):
             raise stop(f"{where}, which may reference {pin.package} already")
-    except (KeyError, msbuild.NotAProject):
-        raise stop(f"{where}, and {central} or the project can't be read safely") from None
+    except msbuild.NotAProject as error:
+        raise stop(f"{where}, and {central} or the project can't be read safely: {error}") from None
     versions = sorted(
         {
             p.version
@@ -206,20 +220,14 @@ def pin(checkout: Path, planned: Plan) -> None:
     """Pin each of the plan's targets that its lock file, after the SDK step, still resolves
     below its version, with `dotnet add <project> package <id> --version <version>` in its
     project, then restore every solution a pinned project or its central file belongs to. A
-    target resolved at or above its version, in the same major, needs nothing. Raises Failed:
+    target resolved at or above its version, in the same major, needs nothing. The plan's pins
+    are the ones `plan` found pinnable, whose package and version it checked. Raises Failed:
     also when a lock file can't be read, no longer locks a target, or resolves it in another
-    major, and when a target's package or version doesn't look like one."""
+    major."""
     short = [p for p in planned.pins if _short(checkout, p)]
     solutions: dict[str, Place] = {}
     for target in sorted(short, key=lambda p: (p.project, p.dependency)):
         place = Place(target.project, target.dependency)
-        if not PACKAGE.fullmatch(target.package) or not PIN_VERSION.fullmatch(target.version):
-            raise Failed(
-                f"{target.package!r} at {target.version!r} isn't a package and version the "
-                "applier pins",
-                target.dependency,
-                target.project,
-            )
         command = ("add", f"/src/{target.project}", "package", target.package)
         what = f"dotnet add {target.project} package {target.package} --version {target.version}"
         error = _dotnet(checkout, place, what, *command, "--version", target.version)

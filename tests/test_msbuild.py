@@ -190,7 +190,7 @@ def test_the_subjects_central_file_manages_versions_centrally():
     props = TRANSITIVE / "base" / "Directory.Packages.props"
     assert msbuild.manages_centrally(props.read_bytes())
     assert msbuild.manages_centrally(
-        central("<managepackageversionscentrally> True </managepackageversionscentrally>")
+        central("<managepackageversionscentrally>True</managepackageversionscentrally>")
     )
 
 
@@ -199,6 +199,8 @@ def test_the_subjects_central_file_manages_versions_centrally():
     [
         central(),
         central("<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>"),
+        # MSBuild keeps the whitespace, and `'$(…)' == 'true'` then doesn't hold.
+        central("<ManagePackageVersionsCentrally> true </ManagePackageVersionsCentrally>"),
         central("<ManagePackageVersionsCentrally>$(Cpm)</ManagePackageVersionsCentrally>"),
         central(
             "<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>",
@@ -221,8 +223,30 @@ def test_anything_else_doesnt_manage_versions_centrally(text):
 
 
 @pytest.mark.parametrize(
-    "read", [msbuild.manages_centrally, lambda text: msbuild.unreferenced(text, "A")]
+    "read",
+    [
+        msbuild.manages_centrally,
+        lambda text: msbuild.unreferenced(text, "A"),
+        lambda text: msbuild.sets_property(text, "P"),
+    ],
 )
 def test_a_file_that_isnt_a_project_cant_tell(read):
     with pytest.raises(msbuild.NotAProject):
         read(b"<Other><PropertyGroup /></Other>")
+
+
+@pytest.mark.parametrize(
+    "text, sets",
+    [
+        (central("<managePackageVersionsCentrally>false</managePackageVersionsCentrally>"), True),
+        (central("<P>x</P>", group="<PropertyGroup Condition=\"'$(X)' == ''\">"), False),
+        (
+            b"<Project><Target Name='T'><PropertyGroup><ManagePackageVersionsCentrally>true"
+            b"</ManagePackageVersionsCentrally></PropertyGroup></Target></Project>",
+            True,
+        ),
+        (central("<Nullable>enable</Nullable>"), False),
+    ],
+)
+def test_a_project_may_set_a_property_anywhere(text, sets):
+    assert msbuild.sets_property(text, "ManagePackageVersionsCentrally") is sets
