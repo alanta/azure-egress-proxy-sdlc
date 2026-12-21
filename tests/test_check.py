@@ -42,7 +42,7 @@ from sdlc.derive import Declaration
 from sdlc.nuget_check import Moves
 from sdlc.nuget_lock import LOCK_DETAILS, TRANSITIVE_TYPES, Pin
 from sdlc.nuget_transitive import SdkRaise
-from sdlc.prepare_record import check_problems, schema
+from sdlc.prepare_record import check_problems, move_reasons, schema
 from sdlc.subject import SubjectError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "azure-egress-proxy" / "checkout" / "064aa09"
@@ -2509,6 +2509,26 @@ def test_an_sdk_raise_reaches_the_packages_it_sets(nuget_repo):
     assert valid(result) == []
     unit = {"targets": ASPIRE_TARGETS, "steps": [{"changed_files": result["changed_paths"]}]}
     assert check_problems(unit, result, "check") == []
+
+
+def test_an_sdk_raise_alone_passes_and_names_the_raise_for_review(nuget_repo):
+    """The fixture's raise, but with Http's lock entry and its dependents' requirement as in the
+    base (10.0.12, the base's central version), so restore forces no central raise and the SDK's
+    line is the only move beyond the targets."""
+    path, base = nuget_repo
+    lock = raised()[APPHOST_LOCK].replace(
+        '"Microsoft.Extensions.Http": "10.0.14"', '"Microsoft.Extensions.Http": "10.0.12"'
+    )
+    entry = re.compile(r'(\n      "Microsoft.Extensions.Http": \{\n.*?\n      \})', re.DOTALL)
+    base_lock = (ROOT / "base" / APPHOST_LOCK).read_text()
+    lock = entry.sub(lambda _: entry.search(base_lock)[1], lock, count=1)
+    base_props = (ROOT / "base" / PROPS).read_text()
+    step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock, PROPS: base_props}))
+    result = check(path, base, ASPIRE_TARGETS, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK]
+    assert result["needs_review"] is True
+    assert [(r["kind"], r["dependency"]) for r in move_reasons(result)] == [("sdk_raise", SDK)]
 
 
 def test_a_central_raise_beyond_the_minimum_fails_naming_it(nuget_repo):

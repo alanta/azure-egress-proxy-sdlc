@@ -378,7 +378,8 @@ def a_runtime_section(files, locks, inventory, targets):
         (
             locked_at("Aspire.Hosting.AppHost", "13.5.3"),
             APPHOST_TARGET,
-            f"{APPHOST_TARGET} is set by Aspire.AppHost.Sdk at 13.5.4, but is locked at 13.5.3",
+            f"{APPHOST_TARGET} is set by Aspire.AppHost.Sdk at 13.5.4, but is locked at 13.5.3, "
+            "so which SDK sets it can't be told",
         ),
         (
             moved_to("13.6.4", DASHBOARD),

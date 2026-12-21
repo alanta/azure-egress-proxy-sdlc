@@ -348,7 +348,8 @@ def _sdk_raise(
         if locked != {current}:
             raise Undecidable(
                 f"{target.dependency} is set by {name} at {current}, "
-                f"but is locked at {', '.join(sorted(map(str, locked)))}",
+                f"but is locked at {', '.join(sorted(map(str, locked)))}, "
+                "so which SDK sets it can't be told",
                 dependency=target.dependency,
             )
     versions = sorted({t.version for t in setting})
