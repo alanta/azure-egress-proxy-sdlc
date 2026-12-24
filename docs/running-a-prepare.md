@@ -256,14 +256,17 @@ gh secret list --env factory --repo alanta/azure-egress-proxy-sdlc
 
 ```bash
 gh run list -w factory.yml --repo alanta/azure-egress-proxy-sdlc
+gh run view <id> --web --repo alanta/azure-egress-proxy-sdlc
 gh run download <id> --repo alanta/azure-egress-proxy-sdlc
 ```
+
+The run's page shows the last `prepare.md`, and folded below it the report of each earlier pass and each agent log, also when the prepare failed. It is filled in when the run ends. GitHub allows 1 MiB there, so a long report can lose its end and a long log its start; the page says so, and the artifact has all of it. A run that stopped before it wrote a report or an agent log shows nothing.
 
 The artifact is the run directory, named `<owner>-<repository>-<run id>-<attempt>`, and is kept for 90 days. Its files are those of [What a run writes](#what-a-run-writes). The job's log shows the progress lines of [What the terminal shows](#what-the-terminal-shows).
 
 ### A failed search for token values
 
-Before anything is published, the step "Search the run directory for token values" runs `scripts/ci/check-no-secrets.py` over `runs/` with the three secrets. It fails when a file held the value of a token, and also when something could not be searched. Either way **nothing was uploaded**, and the job's log names the file and the token, never the value.
+Before anything is uploaded or shown on the run's page, the step "Search the run directory for token values" runs `scripts/ci/check-no-secrets.py` over `runs/` with the three secrets. It fails when a file held the value of a token, and also when something could not be searched. Either way **nothing was uploaded or shown on the run's page**, and the job's log names the file and the token, never the value.
 
 If a file held a token value, revoke the token it names and replace it as in [Setting it up](#setting-it-up). The runner is gone after the run, so the file can't be looked at afterwards. To find out how the value got there, run the same prepare locally, against the scratch repository where that is enough. If something could not be searched, the log says what; fix that and run again.
 
@@ -332,7 +335,7 @@ tail -f runs/alanta/azure-egress-proxy/<commit>/<UTC time>/logs/lifecycle-go-1.2
 
 It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out (and every line cut at 300 characters), thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
 
-**Publish an agent log only through the hosted run.** The log holds the agent's own text and the subject's files and CI output. The hosted run publishes it in its artifact, which is public like this repository, by the maintainer's decision ([ADR-0005](adr/ADR-0005-host-the-factory-on-github-actions.md)), and only after [the search for token values](#a-failed-search-for-token-values). That search finds a token value written out in full; it can't catch an encoded or split token. So don't put a log from a local run in an issue, a PR, a gist or a chat. Nothing of the factory reads it back.
+**Publish an agent log only through the hosted run.** The log holds the agent's own text and the subject's files and CI output. The hosted run publishes it in its artifact and on [the run's page](#finding-a-run-and-its-output), which are public like this repository, by the maintainer's decision ([ADR-0005](adr/ADR-0005-host-the-factory-on-github-actions.md)), and only after [the search for token values](#a-failed-search-for-token-values). That search finds a token value written out in full; it can't catch an encoded or split token. So don't put a log from a local run in an issue, a PR, a gist or a chat. Nothing of the factory reads it back.
 
 ### Escalations
 
