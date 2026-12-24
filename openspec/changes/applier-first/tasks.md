@@ -4,7 +4,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 1. The applier goes first
 
-- [ ] 1.1 In `prepare_unit` (`src/sdlc/prepare/__init__.py`), call `apply_unit` for every unit (design decisions 1 to 3):
+- [x] 1.1 In `prepare_unit` (`src/sdlc/prepare/__init__.py`), call `apply_unit` for every unit (design decisions 1 to 3):
   - remove the `run.withheld` gate before the apply;
   - on `Stopped`, a routine unit is left out as today. A breaking unit goes to the agent, unless the outcome is `apply_failed` and one of its targets is `nuget_transitive.nuget_locked`; then it is left out as `apply_failed`, without a marker;
   - move the agent's apply, with everything that follows from its result, out of `prepare_unit` into one function in `src/sdlc/prepare/unit.py`, beside `_repair`. It asks `run.withheld` first. Lower `prepare_unit`'s entry in the size baseline;
