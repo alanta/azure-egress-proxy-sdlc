@@ -11,9 +11,9 @@ The issue that tells the maintainer the factory needs them can't be acted on ([#
 - **An issue about an update has a bounded table** of its packages, versions and advisories.
 - **The reason comes from a fixed list.** What an earlier run no longer tells is said to be unknown.
 - **The run's page shows what happened:** its reports and the agent's logs, without a download. The issue links that page, and the artifact for all files.
-- **Proposal: no need issue for `spending`.** No run raises that need.
+- **The maintainer is told when updates wait for the agent's budget.** Today such updates are only recorded as deferred, and no run raises the `spending` need. A run now raises one, with one issue for all updates that wait.
 
-Not in this change: when an issue is opened, left alone or closed, what identifies a need, the text of open issues, and the status issue.
+Not in this change: when the other issues are opened, left alone or closed, what identifies their needs, and the text of open issues.
 
 ## Capabilities
 
@@ -23,13 +23,15 @@ None.
 
 ### Modified Capabilities
 
-- `status-issue`: what a need issue says, which values it may show, and which needs get one.
+- `status-issue`: what a need issue says, which values it may show, and the need for updates that wait for the agent's budget, on the status issue too.
+- `update-escalation`: the record says which work waits for the budget.
 - `factory-hosting`: what the run's page shows, behind the same token search as the artifact.
 
 ## Impact
 
 - **Code:** the texts in `need_issues.py`; `cli.py`, `prepare/records.py` and `status_issue.py` pass on what they need: the scan record, the attempts of the run's earlier passes, and the run's address.
 - **Hosting:** one step in `factory.yml` and a small script in `scripts/ci`.
-- **Records:** no schema changes.
+- **Records:** the prepare record says that a unit, or the integration's repair, waits for the budget. The per-unit `spending` escalation, which no run raised, goes from the schema and the validator.
+- **Decisions:** ADR-0003 described that escalation. Its text is rewritten.
 - **Public:** issues show versions and advisory ids, as the release PR does. The run's page shows what its public artifact already holds.
 - **Permissions, tools, hosts and settings:** nothing new.

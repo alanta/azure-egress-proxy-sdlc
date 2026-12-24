@@ -2,9 +2,33 @@
 
 ## MODIFIED Requirements
 
+### Requirement: Show the last run, the release PR and what needs the maintainer
+
+The body SHALL show the run's time and scanned commit, the release PR's state (opened, updated, kept or none, with what the integration waits for when there is none), what needs the maintainer, which is the record's escalations, the release PR's CI awaiting approval, each stuck unit and the updates that wait for the agent's budget, by category and what they concern, each linked to its issue on the fork when there is one, and each unit with its outcome. It SHALL say that the machine account keeps it, that its body is replaced each run, and that closing it stops the updates.
+
+#### Scenario: A release PR is open
+
+- **WHEN** the run kept the release PR #154
+- **THEN** the body links #154 and says it is open
+
+#### Scenario: The integration waits for the dry run
+
+- **WHEN** the run has no release PR and the release dry run is pending
+- **THEN** the body says there is no release PR yet and that the integration waits for the release dry run
+
+#### Scenario: The fork's guard isn't met
+
+- **WHEN** the record has a permissions escalation for a guard setting
+- **THEN** "needs the maintainer" names the permissions category and the setting
+
+#### Scenario: Updates wait for the agent's budget
+
+- **WHEN** `go-proxy` and `nuget-root` wait for the agent's budget
+- **THEN** "needs the maintainer" has one line that names both, linked to their one issue, without an amount
+
 ### Requirement: Tell the maintainer about each new blocking need with an issue on the fork
 
-For each need of the run that blocks until the maintainer acts, a unit held for supply chain, a guard setting that stops every push, the release PR's CI awaiting approval, or a stuck unit, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, one of a stuck unit that failed this run without a marker or was left alone for a closed PR whose closer or targets couldn't be read, or one of approval when the release PR's CI wasn't read. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. A spending escalation SHALL get none either: the next run tries again by itself. The title and body SHALL be built only from fixed text and these values of the run's records, sanitised as for a PR body: the names of units, packages and guard settings, versions, advisory ids, PR and issue numbers, and the run's address. The maintainer's mention SHALL be a fixed string from the system's configuration; no other text from the record, the agent, a tool or upstream SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
+For each need of the run that holds up updates, a unit held for supply chain, a guard setting that stops every push, the release PR's CI awaiting approval, a stuck unit, or the updates that wait for the agent's budget, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, one of a stuck unit that failed this run without a marker or was left alone for a closed PR whose closer or targets couldn't be read, one of approval when the release PR's CI wasn't read, or one of updates waiting for the agent's budget when no work waits for it, but a unit or the integration's repair is deferred for another reason, or the integration has units and its CI is neither passed nor failed. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from fixed text and these values of the run's records, sanitised as for a PR body: the names of units, packages and guard settings, versions, advisory ids, PR and issue numbers, what the run's agent spent and may spend, and the run's address. The maintainer's mention SHALL be a fixed string from the system's configuration; no other text from the record, the agent, a tool or upstream SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
 
 #### Scenario: A new escalation
 
@@ -133,3 +157,47 @@ A need issue whose cause this run observed SHALL link the run's page on GitHub A
 
 - **WHEN** a run outside GitHub Actions opens an issue for a failure of its own
 - **THEN** the issue has no link to a run, and says where the report is
+
+### Requirement: Tell the maintainer when updates wait for the agent's budget
+
+When the agent's budget keeps it from at least one unit or from the integration's repair, because too little is left or a cost couldn't be read, the run SHALL have one need in the category spending for all of them together, identified by the waiting units and their targets, and for the repair by the units on the integration and their targets. It SHALL be worked out from enumerated values of the record alone. Work put off by a limit on agent units SHALL NOT raise it. It isn't an escalation, and it holds nothing. Its issue SHALL list the waiting updates in a bounded table, and say what the run's agent spent of its limit, or that this isn't known.
+
+#### Scenario: The budget runs out
+
+- **WHEN** the agent's steps of a run cost $4.62 of $5, and `go-proxy` and `nuget-root` still need the agent
+- **THEN** one issue is opened that lists both, says that $4.62 of $5.00 was spent, and offers to wait, to start a run, to raise the limit and to ignore it
+
+#### Scenario: A cost that can't be read
+
+- **WHEN** the cost of an agent step can't be read, and a later unit needs the agent
+- **THEN** the issue says that what the agent spent couldn't be read, without an amount
+
+#### Scenario: Everything was finished
+
+- **WHEN** the agent's steps cost $4.62 of $5, and no unit or repair needs the agent after them
+- **THEN** the run has no need in the category spending
+
+#### Scenario: Another limit put the work off
+
+- **WHEN** a unit is deferred because the run may give the agent no more units
+- **THEN** the run has no need in the category spending for it, and an open issue of that category stays open when nothing else waits for the budget
+
+#### Scenario: The same updates wait again
+
+- **WHEN** the next run leaves the same units with the same targets waiting for the budget
+- **THEN** no issue is opened while theirs is open, nor after the maintainer closed it
+
+#### Scenario: Other updates wait
+
+- **WHEN** the maintainer closed the issue about `go-proxy` and `nuget-root`, and a later run leaves `docker-major` waiting for the budget
+- **THEN** a new issue is opened
+
+#### Scenario: A followed run
+
+- **WHEN** the first pass of a followed run uses up the budget and leaves a unit waiting, and the last pass builds nothing new
+- **THEN** the run has that need, with what the whole run spent
+
+#### Scenario: The updates got their turn
+
+- **WHEN** a run leaves nothing waiting or deferred, and the integration's CI passed
+- **THEN** the factory closes the open issue

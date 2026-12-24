@@ -23,20 +23,33 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 - [ ] 2.2 Write the issues in `need_issues.title` and `body`, exactly as in the design, in place of `TITLE_CATEGORIES`, `TO_DO` and `CLOSING`. Requirements: "Say what is at stake, why, and what the maintainer can do", "Show an update's versions and advisories in a bounded table", "Give the reason from a fixed list, and say when it isn't known", "Tell the maintainer about each new blocking need with an issue on the fork":
   - move `package`, with `_REPEAT` and `_GO_DIRECTIVE`, from `release.py` to `report.py`, for the table (design decision 4);
   - "the agent changed nothing" becomes a constant in `prepare_record.py`, next to `FAILED_ATTEMPTS`, that `agent.py` also uses. No other `stopped.detail` is read;
-  - the settings by the design's table; one without an entry gets the general text.
+  - the settings by the design's table; one without an entry gets the general text;
+  - the per-unit `spending` need, which no run raises, loses its entry in `UNIT_CATEGORIES` and its tests. Its new text comes in 2.4.
 
-  Verify in `tests/test_need_issues.py`: each issue in the design equals what is rendered from a record with its values, and has at most 100 words outside the table, or 125 with a variant's sentence; one test per scenario of the first three requirements; every reason and both variants; a refused host in the evidence and in a step never shows; each setting `fork_guard.check` names has an entry or gets the general text; and for "A hostile value", `@someone`, `#12`, a URL, `|`, a newline and 500 characters as name, version and advisory id. **opus high**.
-- [ ] 2.3 Proposal, only when the maintainer agrees (design decision 7): drop `spending` from the need issues. `keep` takes the needs of `supply_chain`, `permissions`, `approval` and `stuck` as blocking, in place of the check on what an escalation holds; `UNIT_CATEGORIES` goes. The line in `CATEGORIES` and the schema stay. Remove the tests of spending issues, and test that a spending escalation is on the status issue and gets no issue of its own. **opus high**.
-- [ ] 2.4 Bring the documents in line:
-  - `docs/running-a-prepare.md`, "The need issues": what an issue says, what closing one silences per category, and no spending. Under "Escalations" and in the row `held`: after the allowlist is changed, a held unit also needs its branch `sdlc/<unit>` deleted, or a new commit on `main`;
-  - `docs/adr/ADR-0003-escalation-policy.md`, "Resolving an item": the same correction;
+  Verify in `tests/test_need_issues.py`: each issue in the design but spending equals what is rendered from a record with its values, and has at most 100 words outside the table, or 125 with a variant's sentence; one test per scenario of the first three requirements; every reason and both variants; a refused host in the evidence and in a step never shows; each setting `fork_guard.check` names has an entry or gets the general text; and for "A hostile value", `@someone`, `#12`, a URL, `|`, a newline and 500 characters as name, version and advisory id. **opus high**.
+- [ ] 2.3 Record that work waits for the agent's budget (design decision 7). Requirement: "Defer agent work above the spending cap":
+  - `Run.withheld` (`src/sdlc/prepare/run.py`) says, besides why, whether the budget is the cause. `_apply_by_agent` and `_repair` (`prepare/unit.py`) and `_repair_integration` (`prepare/integration_repair.py`) then set `waits_for_budget: true` on the unit, or on the integration's repair;
+  - `schemas/prepare-record.json`: that field, only on a `deferred` unit or integration repair. Remove the escalation category `spending`, `integration` as an escalation's unit, and the state `held` of both repairs;
+  - `prepare_record.py`: `_spending_problems` refuses the field when enough was left for a step, in place of its check on the escalation. Remove what `_escalation_problems`, `_holding`'s callers and the repair states do for spending alone.
+
+  Verify in `tests/test_prepare.py`, with whole runs and a fake agent runner that reports costs: its steps reach the cap and the next two breaking units have the field; an unread cost gives it too; a run whose last agent step reaches the cap, with nothing after it, has it nowhere; `max_agents` and `agents` don't give it. In `tests/test_integration_repair.py`, the same for the repair. In `tests/test_prepare_record.py`, the field on another outcome, and with enough left, is refused. **opus high**.
+- [ ] 2.4 Raise the `spending` need and write its issue, exactly as in the design (design decision 7). Requirements: "Tell the maintainer when updates wait for the agent's budget", "Show the last run, the release PR and what needs the maintainer", "Tell the maintainer about each new blocking need with an issue on the fork":
+  - `need_issues.needs_of` adds the one need, concerning `{"waiting": [{"unit", "targets"}, ...]}` in the order of the names, with `integration` for the repair. `keep` counts it among those that get an issue, and `_unsettled` follows the design's rule for its category;
+  - `need_text` names the waiting updates, at most 5 and how many more, for the status issue; `prepare_report.render` lists the need under "Needs the maintainer", as it does the stuck units;
+  - `title` and `body`: a row per update, 20 rows, 3 package names a row, and the amounts from `follow`, else from `spending`.
+
+  Verify in `tests/test_need_issues.py`: the design's issue, and one test per scenario of the first requirement, with its three variants. In `tests/test_follow.py`, a followed run with a fake agent whose costs reach the cap in the first pass opens one issue after its last pass, with the whole run's spending; a second run with the same units opens none. In `tests/test_status_issue.py`, one line without an amount. **opus high**.
+- [ ] 2.5 Bring the documents in line:
+  - `docs/running-a-prepare.md`, "The need issues": what an issue says, what closing one silences per category, and the issue about the agent's budget. Under "Escalations" and in the row `held`: after the allowlist is changed, a held unit also needs its branch `sdlc/<unit>` deleted, or a new commit on `main`;
+  - `docs/running-a-prepare.md`, the agent's budget: "Escalations" loses its `spending` row, and "The agent and its cap" and the row `deferred` say that the maintainer is told;
+  - `docs/adr/ADR-0003-escalation-policy.md`: "Resolving an item" gets the same correction. Agent spending stays one of the four reasons to involve the maintainer, but as one notice per run, like a stuck unit, that holds nothing: "How an escalation is raised", "What happens to the item", "The channel" and "The spending limits";
   - `docs/code-map.md`: `need_issues`, `report` and the new script.
 
   Verify: a fresh agent that reads only "Escalations" and "The need issues" says correctly how to release a unit held for a refused host, and what closing a `permissions` issue does. **sonnet medium**.
 
 ## 3. End to end
 
-- [ ] 3.1 Let the maintainer judge a real `permissions` issue on the scratch repository, never the subject (design decision 8, a proposal). Do this after the merge, since the `factory` environment admits only `main`. No agent runs, and nothing is spent:
+- [ ] 3.1 Let the maintainer judge a real `permissions` issue on the scratch repository, never the subject (design decision 8). Do this after the merge, since the `factory` environment admits only `main`. No agent runs, and nothing is spent:
   - as the machine account, add an Actions variable `NEED_TEST` to `alanta-factory/azure-egress-proxy-scratch`, empty, or `x` if GitHub refuses that. The factory then pushes nothing there;
   - run `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch -f max-agent-units=0`;
   - give the maintainer the issue without explanation, and ask: can you decide and act from this and its links alone? They judge the run's page it links to as well;

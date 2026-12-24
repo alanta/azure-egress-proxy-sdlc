@@ -16,12 +16,13 @@ See proposal.md for why. The issues below are the main thing to review: they are
 - Every sentence is true of the code, also when the run knows little.
 
 **Non-Goals:**
-- Changing what a marker remembers, what releases a held unit, or what identifies a need.
+- Changing what a marker remembers, what releases a held unit, or what identifies the needs that runs raise today.
+- Changing the spending limits.
 - Updating an open issue when a later attempt fails for another reason.
 
 ## The issues
 
-Each body starts with the hidden comment the factory finds its issues by. The values come from real scans; the hold and the approval are examples.
+Each body starts with the hidden comment the factory finds its issues by. The values come from real scans; the hold, the approval and the spending are examples.
 
 ### Stuck
 
@@ -138,6 +139,33 @@ Title: `Release PR 158 for azure-egress-proxy waits for you to approve its CI`
 - **Ignore it:** close this issue. You won't be told again that this PR waits for approval.
 ```
 
+### Spending
+
+Title: `31 security fixes for azure-egress-proxy wait for the agent's budget`
+
+```markdown
+<!-- sdlc-need: spending 160de0c2586b69920a99260825d011fb9a1c0e696a80e750b24dfc7e8e2b4e91 -->
+@alanta, these updates wait, because the factory's agent has too little budget left:
+
+| Update | Packages | Security fixes |
+| --- | --- | --- |
+| go-proxy | github.com/klauspost/compress, Go, golang.org/x/crypto and 3 more | 26 |
+| nuget-root | Aspire.Dashboard.Sdk.linux-x64, Aspire.Hosting, Aspire.Hosting.AppHost and 3 more | 5 |
+
+**Why:** the agent spent $4.62 of the $5.00 it may spend in a run. [See what happened](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51671502402) or [download all files](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51671502402#artifacts).
+
+**Your options**
+
+- **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
+- **Don't wait:** [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) now.
+- **Raise the limit:** change `CAP_USD` in [reasons.py](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/prepare/reasons.py) in a PR.
+- **Ignore it:** close this issue. You won't be told again while exactly these updates wait.
+```
+
+- **When a cost couldn't be read,** the reason is "what the agent spent couldn't be read, so it was stopped."
+- **Without advisories,** the title is `2 updates for azure-egress-proxy wait for the agent's budget`, and the table has no column for security fixes.
+- **When the repair of the combined updates waits,** the table has the row "repair of the next release", without packages. When nothing else waits, the title is `The next release of azure-egress-proxy waits for the agent's budget`.
+
 ### Variants
 
 - **An earlier run made the attempt.** The links after "Why" are replaced by one sentence: `An earlier run found this and its details aren't known here; look in [the factory's runs](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) around the date of the latest commit on [the branch](https://github.com/alanta-factory/azure-egress-proxy/commits/sdlc/nuget-root).`
@@ -184,23 +212,35 @@ The agent can choose an address, and a host name can carry a message, so showing
 
 `GITHUB_REPOSITORY` and `GITHUB_RUN_ID`, when `GITHUB_ACTIONS` is `true`, and only when the result matches the pattern `fork_ci` already uses. The links to the factory's own files use a fixed repository name, like the maintainer's mention.
 
-### 7. Proposal, not confirmed by the maintainer: no need issue for `spending`
+### 7. Updates that wait for the budget are one need of the run
 
-No run raises this need. If one did, the next run would try again by itself, with a new limit, so it wouldn't wait for the maintainer. Its texts, and the code and tests only they use, go. `keep` then opens issues for a fixed list of categories: `supply_chain`, `permissions`, `approval` and `stuck`.
+Today `Run.withheld` puts the work off, and only the text of `stopped.detail` says why. ADR-0003 has such units escalated, while `update-escalation` says they are not. Now:
 
-The record's schema, the spending limits and ADR-0003, which has spending as an escalation but promises no issue for it, don't change. Its one line in `CATEGORIES` stays, as `review`'s does: the status issue uses it for every category the schema allows.
+- **The record says it.** A deferred unit, and a deferred repair of the integration, get `waits_for_budget: true` when the budget kept the agent from them: too little left, or a cost that couldn't be read. `withheld` looks at `--agent-unit` and `--max-agent-units` first, so work that those put off doesn't get it. Raising the budget wouldn't help that work. The validator refuses the field when enough was left for a step.
+- **`needs_of` derives one need from it,** as it does for a stuck unit. A run in which everything was finished has none, however much it spent.
+- **It is a notice, not an escalation.** Nothing is held for a decision: the next run tries again. The maintainer wants to know all the same, so it gets an issue.
+- **The per-unit escalation goes.** The schema, the validator and `need_issues` have a `spending` escalation that holds one unit, or the integration's repair, and a repair state `held` for it. No run ever made them.
 
-*To revert:* drop task 2.3 and the words on spending in the first requirement of the `status-issue` delta, and give the category a text in task 2.2.
+*Alternative:* raise that escalation. It holds one unit each, so it gives one issue per update for one cause. It also makes the unit `held`, which elsewhere means that it waits for a decision and has a marker.
 
-### 8. Proposal, not confirmed by the maintainer: judge only the `permissions` issue end to end
+**The key** is made from every waiting unit with its targets, in the order of their names. For the repair, it is the units on the integration with their targets. So:
 
-A setting of the scratch fork can be put wrong and right again for free. A real `stuck` issue would need a failing update on scratch: two PRs there, and an agent's repair. So the maintainer judges the `stuck` issue when a real one occurs, and #110 stays open until then.
+- **The same updates waiting again** find their issue: open, it is left alone; closed by the maintainer, it stays closed.
+- **Another set** opens a new issue, and the factory closes the old one. That includes a smaller set after a run made some of them: the maintainer is told what is left.
+- **When none waits,** the factory closes the issue. When the same set waits again after that, it opens a new one.
+- **When this run can't tell,** the issue stays open: no work waits for the budget, but a unit or the repair is deferred for another reason, or the integration has units and its CI is neither passed nor failed. A run with `max-agent-units=0` thus closes nothing it knows nothing about. The key is a hash, so the issue doesn't say which units it concerned, and this rule looks at all of them.
 
-*To revert:* add to task 3.1 a change on scratch that makes an update's build fail.
+**A followed run** needs nothing extra. The spending and the number of agent units count over the whole run, and no agent starts once the budget is used up. So a unit that waits in one pass is put off for the same reason in the next, and the last pass's record has it.
+
+**The amounts** come from the record's `follow` in a followed run, since `spending` is then the last pass's own, and else from `spending`. They are shown in the issue only; the status issue lists the waiting updates without amounts.
+
+### 8. Only the `permissions` issue is judged end to end
+
+A setting of the scratch fork can be put wrong and right again for free. A real `stuck` issue would need a failing update on scratch: two PRs there, and an agent's repair. So the maintainer judges the `stuck` issue when a real one occurs, and #110 stays open until then. The `spending` issue would cost a budget; a test of a whole run with a fake agent shows that it is raised.
 
 ### 9. What closing silences stays as it is
 
-What a need concerns decides what closing covers: for `stuck` the update with its versions, for `supply_chain` the update's name, for `permissions` the setting, and for `approval` the PR. "Ignore it" says so in each issue.
+What a need concerns decides what closing covers: for `stuck` the update with its versions, for `supply_chain` the update's name, for `permissions` the setting, for `approval` the PR, and for `spending` the exact set of waiting updates. "Ignore it" says so in each issue.
 
 ## What each text promises, and where the code does it
 
@@ -217,6 +257,9 @@ What a need concerns decides what closing covers: for `stuck` the update with it
 | The next run reads the settings again, and closes the issue | `prepare/run.py:225-249`, `need_issues.py:315-319` |
 | After a closed release PR, no new one until its updates change | `release.py:260-263, 436-460` |
 | The run's page names a refused address, and what is wrong with a setting | `prepare/unit.py:522-527`, `prepare/records.py:47-73`, `prepare_report.py:349-360`, decision 1 |
+| The next run has a full budget and tries again | `prepare/run.py:87, 101`; a deferred unit has no marker, `prepare/unit.py:153-155` |
+| Updates can wait again when other work uses the budget first | `prepare/__init__.py:192`: units go in the selection's order, and each spends from the same budget |
+| `CAP_USD` is the limit of a run | `prepare/reasons.py:55`, `prepare/run.py:87` |
 | `#artifacts` has all files | `factory.yml`, "Publish the run directory", under the same condition as decision 1 |
 
 ## Risks / Trade-offs
