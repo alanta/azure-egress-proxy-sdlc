@@ -86,8 +86,8 @@ Title: `26 security fixes for azure-egress-proxy are held over a blocked interne
 
 - **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry. Merging alone doesn't release the update.
 - **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy), then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
-- **Fix it yourself** in a PR. The first run after `main` has the new versions closes this.
-- **Ignore it:** close this issue. You won't be told about later blocked addresses for go-proxy either.
+- **Fix it yourself** in a PR. The first run after `main` has the new versions closes this issue.
+- **Ignore it:** close this issue. Later blocked addresses for go-proxy are silenced too.
 ```
 
 ### Permissions
