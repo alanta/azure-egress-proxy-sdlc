@@ -7,7 +7,7 @@ Update integration combines the selected units, one by one and in a deterministi
 
 ### Requirement: Integrate the units one by one
 
-Each run SHALL build `sdlc/integration` on the fork as the scanned commit with each candidate unit's change on top, in the selection's order. The candidates SHALL be the selected units, minus those closed by the maintainer, those with a marker for the same scanned commit, targets and reasons, those without an applier, and those the run can't give the agent. Each change SHALL be made, checked and verified on the integration's state so far, and SHALL join the branch only when it passes.
+Each run SHALL build `sdlc/integration` on the fork as the scanned commit with each candidate unit's change on top, in the selection's order. The candidates SHALL be the selected units, minus those closed by the maintainer, those with a marker for the same scanned commit, targets and reasons, routine units without an applier, and units that need the agent and that the run can't give it. Each change SHALL be made, checked and verified on the integration's state so far, and SHALL join the branch only when it passes.
 
 #### Scenario: Two units in order
 
