@@ -89,7 +89,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 5. End to end
 
-- [ ] 5.1 Run a real prepare on the scratch repository, `alanta/azure-egress-proxy-scratch`, once it has been refreshed from the subject's `main`. The refresh brings in `CentralPackageTransitivePinningEnabled`, so the SDK raise meets NU1109 there as it does on the subject. Run it as `docs/running-a-prepare.md` describes (`--follow`). Verify that unit `nuget-root` is applied by the applier and its check passes. The record must show:
+- [x] 5.1 Run a real prepare on the scratch repository, `alanta/azure-egress-proxy-scratch`, once it has been refreshed from the subject's `main`. The refresh brings in `CentralPackageTransitivePinningEnabled`, so the SDK raise meets NU1109 there as it does on the subject. Run it as `docs/running-a-prepare.md` describes (`--follow`). Verify that unit `nuget-root` is applied by the applier and its check passes. The record must show:
   - `Aspire.AppHost.Sdk` raised to 13.6.5 as a derived target that sets the Aspire targets;
   - Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it;
   - Microsoft.Bcl.Cryptography pinned in ControlPlane and ControlPlane.Tests;
@@ -97,5 +97,11 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - the change marked "needs review", with each reason.
 
   The fork's CI on the integration must pass, and the release PR body must say the same. Record each surprise as a task or an issue, not a silent fix. **sonnet**.
-- [ ] 5.2 Once the PR has merged (the `factory` environment admits only `main`), run the factory on GitHub Actions on the scratch repository: `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch`. Verify in the run's artifact and on the scratch fork that `nuget-root` is applied, its check passed, and the fork's CI passed. Verify that the scratch status issue no longer lists the unit as "no applier yet". **sonnet**.
-- [ ] 5.3 Check the next daily factory run on the subject. Verify that `nuget-root` is applied with Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it. Verify also that its check passed, the fork's CI passed, and the release PR on the subject says why it needs review. **sonnet**.
+
+  Evidence: run 51563726205, on GitHub Actions instead of a laptop.
+- [x] 5.2 Once the PR has merged (the `factory` environment admits only `main`), run the factory on GitHub Actions on the scratch repository: `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch`. Verify in the run's artifact and on the scratch fork that `nuget-root` is applied, its check passed, and the fork's CI passed. Verify that the scratch status issue no longer lists the unit as "no applier yet". **sonnet**.
+
+  Evidence: run 51563726205.
+- [x] 5.3 Check the next daily factory run on the subject. Verify that `nuget-root` is applied with Microsoft.Extensions.Http raised in `Directory.Packages.props` to 10.0.14, the minimum Aspire.Hosting.AppHost 13.6.5 records, as a derived target required by it. Verify also that its check passed, the fork's CI passed, and the release PR on the subject says why it needs review. **sonnet**.
+
+  Evidence: run 51577828316, release PR alanta/azure-egress-proxy#158.
