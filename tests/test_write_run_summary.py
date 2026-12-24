@@ -178,15 +178,40 @@ def test_many_logs_and_long_reports_each_keep_a_part(run, tmp_path):
     )
 
 
-@pytest.mark.parametrize("line", ["a line in the fence\n", "</details> in the fence\n"])
-def test_cut_report_leaves_no_fence_or_fold_open(run, tmp_path, line):
-    opened = "# Pass 1\n<details>\n<summary>x</summary>\n\n~~~\nclosed\n~~~\n\n````\n```\n"
-    (run / "prepare.pass-1.md").write_text(opened + line * 100_000)
-    (run / "prepare.pass-2.md").write_text("# Pass 2\n")
+def test_long_report_is_whole_when_the_logs_leave_room(run, tmp_path):
+    (run / "prepare.md").write_text("# Prepare\n" + "- a line\n" * 100_000 + "the end\n")
+    (run / "logs" / "a-apply.log").write_text("short\n")
 
     page = _page(tmp_path)
 
-    assert page.endswith(
-        f"\n{line}````\n\n</details>\n\n> **Cut here:** {REPORT_CUT}. "
-        "The run's artifact has all of it.\n\n</details>\n\n"
-    )
+    assert "\nthe end\n" in page
+    assert REPORT_CUT not in page
+    assert _blocks(page)[0] == ["short"]
+
+
+def test_long_log_is_whole_when_the_reports_leave_room(run, tmp_path):
+    (run / "prepare.md").write_text("# Prepare\n")
+    (run / "logs" / "a-apply.log").write_text("first\n" + "a line\n" * 130_000)
+
+    page = _page(tmp_path)
+
+    assert LOG_CUT not in page
+    assert _blocks(page)[0][0].startswith("first\n")
+
+
+def test_directory_named_like_a_report_or_log_is_passed_over(run, tmp_path):
+    for name in ("prepare.md", "prepare.pass-2.md", "logs/d-apply.log"):
+        (run / name).mkdir()
+    (run / "prepare.pass-1.md").write_text("# Pass 1\n")
+
+    assert _page(tmp_path) == "# Pass 1\n\n"
+
+
+def test_latest_of_several_run_directories_is_shown(run, tmp_path):
+    # The commit's directory sorts the other way round than the start time.
+    for commit, start in (("b", "20261222T114941Z"), ("a", "20261223T042312Z")):
+        other = run.parents[1] / commit / start
+        other.mkdir(parents=True)
+        (other / "prepare.md").write_text(f"# Started {start}\n")
+
+    assert _page(tmp_path) == "# Started 20261223T042312Z\n\n"

@@ -13,9 +13,10 @@ are rendered. The logs are untrusted: each is literal text in a code fence longe
 run of backticks in it. Nothing that was read is printed, since the job's log is where GitHub
 reads workflow commands.
 
-GitHub refuses a page over 1 MiB. The reports get at most half and the logs the rest, in
-equal shares, of which a short one leaves what it doesn't need to the others. A report that
-doesn't fit loses its end and a log its start, and the page says so.
+GitHub refuses a page over 1 MiB. When the reports and logs don't fit together, each kind gets
+what the other doesn't need, and at least half, in equal shares, of which a short one leaves
+what it doesn't need to the others. A report that doesn't fit loses its end and a log its
+start, and the page says so.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-# Below GitHub's 1,048,576, which leaves room for what `_open_blocks` adds to a cut report.
+# Below GitHub's limit of 1 MiB, 1,048,576 bytes.
 PAGE_BYTES = 1_000_000
 PASS_REPORT = re.compile(r"prepare\.pass-(\d+)\.md")
 # Control characters but tab and newline, and the surrogates of a file name that isn't UTF-8.
@@ -51,22 +52,21 @@ def main(root: Path) -> int:
         return 0
     passes = {
         int(match[1]): path
-        for path in run.glob("prepare.pass-*.md")
+        for path in _files(run, "prepare.pass-*.md")
         if (match := PASS_REPORT.fullmatch(path.name))
     }
     # The last pass's report is also prepare.md, unless an error stopped a later pass.
     last = passes.pop(max(passes)) if passes else None
-    if (run / "prepare.md").is_file():
-        last = run / "prepare.md"
+    last = next(iter(_files(run, "prepare.md")), last)
 
     reports: list[Part] = [partial(_report, None, _read(last))] if last else []
     reports += [partial(_report, f"Report of pass {n}", _read(passes[n])) for n in sorted(passes)]
     # By stem, so that `x-apply.log` comes before `x-apply-2.log`.
-    paths = sorted((run / "logs").glob("*.log"), key=lambda path: path.stem)
+    paths = sorted(_files(run, "logs/*.log"), key=lambda path: path.stem)
     logs: list[Part] = [partial(_log, path.name, _read(path)) for path in paths]
 
-    page = "".join(_share(reports, PAGE_BYTES // 2))
-    page += "".join(_share(logs, PAGE_BYTES - _size(page)))
+    page = _share(reports, max(PAGE_BYTES // 2, PAGE_BYTES - sum(_sizes(logs))))
+    page += _share(logs, PAGE_BYTES - _size(page))
     if page:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "ab") as summary:
             summary.write(page.encode())
@@ -75,9 +75,14 @@ def main(root: Path) -> int:
 
 def _run_directory(root: Path) -> Path | None:
     """The directory of the run: the latest, by the start time that names it."""
-    found = {path.parent for path in root.rglob("prepare*.md")}
-    found |= {path.parent for path in root.rglob("logs") if path.is_dir()}
+    found = {path.parent for path in _files(root, "**/prepare*.md")}
+    found |= {path.parent.parent for path in _files(root, "**/logs/*.log")}
     return max(found, key=lambda path: path.name, default=None)
+
+
+def _files(directory: Path, pattern: str) -> list[Path]:
+    """The regular files that match: a directory can be named like a report or a log."""
+    return [path for path in directory.glob(pattern) if path.is_file()]
 
 
 def _read(path: Path) -> str:
@@ -90,17 +95,22 @@ def _size(text: str) -> int:
     return len(text.encode())
 
 
-def _share(parts: list[Part], room: int) -> list[str]:
+def _sizes(parts: list[Part]) -> list[int]:
+    """What each part takes when nothing of it is cut."""
+    return [_size(part(sys.maxsize)) for part in parts]
+
+
+def _share(parts: list[Part], room: int) -> str:
     """The parts, each in an equal share of `room`. The smallest goes first, so that what it
     leaves is shared by the ones after it."""
-    sizes = [_size(part(sys.maxsize)) for part in parts]
+    sizes = _sizes(parts)
     shown = [""] * len(parts)
     waiting = len(parts)
     for i in sorted(range(len(parts)), key=sizes.__getitem__):
         shown[i] = parts[i](room // waiting)
         room -= _size(shown[i])
         waiting -= 1
-    return shown
+    return "".join(shown)
 
 
 def _report(title: str | None, text: str, room: int) -> str:
@@ -115,24 +125,7 @@ def _report(title: str | None, text: str, room: int) -> str:
     kept = text.encode()[:keep].decode("utf-8", "ignore")
     # Whole lines only: half a table row or code span would render as something else.
     kept = kept.rpartition("\n")[0] or kept
-    return before + kept + _open_blocks(kept) + after
-
-
-def _open_blocks(report: str) -> str:
-    """What closes the code fence and the folds that a cut left open in a report."""
-    fence, folds = "", 0
-    for line in report.split("\n"):
-        mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
-        if fence:
-            if mark and mark[1].startswith(fence) and not mark[2].strip():
-                fence = ""
-        elif mark:
-            fence = mark[1]
-        elif line.startswith("<details"):
-            folds += 1
-        elif line.startswith("</details>"):
-            folds -= 1
-    return (f"\n{fence}" if fence else "") + "\n\n</details>" * folds
+    return before + kept + after
 
 
 def _log(name: str, text: str, room: int) -> str:

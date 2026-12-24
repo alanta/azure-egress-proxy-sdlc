@@ -181,7 +181,7 @@ A step in `factory.yml` runs `scripts/ci/write-run-summary.py`, beside the token
 - **Only after the token search succeeded,** as for the upload, and also after a failed prepare. The page shows nothing the public artifact doesn't.
 - **Reports are rendered.** They are the factory's own Markdown, which already escapes what comes from elsewhere.
 - **Logs are untrusted.** Each is in a code fence longer than the longest run of backticks in it, so nothing in the log can end the fence. The script never prints a report or log: the job log would read workflow commands in it.
-- **Cut to fit.** GitHub refuses a summary over 1 MiB. The reports get at most half and the logs the rest, each in equal shares. A report loses its end, and a log its start, since the end of a log explains a failure. The page says what was cut.
+- **Cut to fit.** GitHub refuses a summary over 1 MiB. When the reports and logs don't fit, the reports get what the logs don't need and the logs what the reports don't need, each at least half, in equal shares. An agent log keeps its end and a report its start, since the end of a log explains a failure. Every report and log keeps a part, and each that was cut says so.
 
 The issue is written moments before this step runs, so the page is empty until the run has ended. The text leaves that out.
 
