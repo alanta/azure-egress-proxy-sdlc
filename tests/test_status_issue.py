@@ -35,11 +35,16 @@ def a_record():
     return found | status_issue.NOT_YET
 
 
+def without_needs(record):
+    """The record without escalations and without the units that are stuck or held."""
+    units = [u for u in record["units"] if "marker" not in u]
+    return record | {"escalations": [], "units": units}
+
+
 @pytest.fixture
 def calm(record):
     """A record without needs: only the status issue is written."""
-    record["escalations"] = []
-    return record
+    return without_needs(record)
 
 
 class FakeIssues:
@@ -223,6 +228,19 @@ def test_the_body_shows_the_run_the_release_pr_the_needs_and_the_units(record):
         assert f"| {unit['name']} |" in body
 
 
+def test_an_already_attempted_unit_is_listed_with_its_issue(record):
+    attempted = [u for u in record["units"] if u["outcome"] == "already_attempted"]
+    record |= {"escalations": [], "units": attempted}
+    github = FakeIssues()
+    status_issue.keep(record, TOKEN, send=github)
+    body = github.issues[SUBJECT][1]["body"]
+    assert (
+        "- Stuck: the attempt at pypi-minor-patch failed, and isn't repeated until `main` or the "
+        f"unit's targets change, [{FORK}&#8203;#1](https://github.com/{FORK}/issues/1)\n"
+    ) in body
+    assert "Nothing." not in body
+
+
 def test_the_body_says_what_the_integration_waits_for_without_a_release_pr(record):
     record["release_pr"] = {"action": "none", "reason": "The integration isn't releasable."}
     record["integration"]["releasable"]["stages"] = [
@@ -399,7 +417,7 @@ def test_every_enumerated_value_has_its_text():
     assert set(status_issue.STAGES) == set(stage["stage"]["enum"])
     assert set(status_issue.STAGE_STATES) == set(stage["state"]["enum"]) - {"passed", "not_needed"}
     categories = set(defs["escalation"]["properties"]["category"]["enum"])
-    assert set(need_issues.CATEGORIES) == categories | {"approval"}
+    assert set(need_issues.CATEGORIES) == categories | {"approval", "stuck"}
     need = defs["need"]["properties"]
     assert set(need_issues.CATEGORIES) == set(need["category"]["enum"])
     assert set(need_issues.ACTIONS) == set(need["action"]["enum"])

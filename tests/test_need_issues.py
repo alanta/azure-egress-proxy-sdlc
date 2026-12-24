@@ -5,7 +5,17 @@ import json
 import re
 
 import pytest
-from test_status_issue import ACCOUNT, API, FIXTURE, FORK, SUBJECT, TOKEN, FakeIssues, a_record
+from test_status_issue import (
+    ACCOUNT,
+    API,
+    FIXTURE,
+    FORK,
+    SUBJECT,
+    TOKEN,
+    FakeIssues,
+    a_record,
+    without_needs,
+)
 
 from sdlc import need_issues, status_issue
 from sdlc.dependabot import Response
@@ -20,8 +30,7 @@ def record():
 @pytest.fixture
 def calm(record):
     """A record without needs."""
-    record["escalations"] = []
-    return record
+    return without_needs(record)
 
 
 def valid(kept):
@@ -361,3 +370,113 @@ def test_a_spending_need_on_the_integrations_repair_says_what_is_held():
     body = need_issues.body(need, SUBJECT, None)
     assert "Spending: the agent's work on integration is held for spending" in body
     assert "The unit" not in body and "spending cap is reached" in body
+
+
+# Stuck units (applier-first, design decision 6)
+
+PUSHED = {"state": "pushed", "outcome": "apply_failed", "repair": False}
+FOUND = PUSHED | {"state": "found"}
+NOT_PUSHED = PUSHED | {"state": "not_pushed", "detail": "The fork's guard isn't met."}
+TARGET = {"dependency": "Aspire.AppHost.Sdk", "current": "9.0.0", "version": "13.6.5"}
+
+
+def with_unit(calm, outcome, marker=None, version="13.6.5"):
+    """The record with `nuget-root` as its only unit."""
+    unit = {"name": "nuget-root", "outcome": outcome, "targets": [TARGET | {"version": version}]}
+    unit["stopped"] = {"detail": "free text of a stopped detail"}
+    return calm | {"units": [unit | ({"marker": marker} if marker else {})]}
+
+
+def kept_actions(record, github):
+    needs = status_issue.keep(record, TOKEN, send=github)["needs"]
+    assert needs["state"] == "done"
+    return [(n["category"], n["action"], n["issue"]) for n in needs["needs"]]
+
+
+@pytest.fixture
+def stuck(calm):
+    """The fork's issues after the run whose attempt at `nuget-root` failed."""
+    github = FakeIssues()
+    failed = with_unit(calm, "apply_failed", PUSHED)
+    assert kept_actions(failed, github) == [("stuck", "opened", 1)]
+    return github
+
+
+def test_a_failed_attempt_opens_one_issue_that_names_the_stuck_unit(stuck):
+    [(method, _, issue)] = stuck.writes(FORK)
+    assert issue is not None
+    assert method == "POST" and issue["title"] == "Needs you: stuck, nuget-root"
+    assert re.findall(r"@[\w-]+", issue["body"]) == ["@alanta"]
+    assert "Stuck: the attempt at nuget-root failed" in issue["body"]
+    assert "delete the unit's branch `sdlc/<unit>` on the fork" in issue["body"]
+    for hidden in ("free text", "Aspire", "9.0.0", "13.6.5"):
+        assert hidden not in issue["title"] + issue["body"]
+    status = stuck.issues[SUBJECT][1]["body"]
+    assert "- Stuck: the attempt at nuget-root failed" in status
+    assert f"(https://github.com/{FORK}/issues/1)" in status
+
+
+def test_later_runs_that_find_the_marker_write_nothing(calm, stuck):
+    writes = stuck.writes(FORK)
+    attempted = with_unit(calm, "already_attempted", FOUND)
+    # The next day's scan lists the same targets, in fields the key doesn't hold.
+    attempted["units"][0]["targets"][0]["pseudo_version"] = False
+    for _ in range(2):
+        assert kept_actions(attempted, stuck) == [("stuck", "open", 1)]
+    assert stuck.writes(FORK) == writes
+
+
+def test_a_stuck_unit_that_joins_has_its_issue_closed(calm, stuck):
+    assert kept_actions(with_unit(calm, "integrated"), stuck) == [("stuck", "closed", 1)]
+    assert stuck.issues[FORK][1]["state"] == "closed"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "marker"),
+    [
+        ("deferred", None),
+        ("verify_unknown", None),
+        ("refusals_unknown", None),
+        ("apply_failed", None),
+        ("check_failed", NOT_PUSHED | {"outcome": "check_failed"}),
+    ],
+)
+def test_a_failure_that_isnt_remembered_leaves_the_stuck_issue_open(calm, stuck, outcome, marker):
+    writes = stuck.writes(FORK)
+    assert kept_actions(with_unit(calm, outcome, marker), stuck) == [("stuck", "open", 1)]
+    assert stuck.writes(FORK) == writes
+
+
+def test_new_targets_that_fail_open_a_new_issue_once_the_maintainer_closed_one(calm, stuck):
+    stuck.issues[FORK][1] |= {"state": "closed", "closed_by": {"login": "alanta"}}
+    same = with_unit(calm, "already_attempted", FOUND)
+    assert kept_actions(same, stuck) == [("stuck", "closed_by_maintainer", 1)]
+    other = with_unit(calm, "apply_failed", PUSHED, version="13.7.0")
+    assert kept_actions(other, stuck) == [("stuck", "opened", 2)]
+
+
+def test_other_targets_close_the_stuck_issue_of_the_earlier_ones(calm, stuck):
+    other = with_unit(calm, "deferred", version="13.7.0")
+    assert kept_actions(other, stuck) == [("stuck", "closed", 1)]
+
+
+@pytest.mark.parametrize("marker", [None, NOT_PUSHED, NOT_PUSHED | {"state": "failed"}])
+def test_a_unit_whose_marker_wasnt_pushed_isnt_stuck(calm, marker):
+    github = FakeIssues()
+    assert kept_actions(with_unit(calm, "apply_failed", marker), github) == []
+    assert github.writes(FORK) == []
+
+
+@pytest.mark.parametrize("state", ["pushed", "found"])
+def test_a_held_unit_is_only_its_escalations_need(calm, state):
+    marker = {"state": state, "outcome": "held", "repair": False, "category": "supply_chain"}
+    held = with_unit(calm, "held", marker)
+    held["escalations"] = [HELD | {"concerns": {"unit": "nuget-root"}}]
+    assert [n.category for n in need_issues.needs_of(held)] == ["supply_chain"]
+    assert kept_actions(held, FakeIssues()) == [("supply_chain", "opened", 1)]
+
+
+def test_a_record_with_stuck_needs_is_valid(record):
+    kept = status_issue.keep(record, TOKEN, send=FakeIssues())
+    assert "stuck" in [n["category"] for n in kept["needs"]["needs"]]
+    assert valid(kept)

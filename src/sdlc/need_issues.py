@@ -2,17 +2,19 @@
 acts, which mentions the maintainer (factory-visibility, design decision 8).
 
 Editing the status issue notifies no one, so each blocking need (an escalation that holds a unit
-or the pushes, or the release PR's CI awaiting approval) has its own issue on the fork, which
-mentions the maintainer (`MAINTAINER`, a fixed string), so GitHub notifies them. A review
-escalation holds nothing: the release PR lists it under "Needs review" and the status issue
-lists it, and it gets no need issue. A need is known by a key hashed from its category and what
-it concerns, in the hidden marker its issue's body starts with. One is opened when no issue has
-the need's key, or when the last one was closed by the machine account; nothing is written while
-one is open; and none is opened again once someone else closed it, as the maintainer did. The
-factory closes its open need issues whose need is gone or doesn't block, but not one whose need
-this run couldn't establish (a unit left out without a result, or the release PR's CI not read):
-unknown is not gone. When the fork's issues, or who closed one, can't be read, no need issue is
-opened or closed (`not_done`).
+or the pushes, the release PR's CI awaiting approval, or a stuck unit) has its own issue on the
+fork, which mentions the maintainer (`MAINTAINER`, a fixed string), so GitHub notifies them. A
+unit is stuck when it was left out by a failure and its marker stops later runs from trying it
+again (applier-first, design decision 6). A review escalation holds nothing: the release PR
+lists it under "Needs review" and the status issue lists it, and it gets no need issue. A need
+is known by a key hashed from its category and what it concerns, in the hidden marker its
+issue's body starts with. One is opened when no issue has the need's key, or when the last one
+was closed by the machine account; nothing is written while one is open; and none is opened
+again once someone else closed it, as the maintainer did. The factory closes its open need
+issues whose need is gone or doesn't block, but not one whose need this run couldn't establish
+(a unit left out without a result, a stuck unit that failed again without a marker, or the
+release PR's CI not read): unknown is not gone. When the fork's issues, or who closed one, can't
+be read, no need issue is opened or closed (`not_done`).
 
 A title and body are public. They are rendered from enumerated fields with fixed text: names
 through `report.text`, a guard setting by its name only when that is words, and nothing of an
@@ -28,6 +30,7 @@ from functools import partial
 from typing import Any
 
 from sdlc import issues
+from sdlc.prepare_record import canonical_targets
 from sdlc.report import text
 
 # The start of a need issue's body: its category and key.
@@ -41,6 +44,8 @@ CATEGORIES = {
     "review": "Review: {name} needs review before it is released",
     "spending": "Spending: the agent's work on {name} is held for spending",
     "approval": "Approval: the release PR's CI awaits the maintainer's approval: {name}",
+    "stuck": "Stuck: the attempt at {name} failed, and isn't repeated until `main` or the unit's "
+    "targets change",
 }
 # The categories whose need can concern a unit, or the integration's repair, by its name.
 UNIT_CATEGORIES = ("supply_chain", "spending")
@@ -58,6 +63,8 @@ TO_DO = {
     "run tries it again.",
     "approval": 'GitHub holds the release PR\'s CI until you approve it ("Approve and run" on '
     "the PR); the next run reads it.",
+    "stuck": "The unit is left out of the release; the prepare record says why. To have the next "
+    "run try it again, delete the unit's branch `sdlc/<unit>` on the fork.",
 }
 CLOSING = (
     "The factory closes this issue when the need is gone. If you close it, it isn't opened "
@@ -66,6 +73,8 @@ CLOSING = (
 ACTIONS = ("opened", "open", "closed_by_maintainer", "closed")
 # A unit left out this run without a result: whether its needs are gone isn't known.
 UNSETTLED = ("deferred", "verify_unknown", "refusals_unknown")
+# A unit left out by a failure: stuck when its marker was pushed, and tried again when not.
+FAILED = ("apply_failed", "check_failed", "verify_failed", "ci_failed")
 # A guard setting is shown by its name when that is only words, as the guard's own names are;
 # a workflow's setting names its file, a path, so it is shown as this.
 WORD_NAME = re.compile(r"[A-Za-z][A-Za-z ]{0,60}")
@@ -76,8 +85,9 @@ A_SETTING = "a setting the prepare record names"
 
 @dataclass(frozen=True)
 class Need:
-    """Something that needs the maintainer: an escalation's category and what it concerns, or
-    the release PR whose CI awaits approval (`{"pr": <number>}`)."""
+    """Something that needs the maintainer: an escalation's category and what it concerns, the
+    release PR whose CI awaits approval (`{"pr": <number>}`), or a stuck unit (its name and its
+    targets, so that a failure with other targets is another need)."""
 
     category: str
     concerns: dict[str, Any]
@@ -89,13 +99,24 @@ class Need:
         return hashlib.sha256(named.encode()).hexdigest()
 
 
+def _stuck(unit: dict[str, Any]) -> Need:
+    """The need a unit of the record is when it is stuck."""
+    return Need("stuck", {"unit": unit["name"], "targets": canonical_targets(unit["targets"])})
+
+
 def needs_of(record: dict[str, Any]) -> list[Need]:
     """The record's needs, once each, in the order of its escalations, then the release PR's
-    CI awaiting approval."""
+    CI awaiting approval, then the stuck units. A held unit's marker stops later runs too, but
+    its escalation is its need."""
     found = [Need(e["category"], e["concerns"]) for e in record["escalations"]]
     release = record["release_pr"]
     if "pr" in release and awaits_approval(release.get("ci")):
         found.append(Need("approval", {"pr": release["pr"]["number"]}))
+    found += [
+        _stuck(u)
+        for u in record["units"]
+        if u["outcome"] != "held" and u.get("marker", {}).get("state") in ("pushed", "found")
+    ]
     once: dict[str, Need] = {}
     for need in found:
         once.setdefault(need.key, need)
@@ -201,12 +222,14 @@ def keep(
     try:
         found = _found(fork, account, token, send)
         ours = partial(issues.closed_by, fork, account=account, token=token, send=send)
-        # A need blocks when its escalation holds something; a review escalation holds nothing.
+        # An escalation blocks when it holds something; a review escalation holds nothing.
         escalations = record["escalations"]
         held = {
             Need(e["category"], e["concerns"]).key for e in escalations if e["holds"] != "nothing"
         }
-        blocking = [n for n in needs_of(record) if n.category == "approval" or n.key in held]
+        blocking = [
+            n for n in needs_of(record) if n.category in ("approval", "stuck") or n.key in held
+        ]
         steps = _plan(blocking, found, ours, _unsettled(record))
     except Exception as error:
         return issues.not_kept(error, hide) | {"needs": []}
@@ -241,9 +264,13 @@ def _found(fork: str, account: str, token: str, send: issues.Send) -> list[_Foun
 
 def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
     """Whether this run couldn't establish if an issue's need is gone: one of a unit left out
-    without a result, or of approval when the release PR's CI wasn't read."""
-    units = [u["name"] for u in record["units"] if u["outcome"] in UNSETTLED]
-    keys = {Need(c, {"unit": u}).key for u in units for c in UNIT_CATEGORIES}
+    without a result, of a stuck unit that failed again without a marker, or of approval when
+    the release PR's CI wasn't read."""
+    units = record["units"]
+    unsettled = [u["name"] for u in units if u["outcome"] in UNSETTLED]
+    keys = {Need(c, {"unit": u}).key for u in unsettled for c in UNIT_CATEGORIES}
+    # A failed unit whose marker was pushed is a need itself, so its issue isn't asked about.
+    keys |= {_stuck(u).key for u in units if u["outcome"] in (*UNSETTLED, *FAILED)}
     release = record["release_pr"]
     ci_record = release.get("ci")
     unread = release["action"] == "failed" or (
