@@ -174,7 +174,7 @@ def test_a_target_without_an_applier_stops_the_whole_unit_before_any_change(subj
     result = apply_unit(path, unit(DOCKERFILE_TAG, pinned), INVENTORY, base)
 
     assert isinstance(result, Stopped)
-    assert result.outcome == NO_APPLIER_YET
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET
     assert result.stopped["dependency"] == pinned["dependency"]
     assert why in result.stopped["detail"]
     assert _valid(result.stopped, "stopped")
@@ -192,7 +192,7 @@ def test_no_applier_wins_over_a_failure_whatever_the_order(subject):
         INVENTORY,
         base,
     )
-    assert result.outcome == NO_APPLIER_YET
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET
     assert result.stopped["dependency"] == PATHS_FILTER
 
 
@@ -205,7 +205,7 @@ def test_a_value_not_on_its_recorded_line_fails_without_any_change(subject):
     )
 
     assert isinstance(result, Stopped)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped == {
         "detail": "line 6 of proxy/Dockerfile doesn't name docker.io/library/golang",
         "dependency": GOLANG_IMAGE,
@@ -219,7 +219,7 @@ def test_a_value_not_on_its_recorded_line_fails_without_any_change(subject):
 def test_a_value_that_is_only_part_of_a_longer_one_is_not_found(subject):
     path, base = subject
     result = apply_unit(path, unit(target(GOLANG_IMAGE, "25-alpine", "27-alpine")), INVENTORY, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert "isn't on line 5" in result.stopped["detail"]
     assert untouched(path, base)
 
@@ -234,7 +234,7 @@ def test_a_value_twice_on_its_line_is_ambiguous(subject):
     base = git(path, "rev-parse", "HEAD").strip()
 
     result = apply_unit(path, unit(DOCKERFILE_TAG), INVENTORY, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert "appears 2 times on line 5" in result.stopped["detail"]
     assert untouched(path, base)
 
@@ -251,7 +251,7 @@ def test_a_path_outside_the_checkout_is_refused(subject, file):
 
     inventory = [entry(GOLANG_IMAGE, file, 5)]
     result = apply_unit(path, unit(DOCKERFILE_TAG), inventory, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert untouched(path, base)
 
 
@@ -260,14 +260,14 @@ def test_a_version_that_isnt_one_is_never_written(subject, version):
     path, base = subject
     bad = target(GOLANG_IMAGE, "1.25-alpine", "1.27-alpine") | {"version": version}
     result = apply_unit(path, unit(bad), INVENTORY, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert untouched(path, base)
 
 
 def test_a_dependency_missing_from_the_inventory_fails(subject):
     path, base = subject
     result = apply_unit(path, unit(target("dockerfile:nowhere", "1", "2")), INVENTORY, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped["dependency"] == "dockerfile:nowhere"
 
 
@@ -309,7 +309,7 @@ def test_a_failing_refresh_fails_the_unit_with_the_tools_reason_and_changes_noth
     result = apply_unit(path, unit(target(X_NET, "v0.58.0", "v0.999.0")), INVENTORY, base)
 
     assert isinstance(result, Stopped)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped["detail"].startswith("go mod tidy in proxy failed: exit ")
     assert "v0.999.0" in result.stopped["detail"]
     assert (result.stopped["file"], result.stopped["line"]) == ("proxy/go.mod", 47)
@@ -361,7 +361,7 @@ def test_a_line_that_doesnt_name_the_dependency_is_not_edited(subject):
     # Line 22 holds Microsoft.AspNetCore.OpenApi, at the same 10.0.12.
     moved = [entry(HTTP, "Directory.Packages.props", 22, ecosystem="nuget")]
     result = apply_unit(path, unit(target(HTTP, "10.0.12", "10.0.13", "patch")), moved, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped["detail"] == (
         "line 22 of Directory.Packages.props doesn't name Microsoft.Extensions.Http"
     )
@@ -400,7 +400,7 @@ def test_a_line_before_the_first_is_refused(subject):
     result = apply_unit(
         path, unit(DOCKERFILE_TAG), [entry(GOLANG_IMAGE, "proxy/Dockerfile", 0)], base
     )
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert untouched(path, base)
 
 
@@ -410,7 +410,7 @@ def test_a_central_version_without_a_solution_above_it_fails(small):
     dep = "nuget:Directory.Packages.props:Azure.Core"
     inventory = [entry(dep, "Directory.Packages.props", 2, ecosystem="nuget")]
     result = apply_unit(path, unit(target(dep, "1.0.0", "1.1.0")), inventory, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped["detail"] == "no solution at or above Directory.Packages.props to restore"
     assert untouched(path, base)
 
@@ -419,7 +419,7 @@ def test_a_runtime_that_cant_start_fails_the_unit(subject, monkeypatch):
     monkeypatch.setenv("SDLC_CONTAINER_RUNTIME", "/nonexistent/runtime")
     path, base = subject
     result = apply_unit(path, unit(target(X_NET, "v0.58.0", "v0.60.0")), INVENTORY, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert result.stopped["detail"].startswith("go mod tidy in proxy couldn't start: ")
     assert untouched(path, base)
 
@@ -431,7 +431,7 @@ def test_a_failed_commit_resets_the_checkout(subject, monkeypatch):
     monkeypatch.setattr("sdlc.apply.commit_step", refuse)
     path, base = subject
     result = apply_unit(path, unit(DOCKERFILE_TAG), INVENTORY, base)
-    assert result.stopped == {
+    assert isinstance(result, Stopped) and result.stopped == {
         "detail": "can't commit the step: refused",
         "dependency": GOLANG_IMAGE,
         "file": "proxy/Dockerfile",
@@ -492,7 +492,7 @@ def test_a_line_naming_a_similar_key_is_still_not_the_dependency(subject):
     sdk = "github-actions:.github/workflows/ci.yml:dotnet-sdk"
     inventory = [entry(sdk, ".github/workflows/ci.yml", 108, ecosystem="dotnet-version")]
     result = apply_unit(path, unit(target(sdk, "10.0.x", "11.0.x")), inventory, base)
-    assert result.outcome == APPLY_FAILED
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
     assert (
         result.stopped["detail"] == "line 108 of .github/workflows/ci.yml doesn't name dotnet-sdk"
     )
@@ -790,7 +790,7 @@ def test_a_go_directive_that_isnt_a_go_version_stops_go_mod_tidy(toolchain, monk
     base = git(path, "rev-parse", "HEAD").strip()
     monkeypatch.setattr("sdlc.apply.container", lambda *a: pytest.fail("ran go mod tidy"))
     result = apply_unit(path, unit(X_NET_RAISE), found, base, toolchains=toolchains)
-    assert result.outcome == "apply_failed"
+    assert isinstance(result, Stopped) and result.outcome == "apply_failed"
     assert "isn't a Go version" in result.stopped["detail"]
     assert git(path, "status", "--porcelain") == ""
 
