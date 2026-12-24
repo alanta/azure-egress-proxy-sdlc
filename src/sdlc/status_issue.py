@@ -102,6 +102,7 @@ Send = issues.Send
 
 def keep(
     record: dict[str, Any],
+    background: need_issues.Background,
     token: str,
     *,
     tokens: tuple[str, ...] = (),
@@ -109,7 +110,8 @@ def keep(
 ) -> dict[str, Any]:
     """The record's `status_issue` and `needs`, after keeping the status issue on the subject
     and the need issues on the fork current for `record`, a prepare record that passed
-    validation. Never raises: a failure is recorded, with `token` and `tokens` redacted."""
+    validation, the need issues with the run's `background`. Never raises: a failure is recorded,
+    with `token` and `tokens` redacted."""
     hide = (token, *tokens)
     try:
         issues.confirm(record)
@@ -122,7 +124,7 @@ def keep(
     except Exception as error:
         status = issues.not_kept(error, hide)
     number = status.number if isinstance(status, _Status) else None
-    needs = need_issues.keep(record, number, token, send, hide)
+    needs = need_issues.keep(record, number, background, token, send, hide)
     if isinstance(status, _Status):
         try:
             status = _write(record, status, needs["needs"], token, send)

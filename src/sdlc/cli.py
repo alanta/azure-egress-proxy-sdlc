@@ -10,7 +10,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from functools import partial
 from pathlib import Path
 
 from sdlc import (
@@ -21,6 +20,7 @@ from sdlc import (
     govulncheck,
     lifecycle,
     native,
+    need_issues,
     osv,
     outputs,
     policy,
@@ -273,12 +273,14 @@ def prepare(
         kept = "; the earlier passes' records are kept" if records.last is not None else ""
         print(f"error: {message}; no prepare record written{kept}", file=sys.stderr)
         return 1
-    keep = None
-    if not no_status_issue:
-        keep = partial(
-            status_issue.keep, token=run.machine_token, tokens=run.tokens(), send=run.send
+
+    def keep(prepared: dict, attempts: dict[str, dict]) -> dict:
+        background = need_issues.Background(record, attempts, need_issues.run_url(os.environ))
+        return status_issue.keep(
+            prepared, background, run.machine_token, tokens=run.tokens(), send=run.send
         )
-    if not records.finish(keep):
+
+    if not records.finish(None if no_status_issue else keep):
         return 1
     if run.unexpected:
         print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)

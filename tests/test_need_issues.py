@@ -8,6 +8,7 @@ import pytest
 from test_status_issue import (
     ACCOUNT,
     API,
+    BACKGROUND,
     FIXTURE,
     FORK,
     SUBJECT,
@@ -56,7 +57,7 @@ def one_need(calm):
 
 def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
     github = FakeIssues()
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"] == {
         "state": "done",
@@ -81,7 +82,7 @@ def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
 def test_the_same_need_with_its_issue_open_writes_nothing(one_need):
     github = FakeIssues()
     github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["open"]
     assert github.writes(FORK) == []
 
@@ -89,7 +90,7 @@ def test_the_same_need_with_its_issue_open_writes_nothing(one_need):
 def test_a_need_that_is_gone_has_its_issue_closed_by_the_factory(calm):
     github = FakeIssues()
     gone = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": "supply_chain", "issue": gone, "action": "closed"}
@@ -103,7 +104,7 @@ def test_a_need_the_maintainer_closed_isnt_opened_again(one_need):
     github = FakeIssues()
     marker = need_marker("supply_chain", {"unit": "go-proxy"})
     closed = github.add(FORK, body=marker, state="closed", closer="alanta")
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [
         ("closed_by_maintainer", closed)
     ]
@@ -117,7 +118,7 @@ def test_a_need_the_factory_closed_is_opened_again_when_it_comes_back(one_need):
     github = FakeIssues()
     marker = need_marker("supply_chain", {"unit": "go-proxy"})
     github.add(FORK, body=marker, state="closed", closer=ACCOUNT)
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("opened", 2)]
 
 
@@ -127,7 +128,7 @@ def test_another_authors_issue_with_the_marker_is_ignored(one_need):
         FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), login="someone"
     )
     stale = github.add(FORK, body=need_marker("supply_chain", {"unit": "x"}), login="someone")
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["opened"]
     assert [c[0] for c in github.writes(FORK)] == ["POST"]
     assert github.issues[FORK][copied]["state"] == github.issues[FORK][stale]["state"] == "open"
@@ -139,7 +140,7 @@ def test_a_listing_failure_opens_and_closes_nothing(one_need):
     github.fail["GET", f"/repos/{FORK}/issues"] = Response(
         410, {}, json.dumps({"message": "Issues are disabled for this repo"}).encode()
     )
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert kept["needs"]["state"] == "not_done" and kept["needs"]["needs"] == []
     assert "disabled" in kept["needs"]["reason"]
     assert github.writes(FORK) == []
@@ -155,7 +156,7 @@ def test_a_closer_that_cant_be_read_writes_nothing(one_need):
         FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), state="closed"
     )
     github.fail["GET", f"/repos/{FORK}/issues/{closed}"] = Response(502, {}, b"{}")
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert kept["needs"]["state"] == "not_done"
     assert github.writes(FORK) == []
 
@@ -167,7 +168,7 @@ def test_a_write_that_fails_records_the_needs_done_so_far(one_need):
     github.fail["PATCH", f"/repos/{FORK}/issues/{gone}"] = Response(
         403, {}, json.dumps({"message": f"no {TOKEN}"}).encode()
     )
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     needs = kept["needs"]
     assert needs["state"] == "failed" and TOKEN not in needs["reason"]
     assert [n["action"] for n in needs["needs"]] == ["open"]
@@ -176,20 +177,21 @@ def test_a_write_that_fails_records_the_needs_done_so_far(one_need):
 
 def test_a_name_in_a_need_is_neutralised(calm):
     need = need_issues.Need("supply_chain", {"unit": "x @someone #12 --> y"})
-    title = need_issues.title(need)
-    body = need_issues.body(need, SUBJECT, 3)
+    title = need_issues.title(need, BACKGROUND)
+    body = need_issues.body(need, SUBJECT, 3, BACKGROUND)
     assert "@" not in title and "#" not in title
     assert re.findall(r"@[\w-]+", body) == ["@alanta"]
     assert "#12" not in body and "-->" not in body.split("\n", 1)[1]
     setting = need_issues.Need("permissions", {"setting": "workflow .github/workflows/x.yml"})
-    assert need_issues.title(setting) == "Needs you: permissions, a workflow on the fork"
-    assert ".github" not in need_issues.body(setting, SUBJECT, None)
+    title = need_issues.title(setting, BACKGROUND)
+    assert title == "Needs you: permissions, a workflow on the fork"
+    assert ".github" not in need_issues.body(setting, SUBJECT, None, BACKGROUND)
 
 
 def test_an_escalations_reason_and_evidence_never_reach_a_need_issue(one_need):
     one_need["escalations"][0] |= {"reason": "free text reason", "evidence": ["free evidence"]}
     github = FakeIssues()
-    status_issue.keep(one_need, TOKEN, send=github)
+    status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     [(_, _, issue)] = github.writes(FORK)
     assert issue is not None
     assert "free" not in issue["title"] + issue["body"]
@@ -208,8 +210,9 @@ def test_ci_awaiting_approval_is_a_need(calm):
     calm["release_pr"]["ci"] = ci
     [need] = need_issues.needs_of(calm)
     assert (need.category, need.concerns) == ("approval", {"pr": 151})
-    assert need_issues.title(need) == "Needs you: approval of CI on the release PR, PR 151"
-    assert "Approve and run" in need_issues.body(need, SUBJECT, None)
+    title = need_issues.title(need, BACKGROUND)
+    assert title == "Needs you: approval of CI on the release PR, PR 151"
+    assert "Approve and run" in need_issues.body(need, SUBJECT, None, BACKGROUND)
     ci["state"] = "failed"
     assert need_issues.needs_of(calm) == []
 
@@ -221,7 +224,7 @@ def test_an_issue_whose_need_isnt_known_this_run_stays_open(calm):
     # The release PR's CI couldn't be read, and the unit was deferred this run.
     calm["release_pr"]["ci"] = {"state": "unknown", "head": "4" * 40}
     assert next(u for u in calm["units"] if u["name"] == "dotnet-major")["outcome"] == "deferred"
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [
         ("open", approval),
         ("open", held),
@@ -230,7 +233,7 @@ def test_an_issue_whose_need_isnt_known_this_run_stays_open(calm):
     # Read and gone, they are closed.
     calm["release_pr"]["ci"]["state"] = "passed"
     calm["units"] = [u for u in calm["units"] if u["name"] != "dotnet-major"]
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["closed", "closed"]
 
 
@@ -238,7 +241,7 @@ def test_a_failed_release_pr_keeps_an_approval_issue_open(calm):
     github = FakeIssues()
     github.add(FORK, body=need_marker("approval", {"pr": 151}))
     calm["release_pr"] = {"action": "failed", "error": "e"}
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["open"]
 
 
@@ -247,7 +250,7 @@ def test_duplicate_issues_of_a_key_are_closed_and_recorded_once(one_need):
     older = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
     newer = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
     gone = [github.add(FORK, body=need_marker("supply_chain", {"unit": "gone"})) for _ in range(2)]
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [
         ("open", newer),
         ("closed", gone[1]),
@@ -260,7 +263,7 @@ def test_duplicate_issues_of_a_key_are_closed_and_recorded_once(one_need):
 def test_a_status_issue_that_cant_be_written_keeps_the_needs(one_need):
     github = FakeIssues()
     github.fail["PATCH", f"/repos/{SUBJECT}/issues/1"] = Response(502, {}, b"{}")
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert kept["status_issue"]["state"] == "failed" and kept["status_issue"]["issue"] == 1
     assert [n["action"] for n in kept["needs"]["needs"]] == ["opened"]
     assert valid(kept)
@@ -269,7 +272,7 @@ def test_a_status_issue_that_cant_be_written_keeps_the_needs(one_need):
 def test_a_closer_github_doesnt_name_is_not_the_factory(one_need):
     github = FakeIssues()
     github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}), state="closed")
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["closed_by_maintainer"]
 
 
@@ -277,7 +280,7 @@ def test_the_factorys_login_is_matched_in_any_case(one_need):
     github = FakeIssues()
     marker = need_marker("supply_chain", {"unit": "go-proxy"})
     github.add(FORK, body=marker, state="closed", closer=ACCOUNT.title())
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert [n["action"] for n in kept["needs"]["needs"]] == ["opened"]
 
 
@@ -289,19 +292,19 @@ def test_an_answer_that_doesnt_say_the_issue_is_closed_writes_nothing(one_need):
     github.fail["GET", f"/repos/{FORK}/issues/{closed}"] = Response(
         200, {}, json.dumps({"number": closed, "state": "open"}).encode()
     )
-    kept = status_issue.keep(one_need, TOKEN, send=github)
+    kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     assert kept["needs"]["state"] == "not_done" and github.writes(FORK) == []
 
 
 def test_a_title_keeps_a_modules_slashes():
     need = need_issues.Need("supply_chain", {"unit": "go-golang.org/x/net"})
-    assert need_issues.title(need) == "Needs you: supply chain, go-golang.org/x/net"
+    assert need_issues.title(need, BACKGROUND) == "Needs you: supply chain, go-golang.org/x/net"
 
 
 def test_a_review_escalation_opens_no_need_issue(calm):
     calm["escalations"] = [REVIEW | {"concerns": {"unit": "go-proxy"}}]
     github = FakeIssues()
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert kept["needs"] == {"state": "done", "needs": []}
     assert github.writes(FORK) == []
     # It still is a need, which the status issue lists.
@@ -322,7 +325,7 @@ def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns,
     escalation = {"category": category, "concerns": concerns, "holds": holds}
     calm["escalations"] = [escalation | {"reason": "r", "evidence": ["e"]}]
     github = FakeIssues()
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     key = need_issues.Need(category, concerns).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": category, "issue": 1, "action": "opened"}
@@ -335,7 +338,7 @@ def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns,
 def test_ci_awaiting_approval_opens_one_need_issue(calm):
     calm["release_pr"]["ci"] = {"state": "pending", "awaiting_approval": True}
     github = FakeIssues()
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert [(n["category"], n["action"]) for n in kept["needs"]["needs"]] == [
         ("approval", "opened")
     ]
@@ -346,7 +349,7 @@ def test_an_open_issue_for_a_review_escalation_is_closed(calm):
     calm["escalations"] = [REVIEW | {"concerns": {"unit": "go-proxy"}}]
     github = FakeIssues()
     stale = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     key = need_issues.Need("review", {"unit": "go-proxy"}).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": "review", "issue": stale, "action": "closed"}
@@ -360,14 +363,14 @@ def test_an_open_review_issue_of_a_deferred_unit_is_closed(calm):
     github = FakeIssues()
     stale = github.add(FORK, body=need_marker("review", {"unit": "dotnet-major"}))
     assert next(u for u in calm["units"] if u["name"] == "dotnet-major")["outcome"] == "deferred"
-    kept = status_issue.keep(calm, TOKEN, send=github)
+    kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("closed", stale)]
 
 
 def test_a_spending_need_on_the_integrations_repair_says_what_is_held():
     need = need_issues.Need("spending", {"unit": "integration"})
-    assert need_issues.title(need) == "Needs you: spending, integration"
-    body = need_issues.body(need, SUBJECT, None)
+    assert need_issues.title(need, BACKGROUND) == "Needs you: spending, integration"
+    body = need_issues.body(need, SUBJECT, None, BACKGROUND)
     assert "Spending: the agent's work on integration is held for spending" in body
     assert "The unit" not in body and "spending cap is reached" in body
 
@@ -388,7 +391,7 @@ def with_unit(calm, outcome, marker=None, version="13.6.5"):
 
 
 def kept_actions(record, github):
-    needs = status_issue.keep(record, TOKEN, send=github)["needs"]
+    needs = status_issue.keep(record, BACKGROUND, TOKEN, send=github)["needs"]
     assert needs["state"] == "done"
     return [(n["category"], n["action"], n["issue"]) for n in needs["needs"]]
 
@@ -520,6 +523,43 @@ def test_a_held_unit_is_only_its_escalations_need(calm, state):
 
 
 def test_a_record_with_stuck_needs_is_valid(record):
-    kept = status_issue.keep(record, TOKEN, send=FakeIssues())
+    kept = status_issue.keep(record, BACKGROUND, TOKEN, send=FakeIssues())
     assert "stuck" in [n["category"] for n in kept["needs"]["needs"]]
     assert valid(kept)
+
+
+# The run's page (actionable-needs, design decision 6)
+
+ON_ACTIONS = {
+    "GITHUB_ACTIONS": "true",
+    "GITHUB_REPOSITORY": "alanta/azure-egress-proxy-sdlc",
+    "GITHUB_RUN_ID": "51049905377",
+}
+
+
+def test_a_run_on_github_actions_has_its_page():
+    assert need_issues.run_url(ON_ACTIONS) == (
+        "https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377"
+    )
+
+
+@pytest.mark.parametrize("name", ON_ACTIONS)
+def test_a_run_without_one_of_githubs_variables_has_no_page(name):
+    assert need_issues.run_url({k: v for k, v in ON_ACTIONS.items() if k != name}) is None
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"GITHUB_ACTIONS": "false"},
+        {"GITHUB_REPOSITORY": "alanta"},
+        {"GITHUB_REPOSITORY": "alanta/x/y"},
+        {"GITHUB_REPOSITORY": "alanta/x) @someone"},
+        {"GITHUB_REPOSITORY": "alanta/x\n"},
+        {"GITHUB_RUN_ID": ""},
+        {"GITHUB_RUN_ID": "12/../../evil"},
+        {"GITHUB_RUN_ID": "12\n"},
+    ],
+)
+def test_a_run_whose_address_isnt_a_runs_has_no_page(changed):
+    assert need_issues.run_url(ON_ACTIONS | changed) is None

@@ -36,16 +36,16 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/cli.py": {
-    "size": 628,
-    "why": "the commands and their options in one place; grew by --follow, --follow-timeout and --no-status-issue, the run's progress reporter and its run directory, and handing the status issue to the record's writing (factory-visibility), while the prepare record's writing moved to prepare/records.py"
+    "size": 630,
+    "why": "the commands and their options in one place; grew by --follow, --follow-timeout and --no-status-issue, the run's progress reporter and its run directory, and handing the status issue to the record's writing (factory-visibility) with what the need issues say beyond the record (actionable-needs, decision 2), while the prepare record's writing moved to prepare/records.py"
   },
   "src/sdlc/cli.py::build_parser": {
     "size": 108,
     "why": "one linear list of argument definitions, reads top to bottom; grew by --follow, --follow-timeout and --no-status-issue"
   },
   "src/sdlc/cli.py::prepare": {
-    "size": 80,
-    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare or follow, keep the status issue and write the record"
+    "size": 82,
+    "why": "reads top to bottom as the prepare command's steps: check the inputs, scan, prepare or follow, keep the status issue and write the record; grew by the need issues' background, which only this step has the parts of (actionable-needs, decision 2)"
   },
   "src/sdlc/cli.py::run_scan": {
     "size": 157,

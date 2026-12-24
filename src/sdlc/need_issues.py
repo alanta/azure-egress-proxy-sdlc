@@ -24,12 +24,12 @@ escalation's reason or evidence, nor any upstream text.
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from sdlc import issues
+from sdlc import fork_ci, issues
 from sdlc.prepare_record import canonical_targets
 from sdlc.report import text
 
@@ -99,6 +99,28 @@ class Need:
         return hashlib.sha256(named.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class Background:
+    """What a need issue says that the prepare record doesn't hold: the scan record, the entry
+    of each unit whose marker this run pushed, by the unit's name (a unit whose marker was found
+    and that has no entry here was attempted by an earlier run), and the address of this run's
+    page, or None when there is none to link."""
+
+    scan: dict[str, Any]
+    attempts: dict[str, dict[str, Any]]
+    run_url: str | None
+
+
+def run_url(environ: Mapping[str, str]) -> str | None:
+    """The address of this run's page on GitHub Actions, from the variables GitHub sets there;
+    None outside GitHub Actions, or when they don't make the address of a run."""
+    if environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    repository, run = environ.get("GITHUB_REPOSITORY", ""), environ.get("GITHUB_RUN_ID", "")
+    url = f"https://github.com/{repository}/actions/runs/{run}"
+    return url if fork_ci.RUN_URL.fullmatch(url) else None
+
+
 def _stuck(unit: dict[str, Any]) -> Need:
     """The need a unit of the record is when it is stuck."""
     return Need("stuck", {"unit": unit["name"], "targets": canonical_targets(unit["targets"])})
@@ -150,7 +172,7 @@ def setting(name: str) -> str:
     return A_WORKFLOW if name.startswith(WORKFLOW) else A_SETTING
 
 
-def title(need: Need) -> str:
+def title(need: Need, background: Background) -> str:
     """`Needs you: <category>, <what it concerns>`, in characters that mention and reference
     nothing."""
     concerns = need.concerns
@@ -163,7 +185,7 @@ def title(need: Need) -> str:
     return f"Needs you: {TITLE_CATEGORIES[need.category]}, {what}"
 
 
-def body(need: Need, subject: str, status: int | None) -> str:
+def body(need: Need, subject: str, status: int | None, background: Background) -> str:
     """A need issue's body: its marker, the maintainer's mention, the need in fixed text, what
     happens until it is met, and the status issue's link when there is one."""
     lines = [
@@ -208,15 +230,16 @@ class _Step:
 def keep(
     record: dict[str, Any],
     status: int | None,
+    background: Background,
     token: str,
     send: issues.Send,
     hide: tuple[str, ...],
 ) -> dict[str, Any]:
     """The record's `needs`, after opening an issue on the fork for each new blocking need and
     closing the factory's own whose need is gone or no longer blocks, each linking the status
-    issue `status` when there is one. Every read comes before the first write: when one fails,
-    nothing is written (`not_done`). A write that fails stops the rest (`failed`), and the
-    needs done so far are recorded."""
+    issue `status` when there is one, and written with the run's `background`. Every read comes
+    before the first write: when one fails, nothing is written (`not_done`). A write that fails
+    stops the rest (`failed`), and the needs done so far are recorded."""
     fork, account = record["fork"]["repository"], record["fork"]["account"]
     subject = record["subject"]["repository"]
     try:
@@ -238,8 +261,9 @@ def keep(
         for step in steps:
             number = step.number
             if step.action == "opened" and step.need is not None:
-                text_of = body(step.need, subject, status)
-                number = issues.open_issue(fork, title(step.need), text_of, token, send)
+                text_of = body(step.need, subject, status, background)
+                titled = title(step.need, background)
+                number = issues.open_issue(fork, titled, text_of, token, send)
             elif step.action == "closed" and number is not None:
                 closing = {"state": "closed", "state_reason": "completed"}
                 issues.edit(fork, number, closing, token, send)

@@ -16,6 +16,8 @@ SUBJECT = "alanta/azure-egress-proxy"
 FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
 TOKEN = "machine-token-value"  # noqa: S105 - a fake
+# A run outside GitHub Actions that attempted no unit.
+BACKGROUND = need_issues.Background(scan={}, attempts={}, run_url=None)
 
 
 @pytest.fixture
@@ -108,7 +110,8 @@ class FakeIssues:
 
 
 def keep(record, github):
-    return status_issue.keep(record, TOKEN, tokens=(TOKEN,), send=github)["status_issue"]
+    kept = status_issue.keep(record, BACKGROUND, TOKEN, tokens=(TOKEN,), send=github)
+    return kept["status_issue"]
 
 
 def test_none_found_opens_it(calm):
@@ -142,7 +145,7 @@ def test_the_highest_closed_one_is_left_closed(calm):
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nclosed", state="closed")
     assert keep(calm, github) == {"state": "left_closed", "issue": number}
     assert github.writes() == []
-    [said, _] = status_issue.said(calm | status_issue.keep(calm, TOKEN, send=github))
+    [said, _] = status_issue.said(calm | status_issue.keep(calm, BACKGROUND, TOKEN, send=github))
     assert "reopen it to resume the updates" in said
 
 
@@ -204,7 +207,7 @@ def test_an_unexpected_error_fails_without_raising(calm):
 def test_the_result_is_a_valid_part_of_the_record(record):
     github = FakeIssues()
     for _ in range(2):
-        kept = status_issue.keep(record, TOKEN, send=github)
+        kept = status_issue.keep(record, BACKGROUND, TOKEN, send=github)
         assert validate_prepare_record(record | kept) == []
 
 
@@ -232,7 +235,7 @@ def test_an_already_attempted_unit_is_listed_with_its_issue(record):
     attempted = [u for u in record["units"] if u["outcome"] == "already_attempted"]
     record |= {"escalations": [], "units": attempted}
     github = FakeIssues()
-    status_issue.keep(record, TOKEN, send=github)
+    status_issue.keep(record, BACKGROUND, TOKEN, send=github)
     body = github.issues[SUBJECT][1]["body"]
     assert (
         "- Stuck: the attempt at pypi-minor-patch failed, and isn't repeated until `main` or the "

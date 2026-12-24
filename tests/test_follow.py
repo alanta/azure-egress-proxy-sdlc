@@ -19,7 +19,7 @@ from test_fork_ci import (
     release,
 )
 from test_integration_repair import BUILD, failing_ci
-from test_prepare import agent_bump, on_fork, repair_fix, run_whole, scan_of
+from test_prepare import agent_bump, on_fork, python_fails, repair_fix, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
@@ -27,7 +27,7 @@ from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 from test_progress import at_noon, steps
 
-from sdlc import closed, deliver, integration_branch, prepare_report
+from sdlc import closed, deliver, integration_branch, prepare_report, status_issue
 from sdlc.dependabot import Response
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
@@ -321,6 +321,55 @@ def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
     assert "pass 2, after 120 seconds: the run stopped: time_limit on dry_run" in shown
     assert f"so far: ${COST:.2f} of its $5.00 cap" in shown
     assert "- Pass 1: prepare.pass-1.json" in shown
+
+
+@pytest.mark.usefixtures("wide_footprint")
+def test_the_issues_get_the_attempts_the_run_made_itself(repos, checked, verifier, tmp_path):
+    """Pass 1 fails the python unit and pushes its marker, which pass 2 finds: the issues are
+    kept with pass 1's entry. A later run only finds the marker, and has no attempt to give."""
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    verifier.judge = python_fails
+    scan = scan_of(repo, nginx=True)
+    fake = Fake(repair_fix)
+    given = []
+
+    def keep(prepared, attempts):
+        given.append((prepared["units"][0], attempts))
+        return status_issue.SKIPPED
+
+    def written(name):
+        (tmp_path / name).mkdir()
+        return records.Records(tmp_path / name / "record.json", [], "scan")
+
+    passes = []
+    first = written("followed")
+    clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        clock,
+        timeout=3 * 60,
+        scan=scan,
+        runner=fake,
+        passes=passes,
+        written=first,
+    )
+    assert first.finish(keep)
+    later = written("later")
+    run_whole(repo, fork_path, github, scan, verifier=verifier, runner=fake, written=later)
+    assert later.finish(keep)
+
+    failed = passes[0]["units"][0]
+    assert len(passes) == 2 and failed["marker"]["state"] == "pushed"
+    [(last, attempts), (found, none)] = given
+    assert last["marker"]["state"] == found["marker"]["state"] == "found"
+    assert attempts == {failed["name"]: failed}
+    assert none == {}
 
 
 @pytest.mark.usefixtures("wide_footprint", "digest_pinned")

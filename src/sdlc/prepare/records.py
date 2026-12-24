@@ -4,7 +4,7 @@ writing it, validated, with its report."""
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -207,11 +207,16 @@ class Records:
     date_source: str
     # The last pass's record, once it was written.
     last: dict[str, Any] | None = None
+    # The entry of each unit whose marker this run pushed, by name: later passes only find the
+    # marker, and their entries don't say what the attempt did. Every pass has the same scan, so
+    # an entry stays true until the run ends.
+    attempts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __call__(
         self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
     ) -> None:
-        """Build a pass's record, and write it when the run follows. Raises NotWritten."""
+        """Build a pass's record, and write it when the run follows, and remember the attempts
+        whose marker the pass pushed. Raises NotWritten."""
         prepared = record(
             run,
             list(self.units),
@@ -226,11 +231,17 @@ class Records:
             if not write(prepared, self.record_path, name, run.progress):
                 raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
+        self.attempts |= {
+            u["name"]: u for u in prepared["units"] if u.get("marker", {}).get("state") == "pushed"
+        }
 
-    def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
-        """Keep the issues with `keep` (none with None, which skips them), print each unit's
-        outcome, `<unit>: <outcome>`, and what came of the issues, and write the last pass's
-        record as the run's. Whether it was written.
+    def finish(
+        self,
+        keep: Callable[[dict[str, Any], dict[str, dict[str, Any]]], dict[str, Any]] | None,
+    ) -> bool:
+        """Keep the issues with `keep`, given the record and the run's `attempts` (none with
+        None, which skips them), print each unit's outcome, `<unit>: <outcome>`, and what came
+        of the issues, and write the last pass's record as the run's. Whether it was written.
 
         The issues are kept only for a record that passes validation, and are rendered from
         it; what came of them goes into the record, which is validated again as it is written
@@ -239,7 +250,7 @@ class Records:
             return False
         prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
         if keep is not None and not validate_prepare_record(prepared):
-            prepared |= keep(prepared)
+            prepared |= keep(prepared, self.attempts)
         for unit in prepared["units"]:
             print(f"{unit['name']}: {unit['outcome']}")
         for line in status_issue.said(prepared):

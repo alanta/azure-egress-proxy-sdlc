@@ -287,11 +287,13 @@ def run_whole(
     passes=None,
     progress=None,
     directory=None,
+    written=None,
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
     `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
     pass's, each pass's record, which must validate, added to `passes`. `progress` is the run's
-    reporter, and `directory` its run directory."""
+    reporter, and `directory` its run directory; `written` is the `Records` that also gets each
+    pass, as `sdlc prepare` gives them."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -324,7 +326,7 @@ def run_whole(
     )
     if runs is not None:
         runs.append(run)
-    units: list[dict] = []
+    units: list[dict] = [] if written is None else written.units
     revision = Revision(SUBJECT, "main", scan["subject"]["commit"])
     kept: list[dict] = []
 
@@ -334,6 +336,8 @@ def run_whole(
         )
         assert validate_prepare_record(found) == []
         kept.append(copy.deepcopy(found))
+        if written is not None:
+            written(run, integration, followed)
 
     with checkout(revision, url=str(repo), history=True) as path:
         if follow is None:
