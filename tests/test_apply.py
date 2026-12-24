@@ -1346,8 +1346,17 @@ AFTER_SDK_STEP = [FAILS_WITH_NU1109, RESTORED]
                 (RESTORED[0] | {TESTS_LOCK: cut(RAISED[TESTS_LOCK], BCL_PACKAGE, "11.0.0")}, None),
             ],
             "10.0.16",
-            f"locks {BCL_PACKAGE} at 11.0.0, which can't be compared to its target 10.0.16 in one "
-            "major",
+            f"locks {BCL_PACKAGE} at 11.0.0, which isn't a version in the major of its target "
+            "10.0.16 or a lower one",
+            TESTS_LOCK,
+        ),
+        (
+            [
+                *AFTER_SDK_STEP[:1],
+                (RESTORED[0] | {TESTS_LOCK: cut(RAISED[TESTS_LOCK], BCL_PACKAGE, "latest")}, None),
+            ],
+            "10.0.16",
+            f"locks {BCL_PACKAGE} at latest, which isn't a version in the major of its target",
             TESTS_LOCK,
         ),
     ],
@@ -1367,6 +1376,27 @@ def test_a_pin_that_fails_fails_the_unit_and_changes_nothing(
     assert _valid(result.stopped, "stopped")
     assert len(calls) == len(runs)
     assert untouched(path, base)
+
+
+def test_a_target_its_lock_file_resolves_in_a_lower_major_is_pinned(aspire, monkeypatch):
+    path, _, found = aspire
+
+    def locking(version):
+        data = json.loads((path / CONTROLPLANE_LOCK).read_text())
+        package = {"type": "Transitive", "resolved": version, "contentHash": "x"}
+        data["dependencies"]["net10.0"]["YamlDotNet"] = package
+        return json.dumps(data)
+
+    base = commit(path, lambda path: (path / CONTROLPLANE_LOCK).write_text(locking("16.3.0")))
+    calls = fake_restore(
+        monkeypatch, ({CONTROLPLANE_LOCK: locking("18.1.2").encode()}, None), ({}, None)
+    )
+    yaml = target(f"locked:{CONTROLPLANE_LOCK}:YamlDotNet", "16.3.0", "18.1.2", "major")
+    result = apply_unit(path, unit(yaml), found, base)
+
+    assert isinstance(result, Applied), result
+    added = ("dotnet", "add", f"/src/{CONTROLPLANE}", "package", "YamlDotNet")
+    assert [command for *_, command in calls] == [(*added, "--version", "18.1.2"), RESTORE]
 
 
 def test_lock_drift_is_reached_by_restore(aspire, monkeypatch):

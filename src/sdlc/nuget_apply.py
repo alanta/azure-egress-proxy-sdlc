@@ -26,15 +26,15 @@ restore.
 After that SDK step, `pin` reads the lock files as the check's inventory does
 (`check.lock_entries`). A target the plan leaves to pin that every framework of its lock file
 now resolves at or above its version, in the same major, needs nothing, as when the SDK raise
-already moved it. Each one still short is pinned in its project with `dotnet add <project>
-package <id> --version <version>`, which adds a `PackageReference` without a version to the
-project and the `PackageVersion` to the central file that governs it, and the solutions they
-belong to are restored once more. Whether a target can be pinned so is decided with the plan,
-before anything is touched (`plan`): its package and version must look like one; its project
-must be under central package management by that central file, which doesn't give the package
-a version yet and which the project doesn't override; and no reference of the project may
-apply to the package already. A target that a lock file no longer locks, or resolves in
-another major, fails the unit.
+already moved it. Each one still short, in its version's major or a lower one, is pinned in its
+project with `dotnet add <project> package <id> --version <version>`, which adds a
+`PackageReference` without a version to the project and the `PackageVersion` to the central file
+that governs it, and the solutions they belong to are restored once more. Whether a target can
+be pinned so is decided with the plan, before anything is touched (`plan`): its package and
+version must look like one; its project must be under central package management by that central
+file, which doesn't give the package a version yet and which the project doesn't override; and
+no reference of the project may apply to the package already. A target that a lock file no
+longer locks, or resolves in a higher major, fails the unit.
 
 Assets files, lock files, project files and restore's output are untrusted data: they are read
 narrowly and never through a symlink, and only versions that are a raise are written. A
@@ -218,12 +218,12 @@ def restore(
 
 def pin(checkout: Path, planned: Plan) -> None:
     """Pin each of the plan's targets that its lock file, after the SDK step, still resolves
-    below its version, with `dotnet add <project> package <id> --version <version>` in its
-    project, then restore every solution a pinned project or its central file belongs to. A
-    target resolved at or above its version, in the same major, needs nothing. The plan's pins
-    are the ones `plan` found pinnable, whose package and version it checked. Raises Failed:
-    also when a lock file can't be read, no longer locks a target, or resolves it in another
-    major."""
+    below its version, also in a lower major, with `dotnet add <project> package <id> --version
+    <version>` in its project, then restore every solution a pinned project or its central file
+    belongs to. A target resolved at or above its version, in the same major, needs nothing. The
+    plan's pins are the ones `plan` found pinnable, whose package and version it checked. Raises
+    Failed: also when a lock file can't be read, no longer locks a target, or resolves it in a
+    higher major."""
     short = [p for p in planned.pins if _short(checkout, p)]
     solutions: dict[str, Place] = {}
     for target in sorted(short, key=lambda p: (p.project, p.dependency)):
@@ -243,8 +243,9 @@ def pin(checkout: Path, planned: Plan) -> None:
 
 def _short(checkout: Path, target: PinTarget) -> bool:
     """Whether the target's lock file, as the check's inventory reads it, resolves it below its
-    version in some framework; not when every framework resolves it at or above its version in
-    the same major. Raises Failed when that can't be told, or it resolves it in another major."""
+    version in some framework, in the same major or a lower one; not when every framework
+    resolves it at or above its version in the same major. Raises Failed when that can't be
+    told, or some framework resolves it in a higher major."""
     stop = partial(Failed, dependency=target.dependency, file=target.lock)
     try:
         entries = check.lock_entries(checkout, [target.lock])
@@ -258,10 +259,10 @@ def _short(checkout: Path, target: PinTarget) -> bool:
     wanted = semver.key(target.version)
     for resolved in found[0]:
         key = semver.key(resolved)
-        if wanted is None or key is None or key[0][0] != wanted[0][0]:
+        if wanted is None or key is None or key[0][0] > wanted[0][0]:
             raise stop(
-                f"{target.lock} locks {target.package} at {resolved}, which can't be compared "
-                f"to its target {target.version} in one major"
+                f"{target.lock} locks {target.package} at {resolved}, which isn't a "
+                f"version in the major of its target {target.version} or a lower one"
             )
     return any(cast(tuple, semver.key(v)) < cast(tuple, wanted) for v in found[0])
 

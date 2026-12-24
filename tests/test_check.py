@@ -2818,6 +2818,22 @@ def test_a_pin_adds_a_reference_and_a_central_version(nuget_repo):
     assert check_problems(unit, result, "check") == []
 
 
+def test_a_pin_across_a_major_passes_and_is_listed(nuget_repo):
+    path, _ = nuget_repo
+    locks = {}
+    for project in ("ControlPlane", "ControlPlane.Tests"):
+        lock = f"src/{project}/packages.lock.json"
+        data = json.loads((path / lock).read_text())
+        data["dependencies"]["net10.0"][BCL]["resolved"] = "9.0.5"
+        locks[lock] = json.dumps(data)
+    base = rebased(path, **locks)
+    step_commit(path, base, APPLIER, **pinned())
+    targets = [t | {"current": "9.0.5"} for t in BCL_TARGETS]
+    result = check(path, base, ASPIRE_TARGETS + targets, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [(p["dependency"], p["version"]) for p in result["pins"]] == [(BCL_PIN, "10.0.16")]
+
+
 def test_a_pin_in_a_project_whose_lock_file_doesnt_name_the_target_fails_as_added(nuget_repo):
     path, _ = nuget_repo
     portal = "src/Portal/Portal.csproj"
