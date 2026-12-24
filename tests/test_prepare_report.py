@@ -81,3 +81,12 @@ def test_untrusted_text_is_escaped_in_every_free_text_field(extend):
     assert "<b>" not in out and "<script>" not in out
     assert "[x](http" not in out.replace("`[x](http://evil.example)`", "")
     assert out.count(text(HOSTILE)) >= len(paths) // 2
+
+
+def test_an_already_attempted_unit_is_listed_under_needs_the_maintainer():
+    record = json.loads(FIXTURE.read_text())
+    units = [u for u in record["units"] if u["outcome"] == "already_attempted"]
+    out = render(record | {"escalations": [], "units": units})
+    needs = out.split("## Needs the maintainer\n")[1].split("\n## ")[0]
+    assert "- Stuck: the attempt at pypi-minor-patch failed" in needs
+    assert "Nothing." not in needs

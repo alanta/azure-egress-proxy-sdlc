@@ -77,7 +77,7 @@ NO_DETAILS = json.dumps(dict.fromkeys(LOCK_DETAILS), sort_keys=True)
 
 
 def locked(file, name, *pins):
-    pins = [Pin(*pin) if len(pin) == 4 else Pin(*pin, NO_DETAILS) for pin in pins]
+    pins = [Pin._make(pin if len(pin) == 4 else (*pin, NO_DETAILS)) for pin in pins]
     transitive = all(pin.type in TRANSITIVE_TYPES for pin in pins)
     return f"locked:{file}:{name}", Entry(
         "nuget", name, file, LOCKED, {"packages": sorted(pins)}, transitive=transitive
@@ -2520,8 +2520,9 @@ def test_an_sdk_raise_alone_passes_and_names_the_raise_for_review(nuget_repo):
         '"Microsoft.Extensions.Http": "10.0.14"', '"Microsoft.Extensions.Http": "10.0.12"'
     )
     entry = re.compile(r'(\n      "Microsoft.Extensions.Http": \{\n.*?\n      \})', re.DOTALL)
-    base_lock = (ROOT / "base" / APPHOST_LOCK).read_text()
-    lock = entry.sub(lambda _: entry.search(base_lock)[1], lock, count=1)
+    base_entry = entry.search((ROOT / "base" / APPHOST_LOCK).read_text())
+    assert base_entry is not None
+    lock = entry.sub(lambda _: base_entry[1], lock, count=1)
     base_props = (ROOT / "base" / PROPS).read_text()
     step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock, PROPS: base_props}))
     result = check(path, base, ASPIRE_TARGETS, None)
@@ -2818,6 +2819,22 @@ def test_a_pin_adds_a_reference_and_a_central_version(nuget_repo):
     assert check_problems(unit, result, "check") == []
 
 
+def test_a_pin_across_a_major_passes_and_is_listed(nuget_repo):
+    path, _ = nuget_repo
+    locks = {}
+    for project in ("ControlPlane", "ControlPlane.Tests"):
+        lock = f"src/{project}/packages.lock.json"
+        data = json.loads((path / lock).read_text())
+        data["dependencies"]["net10.0"][BCL]["resolved"] = "9.0.5"
+        locks[lock] = json.dumps(data)
+    base = rebased(path, **locks)
+    step_commit(path, base, APPLIER, **pinned())
+    targets = [t | {"current": "9.0.5"} for t in BCL_TARGETS]
+    result = check(path, base, ASPIRE_TARGETS + targets, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [(p["dependency"], p["version"]) for p in result["pins"]] == [(BCL_PIN, "10.0.16")]
+
+
 def test_a_pin_in_a_project_whose_lock_file_doesnt_name_the_target_fails_as_added(nuget_repo):
     path, _ = nuget_repo
     portal = "src/Portal/Portal.csproj"
@@ -3049,6 +3066,37 @@ def test_a_locked_target_an_agent_step_raises_above_its_plan_fails(nuget_repo):
         "the agent step of commit"
     )
     assert "raised_targets" not in result
+
+
+CODE = "src/ControlPlane/Adapted.cs"
+ALL_MOVES = [*MESSAGEPACK_TARGETS, *BCL_TARGETS]
+
+
+def test_an_agents_code_repair_keeps_the_appliers_raises_and_pins(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    applied = check(path, base, ALL_MOVES, None)
+    step_commit(path, base, AGENT | {"role": "repair"}, **{CODE: "class Adapted;\n"})
+    result = check(path, base, ALL_MOVES, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK, HTTP]
+    assert [p["dependency"] for p in result["pins"]] == [BCL_PIN]
+    assert [r["dependency"] for r in result["raised_targets"]] == [MESSAGEPACK]
+    moves = ("derived_targets", "pins", "raised_targets")
+    assert [result[m] for m in moves] == [applied[m] for m in moves]
+    assert valid(result) == []
+
+
+def test_an_agents_repair_that_moves_the_forced_raise_fails(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    moved = pinned()[PROPS].replace('Http" Version="10.0.14"', 'Http" Version="10.0.16"')
+    changes = {CODE: "class Adapted;\n", PROPS: moved}
+    step_commit(path, base, AGENT | {"role": "repair"}, **changes)
+    result = check(path, base, ALL_MOVES, None)
+    assert result["result"] == "failed"
+    assert http_failure(result)["kind"] == OTHER_CHANGED
+    assert "is raised from 10.0.12 to 10.0.16, not to 10.0.14" in http_failure(result)["detail"]
 
 
 def with_a_runtime_section(text):

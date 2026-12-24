@@ -15,6 +15,8 @@ from sdlc import (
 )
 from sdlc.branch import _ok, branch_name
 from sdlc.prepare.reasons import (
+    AGENT_NOT_GIVEN,
+    AGENT_UNITS_SPENT,
     APPLY_FAILED,
     CHECK_FAILED,
     CHECK_UNKNOWN,
@@ -132,6 +134,81 @@ def _check_failed(
     if repaired or any(f["kind"] not in REPAIRABLE for f in definite) or state is None:
         return _mark(checkout, run, entry, unit, lease)
     return _repair(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+
+
+def _apply_by_agent(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    unit_footprint: footprint.Footprint,
+    lease: str | None,
+    state: _State,
+) -> dict[str, Any]:
+    """The agent's one attempt at a breaking unit the applier didn't make, on the clean commit
+    it is built on: deferred when the run can't give the agent the unit, else checked and
+    verified as the applier's change is."""
+    name = entry["name"]
+    deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
+    if deferred is not None:
+        return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
+    budget = run.budget()
+    log = run.start_agent(name, "apply", f"agent applying {progress.goal(unit['targets'])}")
+    made = agent.apply_unit(
+        checkout,
+        unit,
+        inventory,
+        entry["built_on"],
+        token=run.claude_token,
+        footprint=unit_footprint,
+        policy=run.verification_policy,
+        known_tokens=run.tokens(),
+        runner=run.counted_runner,
+        budget_usd=budget if budget is not None else STEP_USD,
+        log=log,
+    )
+    run.spend(made.step)
+    if isinstance(made, agent.Refused):
+        failed = entry | {"outcome": made.stopped.outcome, "stopped": made.stopped.stopped}
+        if made.step is None:  # the agent didn't run: nothing to remember
+            return failed
+        failed["steps"] = [made.step]
+        if made.step["refused_hosts"] is None:
+            return _refusals_unknown(failed)
+        if made.step["refused_hosts"]:
+            return _hold(checkout, run, failed, unit, lease, "agent step")
+        if "failed" not in made.step:  # may be transient: not remembered
+            return failed
+        return _mark(checkout, run, failed, unit, lease)
+    entry["steps"] = [made.step]
+    if made.step["refused_hosts"] is None:
+        return _refusals_unknown(entry)
+    if made.step["refused_hosts"]:
+        return _hold(checkout, run, entry, unit, lease, "agent step")
+    return _check_and_verify(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+
+
+def _check_and_verify(
+    checkout: Path,
+    run: Run,
+    entry: dict[str, Any],
+    unit: dict[str, Any],
+    inventory: list[dict[str, Any]],
+    unit_footprint: footprint.Footprint,
+    lease: str | None,
+    state: _State,
+) -> dict[str, Any]:
+    """Judge the change the unit's one step committed, whoever made it: checked, stamped and
+    verified, then joined, repaired, held or left out."""
+    built_on, [step] = entry["built_on"], entry["steps"]
+    checked = _check(checkout, run, built_on, _targets(unit), unit=unit)
+    _stamp(checkout, entry, step, built_on, checked, state.scanned, run.identity)
+    entry["check"] = checked
+    if checked["result"] != check.PASSED:
+        return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+    entry["verification"] = _verify(checkout, run, built_on, checked, unit, inventory)
+    return _verified(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
 
 
 def _repair(

@@ -75,7 +75,7 @@ The decision has been made to adopt option 2: the factory escalates only the fou
 
 **What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". A spending item holds the unit for that run. In every case, the rest of the work goes on.
 
-**The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer.
+**The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer. A stuck unit, left out by a failure that its marker keeps later runs from repeating, is listed there too and notifies the maintainer. That is a notice, not an escalation: it holds nothing, as the unit is already out, and the factory needs no decision to go on.
 
 **Resolving an item.** Only the maintainer resolves an escalation, outside the factory: by a change to the subject or its policy, to this repository's configuration, or to the fork's settings. The factory picks up the changed inputs on its next run. It never resolves an escalation itself.
 

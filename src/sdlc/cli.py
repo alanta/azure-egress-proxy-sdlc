@@ -82,18 +82,18 @@ def build_parser() -> argparse.ArgumentParser:
         "open one release PR once they are releasable.",
         description=(
             "Run the scan exactly as `sdlc scan` does, then integrate the units it selected, "
-            "in order, on sdlc/integration on the machine account's fork: apply each routine "
-            "unit, give each breaking unit to the agent in its sandbox, check and verify each "
-            "change on the units before it. Run the subject's CI and a release dry run on the "
-            "fork, and once the integration is releasable, push it to sdlc/release and open or "
-            "update one release PR on the subject. "
+            "in order, on sdlc/integration on the machine account's fork: apply each unit "
+            "with the deterministic applier, give a breaking unit it didn't change to the agent "
+            "in its sandbox, check and verify each change on the units before it. Run the subject's"
+            " CI and a release dry run on the fork, and once the integration is releasable, push "
+            "it to sdlc/release and open or update one release PR on the subject. "
             "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
             f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
             f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
         ),
     )
-    for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
-        prepare.add_argument(name, **option, help=scan_help[name])
+    prepare.add_argument("--repo", required=True, help=scan_help["--repo"])
+    prepare.add_argument("--ref", default="main", help=scan_help["--ref"])
     prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
     prepare.add_argument(
         "--trial-verify",
@@ -112,18 +112,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--agent-unit",
         action="append",
         metavar="UNIT",
-        help="Give the agent only this unit: a breaking unit that needs a change, or the "
-        "repair of a unit whose CI failed; repeat for more. The agent's other work is deferred "
-        "to a later run. Without it, the agent gets every breaking unit and repair.",
+        help="Give the agent only this unit: a breaking unit the deterministic applier didn't "
+        "make, or the repair of a unit's change that failed; repeat for more. The agent's other "
+        "work is deferred to a later run. Without it, the agent gets every such unit and repair.",
     )
     prepare.add_argument(
         "--max-agent-units",
         type=_count,
         default=MAX_AGENT_UNITS,
         metavar="N",
-        help="Give the agent at most N units in this run, breaking units and repairs, in the "
-        f"selection's order (default: {MAX_AGENT_UNITS}). Those beyond it are deferred to a "
-        "later run.",
+        help="Give the agent at most N units in this run, breaking units the deterministic "
+        "applier didn't make and repairs, in the selection's order (default: "
+        f"{MAX_AGENT_UNITS}). Those beyond it are deferred to a later run.",
     )
     prepare.add_argument(
         "--date",

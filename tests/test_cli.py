@@ -854,7 +854,7 @@ def test_validation_problems_are_printed_even_when_the_record_cant_be_kept(
 
 
 TOKENS = ("SDLC_GITHUB_TOKEN", "SDLC_MACHINE_TOKEN", "SDLC_CLAUDE_TOKEN")
-# The fixture's only unit is breaking, and the fake checkout has no commit to build it on.
+# The fixture's only unit is breaking, and needs the agent (`prepare_tokens`).
 DEFER_AGENT = ("--max-agent-units", "0")
 UNREACHED = {"state": "not_done", "reason": "GitHub isn't reached in this test."}
 NOT_KEPT = {"status_issue": UNREACHED, "needs": UNREACHED | {"needs": []}}
@@ -869,8 +869,10 @@ def prepare_tokens(offline_scan, monkeypatch):
         fork_guard,
         integration_branch,
         marker,
+        prepare,
         status_issue,
     )
+    from sdlc.apply import NO_APPLIER_YET, Stopped
 
     def unavailable(repository, token):
         raise dependabot.Unavailable("not read in this test")
@@ -881,6 +883,10 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(closed, "respected", lambda *args: None)
     # The fake checkout isn't a git repository: the subject declares no verification checks.
     monkeypatch.setattr(verify_policy, "load_at", lambda *args: verify_policy.NO_POLICY)
+    # Nor does it have a commit to build a change on: the applier has no plan for the unit.
+    monkeypatch.setattr(prepare, "_start", lambda *args: None)
+    no_plan = Stopped(NO_APPLIER_YET, {"detail": "no plan in this test"})
+    monkeypatch.setattr(prepare, "apply_unit", lambda *args, **options: no_plan)
     # The fork has no integration branch and no markers, and its guard is met: GitHub isn't
     # reached in these tests.
     monkeypatch.setattr(integration_branch, "read", lambda *args: None)
@@ -1179,6 +1185,7 @@ def _wrapper():
 
     path = Path(__file__).parents[1] / "scripts" / "with-github-token.py"
     spec = importlib.util.spec_from_file_location("with_github_token", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

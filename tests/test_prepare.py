@@ -17,6 +17,7 @@ from test_deliver import calls as calls  # a fixture, used by name
 
 from sdlc import (
     agent,
+    apply,
     check,
     deliver,
     derive,
@@ -24,6 +25,7 @@ from sdlc import (
     fork_guard,
     integration_branch,
     marker,
+    need_issues,
     prepare,
     subject,
     verify,
@@ -62,6 +64,16 @@ def repos(tmp_path):
     fork = tmp_path / "fork.git"
     git(tmp_path, "clone", "--quiet", "--bare", str(repo), str(fork))
     return repo, fork
+
+
+@pytest.fixture
+def digest_pinned(repos):
+    """The python image pinned by digest: the applier has no plan for its unit, so a breaking
+    one goes to the agent."""
+    repo, _ = repos
+    pinned = f"FROM python:3.12-alpine@sha256:{'ab' * 32}\nRUN true\n"
+    (repo / "Dockerfile").write_text(pinned)
+    git(repo, "commit", "--quiet", "--all", "-m", "pin python")
 
 
 def _declaration(dep, file, name, current):
@@ -113,7 +125,8 @@ def scan_of(
     """The scan of the subject's HEAD: the python unit, chosen or not, then with `nginx` the
     nginx unit."""
     commit = git(repo, "rev-parse", "HEAD")
-    current = git(repo, "show", "HEAD:Dockerfile").split()[1].removeprefix("python:")
+    image = git(repo, "show", "HEAD:Dockerfile").split()[1].partition("@")[0]
+    current = image.removeprefix("python:")
     units = []
     if chosen:
         units.append(
@@ -284,9 +297,11 @@ def run_whole(
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
     if runner is None:
 
-        def runner(*args, **kwargs):
+        def unexpected(*args, **kwargs):
             sandboxed.append(args)
             raise AssertionError("the agent ran without a fake runner")
+
+        runner = unexpected
 
     run = prepare.Run(
         scan=scan,
@@ -354,7 +369,8 @@ def marker_on_fork(fork_path, tmp_path, unit=UNIT):
 
 
 def agent_bump(workspace):
-    (workspace / "Dockerfile").write_text("FROM python:3.15-alpine\nRUN true\n")
+    dockerfile = workspace / "Dockerfile"
+    dockerfile.write_text(dockerfile.read_text().replace("python:3.12-", "python:3.15-"))
 
 
 def repair_fix(workspace):
@@ -439,7 +455,9 @@ def test_a_unit_whose_verification_fails_is_repaired_and_joins_with_its_repair(
     # The agent got the failed command and its output as data, and a budget.
     command = fake.calls[0][1]
     prompt = command[command.index("-p") + 1]
-    failure = json.loads(re.search(r"\n<failure>\n(.*)\n</failure>\n", prompt, re.DOTALL)[1])
+    given = re.search(r"\n<failure>\n(.*)\n</failure>\n", prompt, re.DOTALL)
+    assert given is not None
+    failure = json.loads(given[1])
     assert failure["failed_checks"] == [{"name": "test", "conclusion": "failure"}]
     assert failure["output"][0]["excerpt"] == "--- FAIL"
     assert command[command.index("--max-budget-usd") + 1] == "1.50"
@@ -567,6 +585,7 @@ def test_a_repair_for_a_unit_the_run_doesnt_name_is_deferred(repos, checked, ver
     assert fake.calls == [] and "marker" not in unit
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_breaking_unit_goes_to_the_agent_and_joins_needing_review(repos, checked, verifier):
     from test_agent import Fake
 
@@ -587,13 +606,202 @@ def test_a_breaking_unit_goes_to_the_agent_and_joins_needing_review(repos, check
     assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.15-alpine")
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_breaking_unit_the_run_doesnt_give_the_agent_is_deferred(repos, checked, verifier):
     repo, fork_path = repos
     scan = scan_of(repo, breaking=True)
     [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, agents=frozenset())
     assert unit["outcome"] == "deferred"
     assert unit["stopped"] == {"detail": prepare.AGENT_NOT_GIVEN}
-    assert "marker" not in unit
+    assert "marker" not in unit and on_fork(fork_path, f"sdlc/{UNIT}") is None
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{}, {"max_agents": 0}, {"agents": frozenset()}, {"cap": 0.4}],
+    ids=["no limit reached", "no agent units", "not a named unit", "cap spent"],
+)
+def test_a_breaking_unit_the_applier_can_make_never_needs_the_agent(
+    repos, checked, verifier, limits
+):
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, **limits)
+    [unit] = record["units"]
+    assert unit["outcome"] == "integrated" and unit["breaking"]
+    assert [s["kind"] for s in unit["steps"]] == ["applier"]
+    assert unit["review"] == [{"kind": "breaking"}]
+    assert record["spending"]["spent_usd"] == 0
+    assert "stuck" not in {n.category for n in need_issues.needs_of(record)}
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_breaking_unit_whose_agent_apply_fails_is_one_stuck_need_in_every_run(
+    repos, checked, verifier
+):
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    out_of_turns = Fake(agent_bump, stdout=lambda s: answer(s, subtype="error_max_turns"))
+    scan = scan_of(repo, breaking=True)
+    records = [
+        run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=out_of_turns)
+        for _ in range(2)
+    ]
+    [first], [second] = (record["units"] for record in records)
+    assert first["marker"]["state"] == "pushed" and first["outcome"] != "already_attempted"
+    assert second["marker"]["state"] == "found" and second["outcome"] == "already_attempted"
+    assert len(out_of_turns.calls) == 1
+    [need], [again] = (need_issues.needs_of(record) for record in records)
+    assert need.category == again.category == "stuck" and need.key == again.key
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_the_agent_gets_the_first_breaking_units_up_to_the_limit(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    redis = "dockerfile:cache/Dockerfile:redis"
+    pin = f"@sha256:{'cd' * 32}\n"
+    (repo / "web" / "Dockerfile").write_text(f"FROM nginx:1.26-alpine{pin}")
+    (repo / "cache").mkdir()
+    (repo / "cache" / "Dockerfile").write_text(f"FROM redis:7-alpine{pin}")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "three pinned images")
+    scan = scan_of(repo, breaking=True, nginx=True)
+    scan["inventory"].append(_declaration(redis, "cache/Dockerfile", "redis", "7-alpine"))
+    units = scan["selection"]["units"]
+    units[1]["breaking"] = True
+    third = _unit("redis", 3, redis, "7-alpine", "8-alpine", breaking=True, reasons=["batch"])
+    units.append(third)
+
+    def bump_next(workspace):
+        if len(fake.calls) == 1:
+            agent_bump(workspace)
+        else:
+            (workspace / "web" / "Dockerfile").write_text(f"FROM nginx:1.28-alpine{pin}")
+
+    fake = Fake(bump_next)
+    record = run_whole(
+        repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, max_agents=2
+    )
+    first, second, left = record["units"]
+    assert [u["outcome"] for u in (first, second)] == ["integrated", "integrated"]
+    assert [s["kind"] for u in (first, second) for s in u["steps"]] == ["agent", "agent"]
+    assert left["name"] == "redis" and left["outcome"] == "deferred" and left["steps"] == []
+    assert "as many units as it may (2)" in left["stopped"]["detail"] and "marker" not in left
+    assert len(fake.calls) == 2
+
+
+@pytest.fixture
+def tidy_fails(monkeypatch):
+    """An applier whose attempt fails, as when `go mod tidy` does, once the version is edited,
+    leaving a file behind."""
+
+    def fails(checkout_path, edits, *args):
+        assert "python:3.15-alpine" in (checkout_path / "Dockerfile").read_text()
+        (checkout_path / "left-behind").write_text("x\n")
+        raise apply._Stop(apply.APPLY_FAILED, "go mod tidy failed", edits[0].target)
+
+    monkeypatch.setattr(apply, "_refresh", fails)
+
+
+def test_a_breaking_unit_the_applier_fails_goes_to_the_agent_on_a_clean_checkout(
+    repos, checked, verifier, tidy_fails
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    found = []
+
+    def bump(workspace):
+        found.append((workspace / "Dockerfile").read_text())
+        found.append((workspace / "left-behind").exists())
+        agent_bump(workspace)
+
+    fake = Fake(bump)
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert unit["outcome"] == "integrated" and [s["kind"] for s in unit["steps"]] == ["agent"]
+    assert found == ["FROM python:3.12-alpine\nRUN true\n", False]
+
+
+def test_a_breaking_unit_the_applier_fails_is_deferred_on_a_clean_checkout_without_the_agent(
+    repos, checked, verifier, tidy_fails, monkeypatch
+):
+    repo, fork_path = repos
+    left = []
+    real = prepare.prepare_unit
+
+    def watched(checkout_path, *args):
+        entry = real(checkout_path, *args)
+        left.append(git(checkout_path, "status", "--porcelain", "--ignored"))
+        left.append(git(checkout_path, "rev-parse", "HEAD"))
+        return entry
+
+    monkeypatch.setattr(prepare, "prepare_unit", watched)
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, max_agents=0)
+    assert unit["outcome"] == "deferred" and unit["steps"] == []
+    assert "didn't make this breaking unit's change" in unit["stopped"]["detail"]
+    assert "marker" not in unit and on_fork(fork_path, f"sdlc/{UNIT}") is None
+    assert left == ["", scan["subject"]["commit"]]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "agent_calls"), [(apply.APPLY_FAILED, 0), (apply.NO_APPLIER_YET, 1)]
+)
+def test_only_a_failed_attempt_keeps_a_locked_nuget_target_from_the_agent(
+    repos, checked, verifier, monkeypatch, outcome, agent_calls
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    [target] = scan["selection"]["units"][0]["targets"]
+    locked = {"dependency": "locked:src/App/packages.lock.json:YamlDotNet"}
+    scan["selection"]["units"][0]["targets"].append(
+        target | locked | {"current": "16.3.0", "version": "18.1.2"}
+    )
+    stopped = {"detail": "dotnet restore failed: NU1301", **locked}
+    monkeypatch.setattr(prepare, "apply_unit", lambda *a, **k: apply.Stopped(outcome, stopped))
+    fake = Fake(agent_bump)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    assert len(fake.calls) == agent_calls
+    if agent_calls:
+        assert unit["outcome"] == "integrated"
+    else:
+        assert unit["outcome"] == "apply_failed" and unit["stopped"] == stopped
+        assert unit["steps"] == [] and "marker" not in unit
+    assert on_fork(fork_path, f"sdlc/{UNIT}") is None
+
+
+def test_a_repair_of_a_breaking_unit_the_applier_made_counts_as_one_agent_unit(
+    repos, checked, verifier, wide_footprint
+):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    verifier.judge = fixed
+    fake = Fake(repair_fix)
+    runs = []
+    [unit] = run_once(
+        repo,
+        fork_path,
+        FakeGitHub(),
+        scan_of(repo, breaking=True),
+        verifier=verifier,
+        runner=fake,
+        max_agents=1,
+        runs=runs,
+    )
+    assert unit["outcome"] == "integrated" and unit["repair"]["state"] == "passed"
+    assert [(s["kind"], s.get("role")) for s in unit["steps"]] == [
+        ("applier", None),
+        ("agent", "repair"),
+    ]
+    assert len(fake.calls) == 1 and runs[0].given == 1
+    assert unit["review"] == [{"kind": "breaking"}, {"kind": "agent"}]
 
 
 def test_a_host_the_proxy_refused_during_verification_holds_the_unit(
@@ -632,19 +840,19 @@ def test_nothing_is_pushed_while_the_forks_guard_isnt_met(repos, checked, verifi
     assert on_fork(fork_path, "sdlc/integration") is None
 
 
-def secrets_appearing(github):
+class SecretsAppearing:
     """`github`, but the fork has an Actions secret from the guard's second reading on."""
-    real, read = github.__call__, []
 
-    def send(method, url, token, payload=None):
+    def __init__(self, github):
+        self.real, self.read = github, []
+        self.listing, self.writes = github.listing, github.writes
+
+    def __call__(self, method, url, token, payload=None):
         if "/actions/secrets" in url:
-            read.append(url)
-            if len(read) > 1:
+            self.read.append(url)
+            if len(self.read) > 1:
                 return Response(200, {}, b'{"total_count": 1, "secrets": [{"name": "X"}]}')
-        return real(method, url, token, payload)
-
-    send.listing, send.writes = github.listing, github.writes
-    return send
+        return self.real(method, url, token, payload)
 
 
 def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
@@ -662,7 +870,7 @@ def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
     monkeypatch.setattr(
         deliver, "push_branch", lambda *a, **k: events.append(a[2]) or push(*a, **k)
     )
-    send = secrets_appearing(github)
+    send = SecretsAppearing(github)
     record = run_whole(repo, fork_path, send, scan_of(repo, nginx=True), verifier=verifier)
     joined, failed = record["units"]
     assert joined["outcome"] == "integrated" and failed["marker"]["state"] == "pushed"
@@ -948,6 +1156,7 @@ def test_a_moved_main_carries_a_repaired_unit_without_starting_the_agent(
     assert git(fork_path, "show", f"{tip}:fix.txt") == "fixed"
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_moved_main_carries_a_breaking_unit_without_starting_the_agent(repos, checked, verifier):
     from test_agent import Fake
 
@@ -990,6 +1199,7 @@ def test_a_carried_unit_that_fails_its_verification_is_built_from_scratch(repos,
     assert unit["joined"] == "built" and [s["this_run"] for s in unit["steps"]] == [True]
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_changed_unit_list_drops_the_integration_repair(repos, checked, verifier, tmp_path):
     from test_agent import Fake
 
@@ -1139,6 +1349,7 @@ def raising(checked, monkeypatch):
 
     def raised(checkout_path, *args, **kwargs):
         applied = applier(checkout_path, *args, **kwargs)
+        assert isinstance(applied, apply.Applied)
         (checkout_path / "go.mod").write_text("module example.com/x\n\ngo 1.26\n")
         git(checkout_path, "add", "go.mod")
         git(checkout_path, "commit", "--quiet", "--amend", "--no-edit")
@@ -1362,6 +1573,7 @@ def carried_breaking(repo, fork_path, verifier):
     return scan_of(repo, breaking=True), fake
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_change_whose_check_is_unknown_is_left_out_and_left_on_the_fork(
     repos, checked, verifier
 ):
@@ -1384,6 +1596,7 @@ def test_a_carried_change_whose_check_is_unknown_is_left_out_and_left_on_the_for
     assert again["joined"] == "carried" and len(fake.calls) == 1
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_change_whose_verification_is_unknown_is_left_on_the_fork(
     repos, checked, verifier
 ):
@@ -1398,6 +1611,7 @@ def test_a_carried_change_whose_verification_is_unknown_is_left_on_the_fork(
     assert on_fork(fork_path, "sdlc/integration") == tip and len(fake.calls) == 1
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_change_that_definitely_fails_its_check_is_built_from_scratch(
     repos, checked, verifier
 ):
@@ -1409,6 +1623,7 @@ def test_a_carried_change_that_definitely_fails_its_check_is_built_from_scratch(
     assert unit["joined"] == "built" and len(fake.calls) == 2
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_change_the_proxy_refused_a_host_for_is_held(repos, checked, verifier):
     repo, fork_path = repos
     scan, fake = carried_breaking(repo, fork_path, verifier)
@@ -1419,6 +1634,7 @@ def test_a_carried_change_the_proxy_refused_a_host_for_is_held(repos, checked, v
     assert [e["category"] for e in record["escalations"]] == ["supply_chain"]
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_agent_change_outside_the_footprint_is_built_from_scratch(
     repos, checked, verifier, monkeypatch
 ):
@@ -1470,6 +1686,7 @@ APP_PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
     ],
     ids=["it became a test project", "another setting"],
 )
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_agent_step_is_judged_again_by_the_copy_backs_rules(
     repos, checked, verifier, wide_footprint, on_main, joined, agent_calls
 ):
@@ -1570,6 +1787,7 @@ def test_a_group_made_as_another_identity_reaches_the_fork_as_the_machine_accoun
     assert [u["joined"] for u in again] == ["kept", "kept"]
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_unit_deferred_doesnt_hold_back_a_group_made_as_another_identity(
     repos, checked, verifier
 ):
@@ -1673,6 +1891,7 @@ def test_without_the_commit_identity_nothing_is_pushed(repos, checked, verifier,
     assert on_fork(fork_path, "sdlc/integration") is None
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_kept_breaking_unit_needs_no_agent(repos, checked, verifier):
     from test_agent import Fake
 
@@ -1735,6 +1954,7 @@ def test_a_repaired_change_failing_with_an_unread_proxy_log_isnt_remembered(
     assert unit["repair"]["detail"] == prepare.VERIFY_FAILED_UNREAD
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_carried_change_failing_with_an_unread_proxy_log_is_left_on_the_fork(
     repos, checked, verifier
 ):
@@ -1782,6 +2002,7 @@ def test_a_module_a_change_adds_transitively_is_listed_for_review_not_held(
     assert kept["joined"] == "kept" and kept["review"] == unit["review"]
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_an_unreadable_proxy_log_after_an_agent_step_leaves_the_unit_out_unmarked(
     repos, checked, verifier
 ):
@@ -1892,7 +2113,12 @@ def test_the_evidence_says_each_raise_and_pin_beyond_the_plan_with_its_cause():
 
 def spending_run():
     return prepare.Run(
-        scan={}, policy=None, fork=None, base="main", machine_token="", read_token=""
+        scan={},
+        policy=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT),
+        base="main",
+        machine_token="",
+        read_token="",
     )
 
 
@@ -1927,6 +2153,7 @@ def test_a_cost_that_cant_be_read_stops_agent_work():
     assert run.withheld("go-proxy", "", "") == prepare.COST_UNKNOWN
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_with_too_little_left_an_agent_unit_is_deferred_and_a_routine_one_goes_on(
     repos, checked, verifier
 ):
@@ -2061,7 +2288,7 @@ def test_the_run_reads_each_go_mod_once_and_never_keeps_a_failure():
     run = prepare.Run(
         scan={},
         policy=None,
-        fork=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT),
         base="main",
         machine_token=TOKEN,
         read_token=READ_TOKEN,

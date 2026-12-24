@@ -11,13 +11,13 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 
 ## Prepare: `sdlc prepare`
 
-- `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it.
+- `prepare/__init__` — the orchestrator: `prepare_units` builds the integration, `prepare_unit` one unit on it, which tries the applier first and decides whether a unit it didn't make goes to the agent or is left out.
 - `prepare/follow` — `--follow`: the pass made again while a stage waits on GitHub, and `decide`, whether to stop after a pass.
 - `progress` — the run's progress lines on standard error and in `progress.log` (`Progress`, a field of `Run`), and `safe`, which every line shown or kept passes: tokens redacted, escapes and control characters removed.
 - `prepare/run` — `Run`, what a run works with (fork, tokens, budget, progress), `Pass`, what one pass of it reads (the fork, its guard, the identity, the release PR), and `_State`, the integration as it is built.
 - `prepare/reasons` — outcomes, reasons and limits.
 - `prepare/relocate` — where an inventory line moved to in a change, and the toolchain declarations a change is built on.
-- `prepare/unit` — apply, check, verify, repair once, stamp, and the marker of a unit left out.
+- `prepare/unit` — the agent's apply of a breaking unit the applier didn't make; check, verify, repair once, stamp, and the marker of a unit left out.
 - `apply` (the generic applier), `agent` and `sandbox` (the agent's work), `agent_log` (the agent's stream: its result line, its readable log in `logs/`, its tool calls; `Run.start_agent` names the log), `check`, `footprint`, `derive`, `goimport`, `msbuild`, `gotoolchain`, `shown`, `verify`, `verify_policy`, `repair`.
 - `nuget_transitive` — how a NuGet package that a lock file names but nothing declares is reached: by restore, by raising its MSBuild SDK, or by a pin; which `locked:` ids are a NuGet lock file's (`nuget_locked`); and the highest minimum lock files require of a package (`highest_minimum`), which the check and the applier share. `nuget_check` — what a NuGet unit's change may move beyond its targets, as the check works it out: that MSBuild SDK raise, the packages the SDK references implicitly, the central versions the raise forces, the pins it adds, and the locked targets it holds to another version than their plan, as required or superseded. `nuget_apply` — the applier's .NET commands, for `apply`: how a unit's locked NuGet targets are reached, read from the commit it is built on as the check reads it (`plan`), `dotnet restore`, which, when it fails after an MSBuild SDK raise with NU1109, raises the central versions that raise forces and restores once more; and the pins, with `dotnet add package`, of the targets the lock files still resolve below their version after that (`pin`). `nuget_lock` — a NuGet lock file, parsed as NuGet writes it, the one reader of lock files: by framework for `nuget_transitive`, by package for `check` and `nuget_check`. `semver` — the version order they and `check` share.
 - `prepare/carry` — keep a found group that still holds, or carry it onto a new scanned commit.
@@ -26,7 +26,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
-- `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record, and an issue on the fork for each, mentioning the maintainer. `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
+- `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record (its escalations, the release PR's CI awaiting approval, and the stuck units), and an issue on the fork for each that blocks, mentioning the maintainer. `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
 - `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's), and its report. `prepare_record` — the record's one validator, `validate_prepare_record`, of `schemas/prepare-record.json`: the checks a schema can't express, and what the builder shares with it (the diff policy, CI states, step order, `added_modules`, `agent_steps`).
 
 ## For X, read Y

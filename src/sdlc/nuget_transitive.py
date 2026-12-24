@@ -1,4 +1,4 @@
-"""How a routine unit reaches the NuGet packages a lock file names but nothing declares
+"""How a unit reaches the NuGet packages a lock file names but nothing declares
 (transitive-nuget, design decisions 1 and 2).
 
 A target `locked:<lock file>:<package>` is a package of a project's packages.lock.json. It is

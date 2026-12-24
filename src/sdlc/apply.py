@@ -1,4 +1,4 @@
-"""The generic applier for routine units (design decision 3).
+"""The generic applier, which every unit goes to first, breaking or routine (design decision 3).
 
 For each target it replaces the exact current value at the file and line the scan recorded,
 and nowhere else, then refreshes the lock files with each ecosystem's own tools in the pinned
@@ -137,7 +137,7 @@ def apply_unit(
     *,
     toolchains: list[derive.Declaration] | None,
 ) -> Applied | Stopped:
-    """Apply a routine unit of the scan's selection to the checkout, already on the unit's
+    """Apply a unit of the scan's selection to the checkout, already on the unit's
     branch at `base`, the commit it is built on, and commit it as an applier step.
 
     `toolchains` are the Go toolchain's declarations in the commit the change is built on,

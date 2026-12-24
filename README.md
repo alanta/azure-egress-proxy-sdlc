@@ -27,7 +27,7 @@ This system lives in this repository, separate from the code it maintains.
 ## Delivery slices
 
 1. **Scan a revision** (read only, no LLM). Produce an inventory, update candidates, a policy classification, vulnerability matches and cross-file version consistency for a pinned commit, with every gap made visible. Slice 1 showed that it finds at least what the open Dependabot PRs proposed.
-2. **Apply and validate.** The system selects updates, then applies routine ones with deterministic tools and breaking ones with a coding agent. It checks every result deterministically, then integrates the updates on a branch of a fork, verifies them locally and runs the subject's CI and a release dry run there. Once the branch is releasable it opens one release PR. The agent also makes bounded repair attempts (within a unit's footprint, never tests or check scripts) and drafts release-note summaries.
+2. **Apply and validate.** The system selects updates, then applies them with deterministic tools, handing a coding agent the breaking ones those can't make. It checks every result deterministically, then integrates the updates on a branch of a fork, verifies them locally and runs the subject's CI and a release dry run there. Once the branch is releasable it opens one release PR. The agent also makes bounded repair attempts (within a unit's footprint, never tests or check scripts) and drafts release-note summaries.
 3. **Decide.** A merge policy (deterministic gates plus scores per risk dimension), automatic merge for the low-risk category, checks after merge, and release-readiness advice.
 
 What each step should do, from discovery to release advice, is described in [docs/functional-workflow.md](docs/functional-workflow.md).
@@ -36,7 +36,7 @@ It runs as a daily workflow in this repository, on GitHub Actions ([ADR-0005](do
 
 ## Decisions so far
 
-- **Deterministic code decides and checks; an agent may do the work** ([ADR-0002](docs/adr/ADR-0002-deterministic-decisions-agent-work.md)). Routine updates are applied deterministically. Breaking updates and repairs go to a coding agent, not to a single structured LLM call. Every result passes the same deterministic check, whoever made it.
+- **Deterministic code decides and checks; an agent may do the work** ([ADR-0002](docs/adr/ADR-0002-deterministic-decisions-agent-work.md)). Deterministic tools try every update first. Breaking updates they can't make, and repairs, go to a coding agent, not to a single structured LLM call. Every result passes the same deterministic check, whoever made it.
 - **The maintainer is involved only for four categories** ([ADR-0003](docs/adr/ADR-0003-escalation-policy.md)): new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending above $5 per run. Code raises these escalations from what a run observed; the factory decides everything else and records why.
 - **The first slice scans a whole revision,** not individual Dependabot PRs.
 - **The update policy stays with the code.** No cross-tool standard exists, so it uses Renovate's config format in the subject repository (`.github/renovate.json5`). Until the maintainer merges one, a trial policy kept here stands in for it.
@@ -54,8 +54,8 @@ It runs as a daily workflow in this repository, on GitHub Actions ([ADR-0005](do
 
 ## Division of responsibilities
 
-- **Deterministic tools and policy** establish versions, resolve dependencies, select updates, apply routine updates, check every result, run scanners, builds and tests, enforce merge eligibility, and report pass or fail. They are the authority for hard gates.
-- **The coding agent** applies breaking updates, interprets release notes and advisories, maps changes to project context, diagnoses failures, makes bounded fixes and drafts summaries. Its assessments cite evidence and state uncertainty. It cannot override a failed check or grant itself permission to merge.
+- **Deterministic tools and policy** establish versions, resolve dependencies, select updates, apply them, check every result, run scanners, builds and tests, enforce merge eligibility, and report pass or fail. They are the authority for hard gates.
+- **The coding agent** applies the breaking updates those tools can't, interprets release notes and advisories, maps changes to project context, diagnoses failures, makes bounded fixes and drafts summaries. Its assessments cite evidence and state uncertainty. It cannot override a failed check or grant itself permission to merge.
 - **The maintainer** sets policy, resolves exceptions and novel risks, reviews what falls outside the automatic path, and approves Marketplace publication.
 
 **Untrusted input.** Release notes, changelogs and PR bodies are written by upstream authors and are treated as data. Nothing read from them can lower a risk score or relax a gate. The agent's sandbox doesn't hold the credential that writes to the subject repository.
