@@ -41,20 +41,21 @@ The original principle. Every update is applied deterministically, by Renovate o
 
 **Con:**
 * It forces either bending Renovate or writing appliers for every source, even where checking an agent's work would be cheaper.
-* Breaking updates still reach the agent, but only after a deterministic attempt that was bound to fail.
+* An update that no applier can make never reaches the agent, since there is no failed result to repair.
 
-### Option 2: Deterministic decisions and checks; routine work deterministic, breaking work by the agent
+### Option 2: Deterministic decisions and checks; appliers first, the agent for what they can't do
 
-Deterministic code decides which units to prepare, why, and to which target version, and checks every result. Routine updates are applied by deterministic appliers. Units that the policy marks as breaking go straight to the agent: majors, end-of-life moves, and fixes that are known to break. The agent also repairs any unit whose checks fail.
+Deterministic code decides which units to prepare, why, and to which target version, and checks every result. Deterministic appliers try every unit. The agent applies a unit that the policy marks as breaking (majors, end-of-life moves, and fixes that are known to break) when the appliers can't, and repairs any unit whose check or verification fails.
 
 **Pro:**
-* Routine updates stay reproducible and cost no agent time.
-* The agent does the work that needs judgement, and starts from the right place for breaking units.
+* Every update an applier can make is reproducible and costs no agent time to apply.
+* The agent does only the work a command can't.
 * The same check applies to every result, whoever made it.
 
 **Con:**
-* Deterministic appliers are needed for the routine path. They can be built by an agent at development time and reviewed like any code.
-* There are two ways of doing the work, routed by a deterministic "breaking" mark.
+* Deterministic appliers are needed. They can be built by an agent at development time and reviewed like any code.
+* There are two ways of doing the work, routed by what the applier can make and by the deterministic "breaking" mark.
+* A breaking update that needs a code change but fails no check, build or CI job gets no agent's look. It goes to review as breaking.
 
 ### Option 3: Deterministic decisions and checks; the agent does all the work
 
@@ -75,7 +76,7 @@ The agent chooses what to update and when, as well as doing the work.
 * It breaks the rule that gates and risk stay deterministic. Rejected without further weighing.
 
 ## Decision
-The decision has been made to adopt option 2: deterministic tools own the decisions and the checks, and an agent may do the work wherever doing it deterministically costs more than checking the agent's result deterministically. Routine updates are applied deterministically. Breaking units and repairs go to the agent. Option 2 keeps routine updates reproducible, and spends agent time only where judgement is needed. It also keeps the policy and the selection in our own code, independent of any one tool.
+The decision has been made to adopt option 2: deterministic tools own the decisions and the checks, and an agent may do the work wherever doing it deterministically costs more than checking the agent's result deterministically. Deterministic appliers try every unit; the agent applies the breaking units they can't, and repairs. Option 2 keeps what a command can do reproducible, and spends agent time only on the rest. It also keeps the policy and the selection in our own code, independent of any one tool.
 
 ### Consequences
 * **Selection is our code.** It works from the scan record and the policy: security from the scan's own advisories, lifecycle from its end-of-life data, and a monthly batch for the rest. Renovate's `vulnerabilityAlerts`, `osvVulnerabilityAlerts` and `schedule` are not used.
