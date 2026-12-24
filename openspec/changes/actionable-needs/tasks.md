@@ -4,7 +4,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 1. See what happened
 
-- [ ] 1.1 Show the reports and the agent's logs on the run's page (design decision 1). Requirements of `factory-hosting`: "Show what a run did on its page", "Show agent logs as inert text", "Keep the run's page within GitHub's limit", "Publish nothing that holds a token's value":
+- [x] 1.1 Show the reports and the agent's logs on the run's page (design decision 1). Requirements of `factory-hosting`: "Show what a run did on its page", "Show agent logs as inert text", "Keep the run's page within GitHub's limit", "Publish nothing that holds a token's value":
   - `scripts/ci/write-run-summary.py <dir>`, stdlib only, finds the run directory under `<dir>` by its `prepare*.md` or `logs/`. It appends to the file named by `GITHUB_STEP_SUMMARY`, and prints nothing of what it read. The last report is `prepare.md`, or the highest pass's when that is missing. Passes are ordered by number, not by name;
   - a step in `.github/workflows/factory.yml` after the upload, with the upload's condition;
   - `docs/running-a-prepare.md`: "Finding a run and its output", "A failed search for token values" and "Publish an agent log only through the hosted run".

@@ -180,7 +180,7 @@ A step in `factory.yml` runs `scripts/ci/write-run-summary.py`, beside the token
 - **First the last report,** then, folded, the report of each earlier pass and each agent log. The last pass repeats the last report, so it is left out.
 - **Only after the token search succeeded,** as for the upload, and also after a failed prepare. The page shows nothing the public artifact doesn't.
 - **Reports are rendered.** They are the factory's own Markdown, which already escapes what comes from elsewhere.
-- **Logs are untrusted.** Each is in a code fence longer than the longest run of backticks in it, so nothing in the log can end the fence. The script never prints a report or log: the job log would read workflow commands in it.
+- **Logs are untrusted.** Each is in a code fence longer than the longest run of backticks in it, so nothing in the log can end the fence. GitHub counts a fence only up to 255 backticks, so a longer run in a log goes on on a new line. The script never prints a report or log: the job log would read workflow commands in it.
 - **Cut to fit.** GitHub refuses a summary over 1 MiB. When the reports and logs don't fit, the reports get what the logs don't need and the logs what the reports don't need, each at least half, in equal shares. An agent log keeps its end and a report its start, since the end of a log explains a failure. Every report and log keeps a part, and each that was cut says so.
 
 The issue is written moments before this step runs, so the page is empty until the run has ended. The text leaves that out.
