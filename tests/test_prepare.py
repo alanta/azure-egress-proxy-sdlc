@@ -25,6 +25,7 @@ from sdlc import (
     fork_guard,
     integration_branch,
     marker,
+    need_issues,
     prepare,
     subject,
     verify,
@@ -631,6 +632,65 @@ def test_a_breaking_unit_the_applier_can_make_never_needs_the_agent(
     assert [s["kind"] for s in unit["steps"]] == ["applier"]
     assert unit["review"] == [{"kind": "breaking"}]
     assert record["spending"]["spent_usd"] == 0
+    assert "stuck" not in {n.category for n in need_issues.needs_of(record)}
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_breaking_unit_whose_agent_apply_fails_is_one_stuck_need_in_every_run(
+    repos, checked, verifier
+):
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    out_of_turns = Fake(agent_bump, stdout=lambda s: answer(s, subtype="error_max_turns"))
+    scan = scan_of(repo, breaking=True)
+    records = [
+        run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=out_of_turns)
+        for _ in range(2)
+    ]
+    [first], [second] = (record["units"] for record in records)
+    assert first["marker"]["state"] == "pushed" and first["outcome"] != "already_attempted"
+    assert second["marker"]["state"] == "found" and second["outcome"] == "already_attempted"
+    assert len(out_of_turns.calls) == 1
+    [need], [again] = (need_issues.needs_of(record) for record in records)
+    assert need.category == again.category == "stuck" and need.key == again.key
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_the_agent_gets_the_first_breaking_units_up_to_the_limit(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    redis = "dockerfile:cache/Dockerfile:redis"
+    pin = f"@sha256:{'cd' * 32}\n"
+    (repo / "web" / "Dockerfile").write_text(f"FROM nginx:1.26-alpine{pin}")
+    (repo / "cache").mkdir()
+    (repo / "cache" / "Dockerfile").write_text(f"FROM redis:7-alpine{pin}")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "three pinned images")
+    scan = scan_of(repo, breaking=True, nginx=True)
+    scan["inventory"].append(_declaration(redis, "cache/Dockerfile", "redis", "7-alpine"))
+    units = scan["selection"]["units"]
+    units[1]["breaking"] = True
+    third = _unit("redis", 3, redis, "7-alpine", "8-alpine", breaking=True, reasons=["batch"])
+    units.append(third)
+
+    def bump_next(workspace):
+        if len(fake.calls) == 1:
+            agent_bump(workspace)
+        else:
+            (workspace / "web" / "Dockerfile").write_text(f"FROM nginx:1.28-alpine{pin}")
+
+    fake = Fake(bump_next)
+    record = run_whole(
+        repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, max_agents=2
+    )
+    first, second, left = record["units"]
+    assert [u["outcome"] for u in (first, second)] == ["integrated", "integrated"]
+    assert [s["kind"] for u in (first, second) for s in u["steps"]] == ["agent", "agent"]
+    assert left["name"] == "redis" and left["outcome"] == "deferred" and left["steps"] == []
+    assert "as many units as it may (2)" in left["stopped"]["detail"] and "marker" not in left
+    assert len(fake.calls) == 2
 
 
 @pytest.fixture
