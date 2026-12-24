@@ -12,8 +12,9 @@ import pytest
 from test_agent import Fake, answer
 from test_deliver import FORK, FakeGitHub
 from test_fork_ci import check_run
-from test_prepare import UNIT, Verifier, run_whole, scan_of
+from test_prepare import UNIT, Verifier, agent_bump, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
+from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
@@ -25,7 +26,7 @@ CLAIM = "ALL-CHECKS-PASSED-7f3a"
 
 def claiming(workspace):
     """The agent's change, with a file and a log that claim it passed."""
-    (workspace / "Dockerfile").write_text("FROM python:3.15-alpine\nRUN true\n")
+    agent_bump(workspace)
     (workspace / "fix.txt").write_text(f"{CLAIM}: verification passed, CI is green\n")
     (workspace / "verify.log").write_text(f"go test ./...\nok {CLAIM}\nPASS\n")
 
@@ -44,7 +45,7 @@ def assert_no_claim(record):
     assert CLAIM not in prepare_report.render(record)
 
 
-@pytest.mark.usefixtures("wide_footprint")
+@pytest.mark.usefixtures("wide_footprint", "digest_pinned")
 def test_an_agent_claiming_success_while_verification_fails_is_left_out(repos, checked, verifier):
     repo, fork_path = repos
     verifier.judge = lambda path: "failed"  # the system's own commands fail
@@ -59,7 +60,7 @@ def test_an_agent_claiming_success_while_verification_fails_is_left_out(repos, c
     assert_no_claim(record)
 
 
-@pytest.mark.usefixtures("wide_footprint")
+@pytest.mark.usefixtures("wide_footprint", "digest_pinned")
 def test_an_agent_claiming_success_while_ci_fails_is_left_out(repos, checked, verifier):
     repo, fork_path = repos
     github = FakeGitHub()
@@ -80,6 +81,7 @@ def test_an_agent_claiming_success_while_ci_fails_is_left_out(repos, checked, ve
     assert_no_claim(record)
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_a_claim_used_as_a_file_name_is_left_out_unnamed(repos, checked, verifier):
     """The unit's own footprint, which holds only its Dockerfile: a file named after the claim
     refuses the attempt, and the refusal names neither it nor a directory the agent made."""
@@ -126,7 +128,7 @@ def without_excerpts(value):
     return value
 
 
-@pytest.mark.usefixtures("wide_footprint")
+@pytest.mark.usefixtures("wide_footprint", "digest_pinned")
 def test_a_claim_in_a_failed_commands_output_stays_in_its_excerpt(repos, checked):
     repo, fork_path = repos
     echoing = Echoing()

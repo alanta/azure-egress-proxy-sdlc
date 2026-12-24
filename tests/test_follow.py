@@ -21,6 +21,7 @@ from test_fork_ci import (
 from test_integration_repair import BUILD, failing_ci
 from test_prepare import agent_bump, on_fork, repair_fix, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
+from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
@@ -278,6 +279,7 @@ def test_an_unexpected_error_stops_it(repos, checked, verifier, monkeypatch):
     assert runs[0].unexpected
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
     """The agent builds the unit in pass 1 and pass 2 keeps it: each pass's record holds its
     own agent steps and spending, and follow the run's (#91)."""
@@ -321,7 +323,7 @@ def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
     assert "- Pass 1: prepare.pass-1.json" in shown
 
 
-@pytest.mark.usefixtures("wide_footprint")
+@pytest.mark.usefixtures("wide_footprint", "digest_pinned")
 def test_a_later_pass_repairs_with_what_is_left_of_the_cap(repos, checked, verifier):
     from test_agent import Fake
 

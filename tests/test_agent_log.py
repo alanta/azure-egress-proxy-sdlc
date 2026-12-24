@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from test_agent import answer
 from test_prepare import checked as checked  # fixtures, used by name
+from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_sandbox import TOKEN, started
@@ -330,6 +331,7 @@ def test_the_command_asks_for_the_stream():
     assert command[at + 1 : at + 3] == ["stream-json", "--verbose"]
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_an_agent_step_records_its_log_and_tool_calls_but_its_commit_doesnt(
     repos, checked, verifier, tmp_path
 ):

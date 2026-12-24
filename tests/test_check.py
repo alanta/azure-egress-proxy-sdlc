@@ -3051,6 +3051,37 @@ def test_a_locked_target_an_agent_step_raises_above_its_plan_fails(nuget_repo):
     assert "raised_targets" not in result
 
 
+CODE = "src/ControlPlane/Adapted.cs"
+ALL_MOVES = [*MESSAGEPACK_TARGETS, *BCL_TARGETS]
+
+
+def test_an_agents_code_repair_keeps_the_appliers_raises_and_pins(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    applied = check(path, base, ALL_MOVES, None)
+    step_commit(path, base, AGENT | {"role": "repair"}, **{CODE: "class Adapted;\n"})
+    result = check(path, base, ALL_MOVES, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [d["dependency"] for d in result["derived_targets"]] == [SDK, HTTP]
+    assert [p["dependency"] for p in result["pins"]] == [BCL_PIN]
+    assert [r["dependency"] for r in result["raised_targets"]] == [MESSAGEPACK]
+    moves = ("derived_targets", "pins", "raised_targets")
+    assert [result[m] for m in moves] == [applied[m] for m in moves]
+    assert valid(result) == []
+
+
+def test_an_agents_repair_that_moves_the_forced_raise_fails(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **pinned())
+    moved = pinned()[PROPS].replace('Http" Version="10.0.14"', 'Http" Version="10.0.16"')
+    changes = {CODE: "class Adapted;\n", PROPS: moved}
+    step_commit(path, base, AGENT | {"role": "repair"}, **changes)
+    result = check(path, base, ALL_MOVES, None)
+    assert result["result"] == "failed"
+    assert http_failure(result)["kind"] == OTHER_CHANGED
+    assert "is raised from 10.0.12 to 10.0.16, not to 10.0.14" in http_failure(result)["detail"]
+
+
 def with_a_runtime_section(text):
     lock_data = json.loads(text)
     lock_data["dependencies"]["net10.0/linux-x64"] = {}

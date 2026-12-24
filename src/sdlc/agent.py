@@ -421,9 +421,9 @@ def apply_unit(
     budget_usd: float = STEP_BUDGET_USD,
     log: AgentLog | None = None,
 ) -> Applied | Refused:
-    """Give a breaking unit to the agent with the `apply` prompt, in a workspace copied from
-    the checkout, which is on the unit's branch at the scanned commit `base`. Take back what
-    it left, and commit it as the agent's step.
+    """Give a breaking unit the applier didn't make to the agent with the `apply` prompt, in a
+    workspace copied from the checkout, which is on the unit's branch at the scanned commit
+    `base`. Take back what it left, and commit it as the agent's step.
 
     Any error but the agent's own resets the checkout and is raised again, except a sandbox
     that couldn't be started, which refuses the unit without a step. A run that ended in an

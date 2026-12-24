@@ -70,14 +70,15 @@ REPAIRABLE = (check.TARGET_NOT_REACHED, check.DERIVED_NOT_REACHED, check.LOCK_DR
 
 
 AGENT_NOT_GIVEN = (
-    "A breaking unit goes to the agent, and this run gives the agent only the units it names; "
-    "it is deferred to a later run."
+    "The deterministic applier can't make this breaking unit's change, so it needs the agent, "
+    "which this run gives only the units it names; it is deferred to a later run."
 )
 
 
 AGENT_UNITS_SPENT = (
-    "A breaking unit goes to the agent, and this run gave the agent as many units as it may "
-    "({count}); it is deferred to a later run."
+    "The deterministic applier can't make this breaking unit's change, so it needs the agent, "
+    "and this run gave the agent as many units as it may ({count}); it is deferred to a later "
+    "run."
 )
 
 

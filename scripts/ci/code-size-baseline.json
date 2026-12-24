@@ -112,8 +112,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare/__init__.py::prepare_unit": {
-    "size": 123,
-    "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts, and the agent's log (factory-visibility)"
+    "size": 83,
+    "why": "reads top to bottom as the ways a unit is settled before its change is made, then the applier's attempt and what follows when it doesn't make the change"
   },
   "src/sdlc/prepare/__init__.py::prepare_units": {
     "size": 84,

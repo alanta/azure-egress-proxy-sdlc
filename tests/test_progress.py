@@ -8,6 +8,7 @@ import pytest
 from test_deliver import FakeGitHub
 from test_prepare import CLAUDE_TOKEN, TOKEN, agent_bump, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
+from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 
@@ -139,6 +140,7 @@ def test_a_routine_unit_gives_its_steps_in_order(repos, checked, verifier):
     assert steps(stream)[-1] == "reading the release PR and its CI on the subject"
 
 
+@pytest.mark.usefixtures("digest_pinned")
 def test_an_agent_unit_names_the_agents_goal(repos, checked, verifier):
     from test_agent import Fake
 
@@ -156,8 +158,12 @@ def test_an_agent_unit_names_the_agents_goal(repos, checked, verifier):
         progress=progress,
     )
     unit = "docker-minor-patch"
-    assert steps(stream)[1:6] == [
+    dep = "dockerfile:Dockerfile:python"
+    assert steps(stream)[1:8] == [
         f"{unit}: deciding from the branch",
+        f"{unit}: applying python 3.12-alpine to 3.15-alpine",
+        f"{unit}: the applier didn't make the change: no_applier_yet: {dep} is pinned by digest "
+        "on its line",
         f"{unit}: agent applying python 3.12-alpine to 3.15-alpine",
         f"{unit}: checking",
         f"{unit}: verifying",

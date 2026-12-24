@@ -16,13 +16,16 @@ commit. For each selected unit, in the selection's order:
   when it can't be (decision 7, decision 15). A group whose trailers name another version of
   the gate rules (`integration_branch.RULES`) is neither kept nor carried. A branch that can't
   be read keeps nothing;
-- a breaking unit the run can't give the agent is deferred, without a marker: beyond
-  `--max-agent-units`, not among the units the run names, or with less of the run's agent cap
-  left than a step needs (decision 11);
-- otherwise its change is made on the state so far, the commit it is built on: by the
-  deterministic applier, or by the agent for a breaking unit. The scan's inventory is given
+- otherwise its change is made on the state so far, the commit it is built on, by the
+  deterministic applier, whether the unit is breaking or routine. The scan's inventory is given
   with each line moved as the earlier units' changes moved it (`relocated`), and the applier
   the Go toolchain's declarations of that commit, with what the earlier units moved;
+- a routine unit the applier can't make is left out, without a marker. A breaking one goes to
+  the agent, unless the applier's attempt failed and a target is one only a NuGet lock file
+  names, which the agent can't reach either;
+- a breaking unit that needs the agent, but that the run can't give it, is deferred, without a
+  marker: beyond `--max-agent-units`, not among the units the run names, or with less of the
+  run's agent cap left than a step needs (decision 11);
 - the change is checked against the commit it was built on, then verified by the system's own
   commands (`verify`), whatever the agent ran or said. Each commit is stamped with the
   integration branch's trailers (`integration_branch.stamp`) right after its check;
@@ -72,8 +75,6 @@ from pathlib import Path
 from typing import Any
 
 from sdlc import (
-    agent,
-    check,
     closed,
     deliver,
     footprint,
@@ -86,6 +87,7 @@ from sdlc import (
     search,
 )
 from sdlc.apply import Stopped, apply_unit
+from sdlc.nuget_transitive import nuget_locked
 from sdlc.prepare.carry import _carry, _keep
 from sdlc.prepare.fork import (
     _found,
@@ -99,7 +101,6 @@ from sdlc.prepare.fork import (
 from sdlc.prepare.integration_repair import _found_repair, _groups, _repair_integration
 from sdlc.prepare.reasons import (
     AGENT_NOT_GIVEN,
-    AGENT_UNITS_SPENT,
     ALREADY_ATTEMPTED,
     APPLY_FAILED,
     ATTEMPTED,
@@ -122,7 +123,6 @@ from sdlc.prepare.reasons import (
     REPAIR_NOT_GIVEN,
     REPAIRED,
     SCAN_UNREAD,
-    STEP_USD,
     UNEXPECTED_REPAIR,
     VERIFY_FAILED_UNREAD,
     WAITS_RELEASE_CI,
@@ -131,14 +131,9 @@ from sdlc.prepare.records import _evidence, escalations, record
 from sdlc.prepare.relocate import _moved_line, _toolchains, relocated
 from sdlc.prepare.run import Run, _bounded, _detail, _entry, _start, _State, _targets
 from sdlc.prepare.unit import (
+    _apply_by_agent,
     _check,
-    _check_failed,
-    _hold,
-    _mark,
-    _refusals_unknown,
-    _stamp,
-    _verified,
-    _verify,
+    _check_and_verify,
     review,
     stopped_by,
 )
@@ -313,11 +308,6 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
             return carried
         entry = _entry(unit)  # it can't be carried: it is built from scratch
 
-    if unit["breaking"]:
-        deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
-        if deferred is not None:
-            return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
-
     built_on = state.built_on
     inventory, moved = relocated(checkout, state.scanned, built_on, run.scan["inventory"])
     for target in targets:
@@ -332,57 +322,22 @@ def prepare_unit(checkout: Path, run: Run, unit: dict[str, Any], state: _State) 
     unit_footprint = footprint.of_units([unit], run.scan, run.verification_policy)
     entry["built_on"] = built_on
     _start(checkout, built_on)
-    if unit["breaking"]:
-        budget = run.budget()
-        log = run.start_agent(name, "apply", f"agent applying {progress.goal(targets)}")
-        made = agent.apply_unit(
-            checkout,
-            unit,
-            inventory,
-            built_on,
-            token=run.claude_token,
-            footprint=unit_footprint,
-            policy=run.verification_policy,
-            known_tokens=run.tokens(),
-            runner=run.counted_runner,
-            budget_usd=budget if budget is not None else STEP_USD,
-            log=log,
+    toolchains = _toolchains(checkout, run, built_on)
+    run.progress(f"applying {progress.goal(targets)}", name)
+    applied = apply_unit(checkout, unit, inventory, built_on, toolchains=toolchains)
+    if isinstance(applied, Stopped):
+        # The agent may edit neither an SDK line, a central version nor a pin, so it can't reach
+        # a target that only a NuGet lock file names where the applier's restore failed.
+        beyond_agent = applied.outcome == APPLY_FAILED and any(
+            nuget_locked(t["dependency"]) for t in targets
         )
-        if isinstance(made, agent.Refused):
-            run.spend(made.step)
-            failed = entry | {"outcome": made.stopped.outcome, "stopped": made.stopped.stopped}
-            if made.step is None:  # the agent didn't run: nothing to remember
-                return failed
-            failed["steps"] = [made.step]
-            if made.step["refused_hosts"] is None:
-                return _refusals_unknown(failed)
-            if made.step["refused_hosts"]:
-                return _hold(checkout, run, failed, unit, lease, "agent step")
-            if "failed" not in made.step:  # may be transient: not remembered
-                return failed
-            return _mark(checkout, run, failed, unit, lease)
-        step = made.step
-        run.spend(step)
-    else:
-        toolchains = _toolchains(checkout, run, built_on)
-        run.progress(f"applying {progress.goal(targets)}", name)
-        applied = apply_unit(checkout, unit, inventory, built_on, toolchains=toolchains)
-        if isinstance(applied, Stopped):
+        if not unit["breaking"] or beyond_agent:
             return entry | {"outcome": applied.outcome, "stopped": applied.stopped}
-        step = applied.step
-        if applied.derived:
-            step = step | {"derived_targets": applied.derived}
+        why = f"{applied.outcome}: {applied.stopped['detail']}"
+        run.progress(f"the applier didn't make the change: {why}", name)
+        return _apply_by_agent(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+    step = applied.step
+    if applied.derived:
+        step = step | {"derived_targets": applied.derived}
     entry["steps"] = [step]
-    if step.get("refused_hosts") is None and step["kind"] == "agent":
-        return _refusals_unknown(entry)
-    if step.get("refused_hosts"):
-        return _hold(checkout, run, entry, unit, lease, "agent step")
-
-    checked = _check(checkout, run, built_on, targets, unit=unit)
-    _stamp(checkout, entry, step, built_on, checked, state.scanned, run.identity)
-    entry["check"] = checked
-    if checked["result"] != check.PASSED:
-        return _check_failed(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
-    verified = _verify(checkout, run, built_on, checked, unit, inventory)
-    entry["verification"] = verified
-    return _verified(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+    return _check_and_verify(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
