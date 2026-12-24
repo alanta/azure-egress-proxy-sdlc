@@ -4,7 +4,7 @@
 
 ### Requirement: Tell the maintainer about each new blocking need with an issue on the fork
 
-For each need of the run that blocks until the maintainer acts, a unit held for supply chain or spending (a spending need comes once spending escalations are raised; no run raises one yet), a guard setting that stops every push, the release PR's CI awaiting approval, or a stuck unit, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, one of a stuck unit that failed this run without a marker or was left alone for a closed PR whose closer or targets couldn't be read, or one of approval when the release PR's CI wasn't read. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from fixed text and these values of the run's records, sanitised as for a PR body: the names of units, packages and guard settings, versions, advisory ids, PR and issue numbers, and the run's address. The maintainer's mention SHALL be a fixed string from the system's configuration; no other text from the record, the agent, a tool or upstream SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
+For each need of the run that blocks until the maintainer acts, a unit held for supply chain, a guard setting that stops every push, the release PR's CI awaiting approval, or a stuck unit, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, one of a stuck unit that failed this run without a marker or was left alone for a closed PR whose closer or targets couldn't be read, or one of approval when the release PR's CI wasn't read. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. A spending escalation SHALL get none either: the next run tries again by itself. The title and body SHALL be built only from fixed text and these values of the run's records, sanitised as for a PR body: the names of units, packages and guard settings, versions, advisory ids, PR and issue numbers, and the run's address. The maintainer's mention SHALL be a fixed string from the system's configuration; no other text from the record, the agent, a tool or upstream SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.
 
 #### Scenario: A new escalation
 
@@ -50,32 +50,27 @@ For each need of the run that blocks until the maintainer acts, a unit held for 
 
 ### Requirement: Say what is at stake, why, and what the maintainer can do
 
-A need issue SHALL say what is at stake, why it happened and what the maintainer can do about it, in words that need no knowledge of the system's internals. Its title SHALL say what is at stake. Each action SHALL link the place where it is done, and SHALL be one that works in the system as it is. The body SHALL say what closing the issue does for its category.
+A need issue SHALL say what is at stake, why it happened and what the maintainer can do about it, in words that need no knowledge of the system's internals. Outside its table and hidden marker it SHALL be at most 125 words, with one item per option. Its title SHALL say what is at stake. Each option SHALL work in the system as it is, with a link to the place where it is done, and the option to close the issue SHALL say what that silences.
 
 #### Scenario: A stuck unit with security fixes
 
 - **WHEN** an issue is opened for `nuget-root`, stuck with fixes for five advisories
-- **THEN** its title says that 5 security fixes for the subject are stuck, and its body offers to make the update by hand, to delete the unit's branch through a link so that the next run tries again, and to leave it by closing the issue
+- **THEN** its title says that 5 security fixes for the subject are stuck, and its options are to fix it in a PR, to retry by deleting the linked branch and starting a run, and to ignore it by closing the issue
 
 #### Scenario: A refused host
 
 - **WHEN** an issue is opened for a unit held because the sandbox's proxy refused a host
-- **THEN** it links the allowlist and the unit's branch, and says that the unit stays held after the host is allowed until that branch is deleted or `main` has a new commit
+- **THEN** it links the allowlist and the unit's branch, and says that allowing the host doesn't release the update without a retry
 
 #### Scenario: A guard setting
 
 - **WHEN** an issue is opened for the guard setting `SHA pinning`
-- **THEN** it says that no update is delivered, what the setting must be, where it is set and with which account, and that no new issue is opened for this setting once the maintainer closes this one
+- **THEN** it says that no update is delivered, what the setting must be, where it is set and with which account, and that closing the issue silences this setting for good
 
 #### Scenario: CI awaiting approval
 
 - **WHEN** an issue is opened for release PR #158, whose CI awaits approval
 - **THEN** it links the PR and its changed files, and says how to approve the CI
-
-#### Scenario: Spending
-
-- **WHEN** an issue is opened for a unit held for spending
-- **THEN** it says that the next run tries again by itself, and links where the limit is set
 
 ### Requirement: Show an update's versions and advisories in a bounded table
 
@@ -89,7 +84,7 @@ A need issue about a selected unit SHALL list the unit's packages with the versi
 #### Scenario: A large unit
 
 - **WHEN** a unit has more packages than the table may hold
-- **THEN** the packages with advisories come first, the table says how many are left out, the title counts every advisory, and the actions below the table are whole
+- **THEN** the packages with advisories come first, the table says how many are left out, the title counts every advisory, and the options below the table are whole
 
 #### Scenario: No advisories
 
@@ -103,7 +98,7 @@ A need issue about a selected unit SHALL list the unit's packages with the versi
 
 ### Requirement: Give the reason from a fixed list, and say when it isn't known
 
-A need issue SHALL give its reason in fixed text, chosen by enumerated values of the run's records. When a pass of this run made the attempt, a later pass of the same run SHALL still give that attempt's reason. When an earlier run made it, the issue SHALL give only the outcome its marker remembers, and SHALL say that the details and the run aren't known.
+A need issue SHALL give its reason in fixed text, chosen by enumerated values of the run's records. When a pass of this run made the attempt, a later pass of the same run SHALL still give that attempt's reason. When an earlier run made it, the issue SHALL give only the outcome its marker remembers, and SHALL say that the details aren't known.
 
 #### Scenario: The agent changed nothing
 
@@ -118,23 +113,23 @@ A need issue SHALL give its reason in fixed text, chosen by enumerated values of
 #### Scenario: An earlier run's failure
 
 - **WHEN** an issue is opened by a run that only found the marker of an earlier run
-- **THEN** it says what the marker remembers, says that the details and the run aren't known, and links the branch whose latest commit has the attempt's date, without presenting this run as the one that tried
+- **THEN** it says what the marker remembers and that the details aren't known, links the branch whose latest commit has the attempt's date, and doesn't link this run as the one that tried
 
-#### Scenario: A refused host
+#### Scenario: The refused host stays out
 
 - **WHEN** a unit is held for a host the proxy refused
-- **THEN** the issue doesn't show the host, and says where the run's report names it, or that the host isn't known when an earlier run held the unit
+- **THEN** the issue doesn't show the host, and links the run's page, which names it, when this run was refused it
 
-### Requirement: Link the run only when there is one
+### Requirement: Link what happened when there is a run to link
 
-A need issue that refers to this run's report SHALL link the run on GitHub Actions, and SHALL say that its files come once the run has ended and are deleted after a while. When the run wasn't made on GitHub Actions, or its address isn't a valid one, the issue SHALL say that there is no page to link to.
+A need issue whose cause this run observed SHALL link the run's page on GitHub Actions, and that page's artifacts for all files. When the run wasn't made on GitHub Actions, or its address isn't a valid one, the issue SHALL say in one sentence that the report is only on the machine the run was on.
 
 #### Scenario: A run on GitHub Actions
 
 - **WHEN** a run on GitHub Actions opens an issue for a failure of its own
-- **THEN** the issue links that run
+- **THEN** the issue links that run's page and its artifacts
 
 #### Scenario: A run on a laptop
 
 - **WHEN** a run outside GitHub Actions opens an issue for a failure of its own
-- **THEN** the issue says that the run has no page to link to, and that its report is on the machine it ran on
+- **THEN** the issue has no link to a run, and says where the report is
