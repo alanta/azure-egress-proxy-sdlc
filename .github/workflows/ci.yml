@@ -36,10 +36,15 @@ jobs:
       - name: Test with container images
         # These build or pull images, from archives that can fail for a moment: the failed
         # ones run once more, and a cause that stays fails the step.
+        # The sandbox's own tests need a token to withhold, not one that works; the one
+        # test that calls the model is left out.
+        env:
+          SDLC_CLAUDE_TOKEN: placeholder-that-opens-nothing
         run: |
-          if ! uv run pytest -m image; then
+          tests=(-m image --deselect tests/test_sandbox.py::test_claude_code_answers)
+          if ! uv run pytest "${tests[@]}"; then
             echo "::warning::Some image tests passed only when run again."
-            uv run pytest -m image --last-failed
+            uv run pytest "${tests[@]}" --last-failed
           fi
 
   specs:
