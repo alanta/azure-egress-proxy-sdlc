@@ -296,9 +296,11 @@ def run_whole(
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
     if runner is None:
 
-        def runner(*args, **kwargs):
+        def unexpected(*args, **kwargs):
             sandboxed.append(args)
             raise AssertionError("the agent ran without a fake runner")
+
+        runner = unexpected
 
     run = prepare.Run(
         scan=scan,
@@ -452,7 +454,9 @@ def test_a_unit_whose_verification_fails_is_repaired_and_joins_with_its_repair(
     # The agent got the failed command and its output as data, and a budget.
     command = fake.calls[0][1]
     prompt = command[command.index("-p") + 1]
-    failure = json.loads(re.search(r"\n<failure>\n(.*)\n</failure>\n", prompt, re.DOTALL)[1])
+    given = re.search(r"\n<failure>\n(.*)\n</failure>\n", prompt, re.DOTALL)
+    assert given is not None
+    failure = json.loads(given[1])
     assert failure["failed_checks"] == [{"name": "test", "conclusion": "failure"}]
     assert failure["output"][0]["excerpt"] == "--- FAIL"
     assert command[command.index("--max-budget-usd") + 1] == "1.50"
@@ -776,19 +780,19 @@ def test_nothing_is_pushed_while_the_forks_guard_isnt_met(repos, checked, verifi
     assert on_fork(fork_path, "sdlc/integration") is None
 
 
-def secrets_appearing(github):
+class SecretsAppearing:
     """`github`, but the fork has an Actions secret from the guard's second reading on."""
-    real, read = github.__call__, []
 
-    def send(method, url, token, payload=None):
+    def __init__(self, github):
+        self.real, self.read = github, []
+        self.listing, self.writes = github.listing, github.writes
+
+    def __call__(self, method, url, token, payload=None):
         if "/actions/secrets" in url:
-            read.append(url)
-            if len(read) > 1:
+            self.read.append(url)
+            if len(self.read) > 1:
                 return Response(200, {}, b'{"total_count": 1, "secrets": [{"name": "X"}]}')
-        return real(method, url, token, payload)
-
-    send.listing, send.writes = github.listing, github.writes
-    return send
+        return self.real(method, url, token, payload)
 
 
 def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
@@ -806,7 +810,7 @@ def test_the_guard_is_read_again_right_before_the_integration_is_pushed(
     monkeypatch.setattr(
         deliver, "push_branch", lambda *a, **k: events.append(a[2]) or push(*a, **k)
     )
-    send = secrets_appearing(github)
+    send = SecretsAppearing(github)
     record = run_whole(repo, fork_path, send, scan_of(repo, nginx=True), verifier=verifier)
     joined, failed = record["units"]
     assert joined["outcome"] == "integrated" and failed["marker"]["state"] == "pushed"
@@ -1285,6 +1289,7 @@ def raising(checked, monkeypatch):
 
     def raised(checkout_path, *args, **kwargs):
         applied = applier(checkout_path, *args, **kwargs)
+        assert isinstance(applied, apply.Applied)
         (checkout_path / "go.mod").write_text("module example.com/x\n\ngo 1.26\n")
         git(checkout_path, "add", "go.mod")
         git(checkout_path, "commit", "--quiet", "--amend", "--no-edit")
@@ -2048,7 +2053,12 @@ def test_the_evidence_says_each_raise_and_pin_beyond_the_plan_with_its_cause():
 
 def spending_run():
     return prepare.Run(
-        scan={}, policy=None, fork=None, base="main", machine_token="", read_token=""
+        scan={},
+        policy=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT),
+        base="main",
+        machine_token="",
+        read_token="",
     )
 
 
@@ -2218,7 +2228,7 @@ def test_the_run_reads_each_go_mod_once_and_never_keeps_a_failure():
     run = prepare.Run(
         scan={},
         policy=None,
-        fork=None,
+        fork=deliver.fork_for(SUBJECT, ACCOUNT),
         base="main",
         machine_token=TOKEN,
         read_token=READ_TOKEN,

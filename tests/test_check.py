@@ -77,7 +77,7 @@ NO_DETAILS = json.dumps(dict.fromkeys(LOCK_DETAILS), sort_keys=True)
 
 
 def locked(file, name, *pins):
-    pins = [Pin(*pin) if len(pin) == 4 else Pin(*pin, NO_DETAILS) for pin in pins]
+    pins = [Pin._make(pin if len(pin) == 4 else (*pin, NO_DETAILS)) for pin in pins]
     transitive = all(pin.type in TRANSITIVE_TYPES for pin in pins)
     return f"locked:{file}:{name}", Entry(
         "nuget", name, file, LOCKED, {"packages": sorted(pins)}, transitive=transitive
@@ -2520,8 +2520,9 @@ def test_an_sdk_raise_alone_passes_and_names_the_raise_for_review(nuget_repo):
         '"Microsoft.Extensions.Http": "10.0.14"', '"Microsoft.Extensions.Http": "10.0.12"'
     )
     entry = re.compile(r'(\n      "Microsoft.Extensions.Http": \{\n.*?\n      \})', re.DOTALL)
-    base_lock = (ROOT / "base" / APPHOST_LOCK).read_text()
-    lock = entry.sub(lambda _: entry.search(base_lock)[1], lock, count=1)
+    base_entry = entry.search((ROOT / "base" / APPHOST_LOCK).read_text())
+    assert base_entry is not None
+    lock = entry.sub(lambda _: base_entry[1], lock, count=1)
     base_props = (ROOT / "base" / PROPS).read_text()
     step_commit(path, base, APPLIER, **raised(**{APPHOST_LOCK: lock, PROPS: base_props}))
     result = check(path, base, ASPIRE_TARGETS, None)

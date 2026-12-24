@@ -92,8 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
             f"machine account's in {MACHINE_TOKEN_ENV} and the Claude token in {CLAUDE_TOKEN_ENV}."
         ),
     )
-    for name, option in (("--repo", {"required": True}), ("--ref", {"default": "main"})):
-        prepare.add_argument(name, **option, help=scan_help[name])
+    prepare.add_argument("--repo", required=True, help=scan_help["--repo"])
+    prepare.add_argument("--ref", default="main", help=scan_help["--ref"])
     prepare.add_argument("--trial-policy", type=Path, help=scan_help["--trial-policy"])
     prepare.add_argument(
         "--trial-verify",

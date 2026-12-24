@@ -186,7 +186,7 @@ def prepare_units(checkout: Path, run: Run, entries: list[dict] | None = None) -
     identity = run.this_pass.identity if run.may_push() else None
     state = _State(scanned, scanned, found[2], identity=identity)
     plan = search._search_plan(checkout, run, found[2])
-    if plan is not None and plan.step.state == search.FOUND:
+    if plan is not None and plan.step.state == search.FOUND and plan.step.index is not None:
         state.culprit = plan.prefixes[plan.step.index]["unit"]
         state.failing = plan.failing
     for unit in run.scan["selection"]["units"]:

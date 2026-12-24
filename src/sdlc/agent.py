@@ -89,7 +89,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypeGuard
 
 from jsonschema import Draft202012Validator
 
@@ -702,7 +702,7 @@ def versions(targets: Iterable[dict[str, Any]]) -> list[tuple[str, str]]:
     ]
 
 
-def _plain(version: Any) -> bool:
+def _plain(version: Any) -> TypeGuard[str]:
     return isinstance(version, str) and VERSION.fullmatch(version) is not None
 
 
