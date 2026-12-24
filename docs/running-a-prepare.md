@@ -321,7 +321,7 @@ The agent applies breaking units that the applier didn't make, repairs a unit wh
 Each agent run writes a readable log in the run directory, `logs/<unit>-<role>.log` (`apply`, `repair`, or `integration-repair` for the integration's repair; a numeric suffix when one exists already). The progress line that starts the agent names it:
 
 ```
-12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5; log logs/lifecycle-go-1.25-apply.log
+12:04:34Z lifecycle-go-1.25: agent applying golang 1.25-alpine to 1.27-alpine; log logs/lifecycle-go-1.25-apply.log
 ```
 
 Follow it from another terminal while the agent works:
@@ -365,7 +365,9 @@ Standard error shows what the run is doing, a line per step as it starts, with t
 ```
 12:04:31Z confirming the fork and its guard
 12:04:33Z lifecycle-go-1.25: deciding from the branch
-12:04:34Z lifecycle-go-1.25: agent applying Go 1.25 to 1.27.5; log logs/lifecycle-go-1.25-apply.log
+12:04:34Z lifecycle-go-1.25: applying golang 1.25-alpine to 1.27-alpine
+12:04:34Z lifecycle-go-1.25: the applier didn't make the change: no_applier_yet: dockerfile:proxy/Dockerfile:golang is pinned by digest on its line
+12:04:34Z lifecycle-go-1.25: agent applying golang 1.25-alpine to 1.27-alpine; log logs/lifecycle-go-1.25-apply.log
 12:09:52Z lifecycle-go-1.25: checking
 12:09:55Z lifecycle-go-1.25: verifying
 12:11:20Z lifecycle-go-1.25: integrated
@@ -376,7 +378,7 @@ Standard error shows what the run is doing, a line per step as it starts, with t
 12:11:26Z waiting 120s for ci (pending); pass 2
 ```
 
-The applier's lines say `applying`, a repair's `agent repairing`, a group carried onto a new scanned commit `carrying its group onto the state so far`, and the dry run's dispatch `dispatching the release dry run`; a unit with several targets is named by their count and the first two. With `--follow`, each pass starts with `pass <n>`, each wait says what it waits for and which pass comes next, and the last line says why the run stopped and on which stage (`stopped: release_pr on release_ci`). Each pass's record paths are among these lines.
+The applier's lines say `applying`. When it doesn't make a breaking unit's change, `the applier didn't make the change` gives its outcome and why, before the agent starts or the unit is deferred. A repair's lines say `agent repairing`, a group carried onto a new scanned commit `carrying its group onto the state so far`, and the dry run's dispatch `dispatching the release dry run`; a unit with several targets is named by their count and the first two. With `--follow`, each pass starts with `pass <n>`, each wait says what it waits for and which pass comes next, and the last line says why the run stopped and on which stage (`stopped: release_pr on release_ci`). Each pass's record paths are among these lines.
 
 The same lines go to `progress.log` in the run directory as they are printed, so a run can be followed from another terminal:
 

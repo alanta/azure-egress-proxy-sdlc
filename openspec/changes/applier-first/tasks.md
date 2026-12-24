@@ -41,7 +41,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 3. End to end
 
-After the PR has merged, since the `factory` environment admits only `main`. These tasks cover transitive-nuget's 5.1 to 5.3: when 3.2 passes, tick 5.1 and 5.2 there, and when 3.3 passes, 5.3. Don't run those separately. Record each surprise as a task or an issue.
+After the PR has merged, since the `factory` environment admits only `main`. These tasks cover transitive-nuget's 5.1 to 5.3: when 3.2 passes, tick 5.1 and 5.2 there, and when 3.3 passes, 5.3. Don't run those separately. Archive transitive-nuget before this change, whose delta builds on its pin requirement. Record each surprise as a task or an issue.
 
 - [ ] 3.1 See the need issue open. With the marker still on the scratch fork, run `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch`. It starts no agent. Verify that `nuget-root` is `already_attempted`, that one issue "Needs you: stuck, nuget-root" is open on `alanta-factory/azure-egress-proxy-scratch`, that the scratch status issue links it, and that the maintainer was notified. If the scan now selects other targets, the marker doesn't match and the unit is attempted: go on with 3.2 and verify the need on the subject instead. **sonnet**.
 - [ ] 3.2 Once 3.1 has passed, delete the branch `sdlc/nuget-root` on the scratch fork, which the maintainer agreed to, and run the same workflow again. Verify in the run's artifact:

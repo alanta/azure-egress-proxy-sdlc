@@ -4,7 +4,7 @@
 
 ### Requirement: Reach a locked-only NuGet target through its MSBuild SDK
 
-When a routine unit's NuGet target is one that a lock file names and an MSBuild SDK of its project sets, the applier SHALL raise that SDK on its declaration line to the target's version, and refresh the lock files. An SDK sets a package that its project's lock file locks as `Direct` while nothing declares it, at the SDK's version, and a package locked at the SDK's version that only such packages depend on.
+When a unit's NuGet target is one that a lock file names and an MSBuild SDK of its project sets, the applier SHALL raise that SDK on its declaration line to the target's version, and refresh the lock files. An SDK sets a package that its project's lock file locks as `Direct` while nothing declares it, at the SDK's version, and a package locked at the SDK's version that only such packages depend on.
 
 #### Scenario: The Aspire SDK sets the Aspire packages
 
