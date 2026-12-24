@@ -76,12 +76,12 @@ The run's agent spending SHALL be the sum of the cost of its agent steps so far,
 
 #### Scenario: Too little is left
 
-- **WHEN** the run's agent steps so far cost $4.60, and a breaking unit comes next
+- **WHEN** the run's agent steps so far cost $4.60, and a breaking unit the applier has no plan for comes next
 - **THEN** no agent step starts, and the unit is deferred for this run, saying why, without a marker or an escalation
 
 #### Scenario: A step's budget
 
-- **WHEN** nothing has been spent, and the agent applies `go-proxy`
+- **WHEN** nothing has been spent, and the agent applies or repairs a unit
 - **THEN** its budget is $1.50
 
 #### Scenario: Routine units go on

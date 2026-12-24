@@ -45,29 +45,34 @@ A routine unit SHALL be applied by replacing each target's current version at th
 
 ### Requirement: Report units without an applier
 
-A routine unit with a target the applier can't change, such as a reference pinned by digest, SHALL NOT be applied in part. It SHALL be reported as "no applier yet", with the target that stopped it.
+A routine unit with a target the applier can't change, such as a reference pinned by digest, or a NuGet package only a lock file names that the applier can't decide how to reach, SHALL NOT be applied in part. It SHALL be reported as "no applier yet", with the target that stopped it and why.
 
 #### Scenario: An action pinned by SHA
 
 - **WHEN** a routine unit contains an action pinned by commit SHA
 - **THEN** the unit is reported as "no applier yet", naming that action, and no branch is changed
 
+#### Scenario: A locked-only package whose SDK can't be told
+
+- **WHEN** a routine unit's target is a package a lock file locks as `Direct`, that nothing declares, in a project that declares no versioned MSBuild SDK, or two
+- **THEN** the unit is reported as "no applier yet", naming that target and saying which SDK sets it can't be told, and no branch is changed
+
 ### Requirement: Let the agent apply breaking units
 
-A breaking unit SHALL be applied by a coding agent, in a single attempt per scanned commit and targets. The agent SHALL get the unit, its targets and the scan's evidence for it, with every string from upstream bounded in length. It SHALL NOT get upstream release notes, changelogs or PR text.
+A breaking unit that the deterministic applier can't make, as "Fall back to the agent only where it can do better" says, SHALL be applied by a coding agent, in a single attempt per scanned commit and targets. The agent SHALL get the unit, its targets and the scan's evidence for it, with every string from upstream bounded in length. It SHALL NOT get upstream release notes, changelogs or PR text.
 
-A run SHALL give the agent at most a set number of breaking units that need a change, two unless the run says otherwise, in the selection's order. Every other breaking unit that needs a change SHALL be recorded as deferred to a later run, with the reason, and SHALL NOT be attempted.
+A run SHALL give the agent at most a set number of breaking units that need the agent, two unless the run says otherwise, in the selection's order. Every other breaking unit that needs the agent SHALL be recorded as deferred to a later run, with the reason, and SHALL NOT be attempted.
 
 An attempt that fails, because the agent stops itself at its turns, its budget or the run's timeout, what it left is refused or changes nothing, or its change fails the check, SHALL be remembered on the unit's branch on the fork by a marker commit: an empty commit on the scanned commit, whose trailers record the base, the targets and the failed attempt in the system's own words, never the agent's. A failure that may be transient, such as a container that couldn't run, an API error, or a check that could only say what it couldn't establish, SHALL NOT be remembered. A later run that finds the marker, for the same scanned commit and targets, SHALL NOT give the unit to the agent again, and SHALL record it as already attempted, with the earlier outcome.
 
 #### Scenario: A lifecycle move
 
-- **WHEN** a lifecycle unit moves Go from 1.25 to 1.27
+- **WHEN** a lifecycle unit moves an image pinned by digest to a supported line
 - **THEN** the agent makes the change, builds and tests in its sandbox, and its result goes to the checks
 
 #### Scenario: More breaking units than the run gives the agent
 
-- **WHEN** a run that gives the agent at most two units finds three breaking units that need a change
+- **WHEN** a run that gives the agent at most two units finds three breaking units the applier has no plan for
 - **THEN** the first two go to the agent, and the third is recorded as deferred to a later run, with the reason
 
 #### Scenario: An attempt fails
@@ -267,7 +272,9 @@ The `go` directive of a `go.mod` MAY be raised, and its `toolchain` directive ad
 
 A Go module target MAY end above its planned version when Go's version selection put it there, as when another target of the unit requires a newer version of it. The check SHALL accept that only when the target's `go.mod` requirement changed its version alone, to a tagged release (not a pseudo-version) in the planned version's major, at or above the fixed version (or above the last affected version) of every advisory the target was selected for, and the version SHALL be exactly what the `go.mod` of another Go module target of the unit, in the same `go.mod` and reached, requires at that target's version. Neither module MAY be replaced in the subject's `go.mod`. That `go.mod` SHALL be read with Go's own tooling in the verification sandbox, without a credential, through the module proxy and verified against the checksum database; never from the change's own files. A `go.mod` that can't be read or verified, or a fix version that can't be ordered, SHALL leave the check unknown, never passed. Anything else SHALL fail as the target not reached. The record SHALL list each such target with its planned version, its version and the target that requires it, and the change SHALL be marked "needs review".
 
-The change SHALL be compared with the commit it was built on, so that only the unit's own commits count as its change. A change that adds a declaration of a dependency, image or action that the commit it was built on doesn't have SHALL fail the check, naming the declaration as added. The integration's repair has no targets: it SHALL pass only when no declared dependency changed, a go.mod requirement marked `// indirect` included, and no go.mod directive moved.
+The change SHALL be compared with the commit it was built on, so that only the unit's own commits count as its change. A change that adds a declaration of a dependency, image or action that the commit it was built on doesn't have SHALL fail the check, naming the declaration as added, except the `PackageReference` and `PackageVersion` that pin a locked-only NuGet target (see "Pin a locked-only NuGet target with the .NET CLI"). The integration's repair has no targets: it SHALL pass only when no declared dependency changed, a go.mod requirement marked `// indirect` included, and no go.mod directive moved.
+
+A NuGet target that only a lock file names SHALL count as reached when every framework of its lock file resolves it at its version, or above it in the planned version's major for one of two causes, and only from the applier's step. Either another package needs it: the version is exactly the highest minimum that a package of the same lock file records for it. Or the unit supersedes it: the change moves the declaration that governs the package in that lock file, as a target or a derived target, and the lock file resolves it at exactly that declaration's new version. The record SHALL list such a target with its planned version, its version and its cause, the requiring package or the superseding declaration. A target raised because another package needs it SHALL mark the change "needs review"; a superseded one SHALL NOT, since its own declaration's move is the reviewed change. The check SHALL work out a unit's SDK raise itself, from its own base inventory and the base's project files, and SHALL accept a forced central raise and a pin only as "Raise a central version that an SDK raise forces" and "Pin a locked-only NuGet target with the .NET CLI" say. A lock-file package that the SDK references implicitly, at the SDK's version in the base, MAY follow the SDK to its new version.
 
 A change that fails SHALL NOT be delivered, and the report SHALL say why.
 
@@ -356,9 +363,39 @@ A change that fails SHALL NOT be delivered, and the report SHALL say why.
 - **WHEN** the re-scan shows a dependency outside the unit at a different version
 - **THEN** the change fails the check, naming that dependency, and isn't delivered
 
+#### Scenario: An SDK raise reaches the packages it sets
+
+- **WHEN** a unit's targets are Aspire.Hosting.AppHost, Aspire.Dashboard.Sdk.linux-x64 and Aspire.Hosting in `src/AppHost/packages.lock.json`, from 13.5.4 to 13.6.5, and the change raises `Aspire.AppHost.Sdk` on line 1 of `src/AppHost/AppHost.csproj` from 13.5.4 to 13.6.5, and Aspire.Hosting.Orchestration.linux-x64, which no target names, moves with it
+- **THEN** the change passes the check, and the record lists the SDK as a derived target that sets those three targets
+
+#### Scenario: A pin adds a reference and a central version
+
+- **WHEN** a unit's targets are Microsoft.Bcl.Cryptography at 10.0.16 in the lock files of `src/ControlPlane` and `src/ControlPlane.Tests`, and the change adds a `PackageReference` without a version to each project and one `PackageVersion` at 10.0.16 to `Directory.Packages.props`
+- **THEN** the change passes the check, and the record lists the pin with both projects and the central file
+
+#### Scenario: A pin in a project whose lock file doesn't name the target
+
+- **WHEN** the change also adds a `PackageReference` to Microsoft.Bcl.Cryptography in `src/Portal/Portal.csproj`, whose lock file no target names
+- **THEN** the change fails the check, naming that declaration as added
+
+#### Scenario: A lock-drift target superseded by its declaration's move
+
+- **WHEN** a unit plans the lock-drift target `locked:src/AppHost/packages.lock.json:Microsoft.Extensions.Http` from 10.0.11 to 10.0.12 and also moves `Directory.Packages.props` Microsoft.Extensions.Http from 10.0.12 to 10.0.16, and after the lock refresh the lock file resolves it at 10.0.16
+- **THEN** the change passes the check, the record lists the lock-drift target as superseded by the declaration's move to 10.0.16, and the target alone doesn't mark the change "needs review"
+
+#### Scenario: A lock-drift target left behind its declaration
+
+- **WHEN** the same unit's lock file still resolves Microsoft.Extensions.Http at 10.0.12, below the declaration's new 10.0.16
+- **THEN** the change fails the check, the target not reached
+
+#### Scenario: A locked target resolves above its plan
+
+- **WHEN** a unit plans MessagePack at 2.5.303 in `src/AppHost/packages.lock.json`, and after the applier's SDK raise the lock file resolves it at 2.5.307, the minimum Aspire.Hosting.AppHost 13.6.5 records for it there
+- **THEN** the change passes the check, the record lists MessagePack as raised past its target, required by Aspire.Hosting.AppHost, and the change is marked "needs review"
+
 ### Requirement: Flag changes that need review
 
-A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version: for a security target, saying no tagged release reaches the fix; for any other target, saying it pins a commit, not a tagged release. So SHALL a change with a target Go's version selection raised past its planned version, naming the version it went to. A unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes: the agent's footprint limits where it writes, and its code changes are functional changes for the maintainer to read.
+A change that touches a file that steers CI, deployment, the build or dependency resolution SHALL be marked "needs review", whatever its checks say. These are anything under `.github/`, `infra/` or `scripts/`; `CODEOWNERS`; `nuget.config`, `global.json`, `.gitmodules`, `.gitignore` and `.gitattributes`; and a Dockerfile, `.dockerignore` or MSBuild input (project, props, targets, response, user and solution files) changed in any way other than the unit's target and derived target versions replaced on their recorded declaration lines. A change that raises a Go directive (see "Check every change deterministically") SHALL be marked "needs review" too, and so SHALL a change with a target that is a pseudo-version: for a security target, saying no tagged release reaches the fix; for any other target, saying it pins a commit, not a tagged release. So SHALL a change with a target Go's version selection or NuGet's resolution raised past its planned version, naming the version it went to. So SHALL a change that raises an MSBuild SDK, raises a central version an SDK raise forces, or pins a locked-only NuGet package, naming each. A unit's change or an integration repair that carries an agent step (apply by the agent, or a repair) SHALL also be marked "needs review", whatever paths it changes: the agent's footprint limits where it writes, and its code changes are functional changes for the maintainer to read.
 
 #### Scenario: The agent raises a workflow's target
 
@@ -389,6 +426,11 @@ A change that touches a file that steers CI, deployment, the build or dependency
 
 - **WHEN** a routine security unit's target for `golang.org/x/crypto` is a pseudo-version, because no tagged release reaches the fix
 - **THEN** the change is marked "needs review", and the release PR's body says no tagged release reaches the fix
+
+#### Scenario: An SDK raised on its line
+
+- **WHEN** a routine unit's change raises `Aspire.AppHost.Sdk` only on its recorded line of `src/AppHost/AppHost.csproj`, with the lock files restored
+- **THEN** the change is marked "needs review", naming the SDK raise
 
 ### Requirement: Record who made each change
 
@@ -422,3 +464,107 @@ When the applier's `go mod tidy` raises a module's `go` directive from one Go li
 
 - **WHEN** one change raises two modules' `go` directives to different Go lines
 - **THEN** the unit fails to apply, saying the derived targets can't be decided
+
+### Requirement: Reach a locked-only NuGet target through its MSBuild SDK
+
+When a unit's NuGet target is one that a lock file names and an MSBuild SDK of its project sets, the applier SHALL raise that SDK on its declaration line to the target's version, and refresh the lock files. An SDK sets a package that its project's lock file locks as `Direct` while nothing declares it, at the SDK's version, and a package locked at the SDK's version that only such packages depend on.
+
+#### Scenario: The Aspire SDK sets the Aspire packages
+
+- **WHEN** a unit targets Aspire.Hosting.AppHost, Aspire.Dashboard.Sdk.linux-x64 and Aspire.Hosting in `src/AppHost/packages.lock.json` at 13.6.5, and `src/AppHost/AppHost.csproj` declares `<Project Sdk="Aspire.AppHost.Sdk/13.5.4">`
+- **THEN** the applier changes that line to `Aspire.AppHost.Sdk/13.6.5`, regenerates the lock files with `dotnet restore --force-evaluate`, and the record lists the SDK as a derived target that sets the three targets
+
+#### Scenario: A transitive package another package also needs
+
+- **WHEN** the same unit targets MessagePack at 2.5.303, which StreamJsonRpc at 2.25.29 also depends on
+- **THEN** MessagePack isn't taken as set by the SDK: once the SDK is raised, it is pinned only if the lock file still resolves it below 2.5.303
+
+#### Scenario: The implicit packages aren't at the SDK's version
+
+- **WHEN** a lock file locks an implicit `Direct` target at 13.5.3 and the project's SDK is at 13.5.4
+- **THEN** the unit is reported as "no applier yet", saying the SDK that sets the target can't be told
+
+### Requirement: Raise a central version that an SDK raise forces
+
+When restoring after an SDK raise fails only because a central `PackageVersion` is below what the raised packages need (NuGet's NU1109), the applier SHALL raise each such central version, on its line, to the minimum restore names, in the same major, and restore again once. Any other restore failure SHALL fail the unit. The check SHALL accept such a raise only from the applier's step, at exactly the highest minimum the restored lock file records.
+
+#### Scenario: Aspire needs a newer Microsoft.Extensions.Http
+
+- **WHEN** the SDK raise to 13.6.5 makes restore report a downgrade of Microsoft.Extensions.Http from 10.0.14 to the central 10.0.12
+- **THEN** the applier raises the central version to 10.0.14, restore succeeds, the check accepts it because Aspire.Hosting.AppHost 13.6.5 records Microsoft.Extensions.Http 10.0.14 in the lock file, and the record lists it as a derived target required by that package
+
+#### Scenario: A central raise beyond the minimum
+
+- **WHEN** a change raises that central version to 10.0.16 while the lock file's highest minimum is 10.0.14
+- **THEN** the change fails the check, naming Microsoft.Extensions.Http
+
+#### Scenario: Restore fails for another reason
+
+- **WHEN** restore after the SDK raise fails with an error that isn't NU1109 on a centrally versioned package, or fails again after the forced raises
+- **THEN** the unit fails to apply, with restore's message, and nothing of it is committed
+
+### Requirement: Pin a locked-only NuGet target with the .NET CLI
+
+A NuGet target that a lock file names, that no SDK sets, and that the lock file still resolves below its version after any SDK raise SHALL be pinned with `dotnet add <project> package <id> --version <version>` in each project whose lock file the unit's targets name, followed by `dotnet restore --force-evaluate`. A target whose package a declaration already governs SHALL NOT be pinned: the lock refresh reaches it. A project not under central package management SHALL make the unit "no applier yet".
+
+#### Scenario: A transitive package with a fix
+
+- **WHEN** a unit targets Microsoft.Bcl.Cryptography from 10.0.2 to 10.0.16 in the lock files of `src/ControlPlane` and `src/ControlPlane.Tests`, under `Directory.Packages.props`
+- **THEN** each project gains a `PackageReference` without a version, `Directory.Packages.props` gains one `PackageVersion` at 10.0.16, every lock file is regenerated, and the change is marked "needs review"
+
+#### Scenario: The SDK raise already fixed it
+
+- **WHEN** a unit targets MessagePack at 2.5.303, and after the SDK raise the lock file resolves it at 2.5.307
+- **THEN** no pin is added for MessagePack
+
+### Requirement: Apply every unit with the deterministic applier first
+
+Every unit, breaking or routine, SHALL be given to the deterministic applier before any agent. A change the applier makes for a breaking unit SHALL be checked, verified and repaired as a routine unit's is. The unit SHALL stay breaking, so its change is marked "needs review". The limits on agent work SHALL NOT keep the applier from a unit.
+
+#### Scenario: A breaking unit the applier can make
+
+- **WHEN** `nuget-root` is breaking because YamlDotNet moves from 16.3.0 to 18.1.2, and the applier has a plan for each of its locked-only targets
+- **THEN** the applier makes the change, no agent runs when its check and verification pass, and the unit joins the integration marked "needs review" as breaking
+
+#### Scenario: The code needs adapting
+
+- **WHEN** the applier's change for a breaking unit passes its check, and the build fails in its verification
+- **THEN** the agent gets the unit's one repair, and the repaired change is checked with the applier's derived targets and pins still accepted
+
+#### Scenario: The run gives the agent nothing
+
+- **WHEN** a run with an agent limit of zero units has a breaking unit the applier can make
+- **THEN** the unit is applied, checked and verified, and isn't deferred
+
+### Requirement: Fall back to the agent only where it can do better
+
+A breaking unit SHALL go to the agent's apply when the applier has no plan for it, which is known before any file changes, or when the applier's attempt failed, with the checkout put back first. A breaking unit with a target that only a NuGet lock file names SHALL NOT go to the agent after a failed attempt: it SHALL be left out as apply failed, without a marker, so the next run tries again.
+
+#### Scenario: No plan
+
+- **WHEN** a breaking unit raises an action pinned by commit SHA
+- **THEN** the applier changes nothing, and the agent applies the unit
+
+#### Scenario: The new version drops an imported package
+
+- **WHEN** the applier raises a breaking Go unit's module, and `go mod tidy` fails because the code imports a package the new version doesn't have
+- **THEN** the checkout is put back, and the agent applies the unit
+
+#### Scenario: Restore fails for a locked-only target
+
+- **WHEN** the applier's `dotnet restore` fails for a breaking unit with a locked-only NuGet target
+- **THEN** no agent runs, and the unit is recorded as apply failed with restore's message and without a marker
+
+### Requirement: Pin a locked-only NuGet target across a major version
+
+A locked-only NuGet target that its lock file still resolves in a lower major version than its target, after any SDK raise, SHALL be pinned as one that is short within its major. A target the lock file resolves in a higher major than its target SHALL fail the unit.
+
+#### Scenario: Nothing else raises the package
+
+- **WHEN** a unit targets YamlDotNet 18.1.2, and the lock file still resolves 16.3.0 after the SDK step
+- **THEN** YamlDotNet is pinned at 18.1.2, and the change passes its check
+
+#### Scenario: The lock file is a major ahead
+
+- **WHEN** a unit targets Microsoft.Bcl.Cryptography 10.0.16, and the lock file resolves 11.0.0 after the SDK step
+- **THEN** the unit fails, naming both versions, and nothing is changed
