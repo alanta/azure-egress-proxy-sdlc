@@ -629,31 +629,59 @@ def test_a_breaking_unit_the_applier_can_make_never_needs_the_agent(
     assert record["spending"]["spent_usd"] == 0
 
 
+@pytest.fixture
+def tidy_fails(monkeypatch):
+    """An applier whose attempt fails, as when `go mod tidy` does, once the version is edited,
+    leaving a file behind."""
+
+    def fails(checkout_path, edits, *args):
+        assert "python:3.15-alpine" in (checkout_path / "Dockerfile").read_text()
+        (checkout_path / "left-behind").write_text("x\n")
+        raise apply._Stop(apply.APPLY_FAILED, "go mod tidy failed", edits[0].target)
+
+    monkeypatch.setattr(apply, "_refresh", fails)
+
+
 def test_a_breaking_unit_the_applier_fails_goes_to_the_agent_on_a_clean_checkout(
-    repos, checked, verifier, monkeypatch
+    repos, checked, verifier, tidy_fails
 ):
     from test_agent import Fake
 
     repo, fork_path = repos
     found = []
 
-    def tidy_fails(checkout_path, edits, *args):
-        """As a `go mod tidy` that fails once the version is edited, leaving files behind."""
-        assert "python:3.15-alpine" in (checkout_path / "Dockerfile").read_text()
-        (checkout_path / "left-behind").write_text("x\n")
-        raise apply._Stop(apply.APPLY_FAILED, "go mod tidy failed", edits[0].target)
-
     def bump(workspace):
         found.append((workspace / "Dockerfile").read_text())
         found.append((workspace / "left-behind").exists())
         agent_bump(workspace)
 
-    monkeypatch.setattr(apply, "_refresh", tidy_fails)
     fake = Fake(bump)
     scan = scan_of(repo, breaking=True)
     [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
     assert unit["outcome"] == "integrated" and [s["kind"] for s in unit["steps"]] == ["agent"]
     assert found == ["FROM python:3.12-alpine\nRUN true\n", False]
+
+
+def test_a_breaking_unit_the_applier_fails_is_deferred_on_a_clean_checkout_without_the_agent(
+    repos, checked, verifier, tidy_fails, monkeypatch
+):
+    repo, fork_path = repos
+    left = []
+    real = prepare.prepare_unit
+
+    def watched(checkout_path, *args):
+        entry = real(checkout_path, *args)
+        left.append(git(checkout_path, "status", "--porcelain", "--ignored"))
+        left.append(git(checkout_path, "rev-parse", "HEAD"))
+        return entry
+
+    monkeypatch.setattr(prepare, "prepare_unit", watched)
+    scan = scan_of(repo, breaking=True)
+    [unit] = run_once(repo, fork_path, FakeGitHub(), scan, verifier=verifier, max_agents=0)
+    assert unit["outcome"] == "deferred" and unit["steps"] == []
+    assert "didn't make this breaking unit's change" in unit["stopped"]["detail"]
+    assert "marker" not in unit and on_fork(fork_path, f"sdlc/{UNIT}") is None
+    assert left == ["", scan["subject"]["commit"]]
 
 
 @pytest.mark.parametrize(

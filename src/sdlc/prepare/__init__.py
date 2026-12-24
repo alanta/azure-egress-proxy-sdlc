@@ -20,7 +20,7 @@ commit. For each selected unit, in the selection's order:
   deterministic applier, whether the unit is breaking or routine. The scan's inventory is given
   with each line moved as the earlier units' changes moved it (`relocated`), and the applier
   the Go toolchain's declarations of that commit, with what the earlier units moved;
-- a routine unit the applier can't make is left out, without a marker. A breaking one goes to
+- a routine unit the applier didn't make is left out, without a marker. A breaking one goes to
   the agent, unless the applier's attempt failed and a target is one only a NuGet lock file
   names, which the agent can't reach either;
 - a breaking unit that needs the agent, but that the run can't give it, is deferred, without a

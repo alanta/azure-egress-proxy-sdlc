@@ -83,9 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Run the scan exactly as `sdlc scan` does, then integrate the units it selected, "
             "in order, on sdlc/integration on the machine account's fork: apply each unit "
-            "deterministically, give a breaking unit that can't be applied so to the agent in "
-            "its sandbox, check and verify each change on the units before it. Run the subject's "
-            "CI and a release dry run on the fork, and once the integration is releasable, push "
+            "with the deterministic applier, give a breaking unit it didn't change to the agent "
+            "in its sandbox, check and verify each change on the units before it. Run the subject's"
+            " CI and a release dry run on the fork, and once the integration is releasable, push "
             "it to sdlc/release and open or update one release PR on the subject. "
             "Writes prepare.json and prepare.md next to the scan's record. Needs three tokens, "
             f"checked before anything runs: the scan's read-only token in {READ_TOKEN_ENV}, the "
@@ -112,7 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--agent-unit",
         action="append",
         metavar="UNIT",
-        help="Give the agent only this unit: a breaking unit the deterministic applier can't "
+        help="Give the agent only this unit: a breaking unit the deterministic applier didn't "
         "make, or the repair of a unit's change that failed; repeat for more. The agent's other "
         "work is deferred to a later run. Without it, the agent gets every such unit and repair.",
     )
@@ -122,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=MAX_AGENT_UNITS,
         metavar="N",
         help="Give the agent at most N units in this run, breaking units the deterministic "
-        "applier can't make and repairs, in the selection's order (default: "
+        "applier didn't make and repairs, in the selection's order (default: "
         f"{MAX_AGENT_UNITS}). Those beyond it are deferred to a later run.",
     )
     prepare.add_argument(
