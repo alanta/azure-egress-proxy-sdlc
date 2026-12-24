@@ -95,7 +95,7 @@ The `apply_failed` markers on both forks match the same scanned commit, targets 
 
 ## Risks / Trade-offs
 
-- [An applier failure that lasts leaves no marker, so it isn't stuck and nobody is notified. Every run tries it again and shows `apply_failed` in the status issue.] → The same holds for routine units today. Whether to notify is the maintainer's choice; the need could include it with one condition, and would then also open during an outage of nuget.org.
+- [An applier failure that lasts leaves no marker, so it isn't stuck and nobody is notified. Every run tries it again and shows `apply_failed` in the status issue.] → The same holds for routine units today. The maintainer chose not to be notified of it for now: the need would then also open during an outage of nuget.org.
 - [A locked target the check still finds short after the applier's step goes to the agent's repair, which can't reach it.] → At most one repair, then a marker and a need issue. No run has shown it.
 - [A transient applier failure sends a breaking Go or image unit to the agent, for work the next run would do for free.] → Bounded by the step budget and the run's cap.
 - [A pin across a major can break the package that brings it in, at run time.] → The unit is breaking and the pin is listed, so both are under "Needs review"; the build, the fork's CI and the dry run come first.
