@@ -82,7 +82,7 @@ A unit is **stuck** when it was left out and its marker, found or pushed this ru
 - **It opens** on the run that pushes the marker, or on the first run that finds one without an issue.
 - **It isn't repeated.** While an issue with that key is open, nothing is written. A new scanned commit with the same targets keeps the key.
 - **It closes** when the unit joins, is no longer selected, is closed by the maintainer, or has other targets. If the new targets fail too, that is a new attempt and a new issue.
-- **It stays open** when this run can't tell: the unit is deferred, unknown, or failed without a marker.
+- **It stays open** when this run can't tell: the unit is deferred, unknown, failed without a marker, or left alone for a closed PR whose closer or targets couldn't be read. That PR is looked at before the marker, so closing the issue then would open a second one once the marker is found again.
 - **Closed by the maintainer,** it isn't opened again for those targets.
 
 *Alternative:* key on the name alone. Unit names such as `nuget-root` live forever, so closing one issue would silence every later failure of that module.

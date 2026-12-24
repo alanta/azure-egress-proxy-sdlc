@@ -447,6 +447,49 @@ def test_a_failure_that_isnt_remembered_leaves_the_stuck_issue_open(calm, stuck,
     assert stuck.writes(FORK) == writes
 
 
+PR = {"number": 140, "url": f"https://github.com/{SUBJECT}/pull/140"}
+
+
+def left_alone(calm, closed_pr):
+    record = with_unit(calm, "closed_by_maintainer")
+    record["units"][0]["closed_pr"] = closed_pr
+    return record
+
+
+@pytest.mark.parametrize(
+    "closed_pr",
+    [
+        {"closed_by": "unknown", "targets": None},  # its PRs couldn't be listed
+        {"closed_by": "unknown", "targets": [TARGET], "pr": PR},
+        {"closed_by": "maintainer", "targets": None, "pr": PR},
+    ],
+)
+def test_a_closed_pr_that_cant_be_read_between_two_stuck_runs_keeps_one_issue(
+    calm, stuck, closed_pr
+):
+    writes = stuck.writes(FORK)
+    for record in (left_alone(calm, closed_pr), with_unit(calm, "already_attempted", FOUND)):
+        assert kept_actions(record, stuck) == [("stuck", "open", 1)]
+    assert stuck.writes(FORK) == writes
+    assert list(stuck.issues[FORK]) == [1]
+
+
+def test_a_unit_the_maintainer_closed_has_its_stuck_issue_closed(calm, stuck):
+    closed_pr = {"closed_by": "maintainer", "targets": [TARGET], "pr": PR}
+    assert kept_actions(left_alone(calm, closed_pr), stuck) == [("stuck", "closed", 1)]
+
+
+def test_a_stuck_unit_keeps_its_issue_when_its_targets_change_order(calm):
+    github = FakeIssues()
+    failed = with_unit(calm, "apply_failed", PUSHED)
+    targets = [TARGET, TARGET | {"dependency": "Aspire.Hosting"}, TARGET | {"current": None}]
+    failed["units"][0]["targets"] = targets
+    assert kept_actions(failed, github) == [("stuck", "opened", 1)]
+    attempted = with_unit(calm, "already_attempted", FOUND)
+    attempted["units"][0]["targets"] = targets[::-1]
+    assert kept_actions(attempted, github) == [("stuck", "open", 1)]
+
+
 def test_new_targets_that_fail_open_a_new_issue_once_the_maintainer_closed_one(calm, stuck):
     stuck.issues[FORK][1] |= {"state": "closed", "closed_by": {"login": "alanta"}}
     same = with_unit(calm, "already_attempted", FOUND)

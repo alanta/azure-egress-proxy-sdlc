@@ -12,9 +12,9 @@ issue's body starts with. One is opened when no issue has the need's key, or whe
 was closed by the machine account; nothing is written while one is open; and none is opened
 again once someone else closed it, as the maintainer did. The factory closes its open need
 issues whose need is gone or doesn't block, but not one whose need this run couldn't establish
-(a unit left out without a result, a stuck unit that failed again without a marker, or the
-release PR's CI not read): unknown is not gone. When the fork's issues, or who closed one, can't
-be read, no need issue is opened or closed (`not_done`).
+(a unit left out without a result, a stuck unit that failed again without a marker or whose
+closed PR couldn't be read, or the release PR's CI not read): unknown is not gone. When the
+fork's issues, or who closed one, can't be read, no need issue is opened or closed (`not_done`).
 
 A title and body are public. They are rendered from enumerated fields with fixed text: names
 through `report.text`, a guard setting by its name only when that is words, and nothing of an
@@ -262,15 +262,25 @@ def _found(fork: str, account: str, token: str, send: issues.Send) -> list[_Foun
     return sorted(found, key=lambda f: f.number)
 
 
+def _may_be_stuck(unit: dict[str, Any]) -> bool:
+    """Whether this run can't tell that a unit it doesn't list as stuck no longer is: left out
+    without a result, failed without its marker being pushed, or left alone for a closed PR
+    whose closer or targets couldn't be read. That PR is looked at before the marker, so the
+    next run that can read it may find the marker again."""
+    closed = unit.get("closed_pr")
+    if closed is not None:
+        return closed["closed_by"] == "unknown" or closed["targets"] is None
+    return unit["outcome"] in (*UNSETTLED, *FAILED)
+
+
 def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
     """Whether this run couldn't establish if an issue's need is gone: one of a unit left out
-    without a result, of a stuck unit that failed again without a marker, or of approval when
-    the release PR's CI wasn't read."""
+    without a result, of a unit that may still be stuck, or of approval when the release PR's
+    CI wasn't read."""
     units = record["units"]
     unsettled = [u["name"] for u in units if u["outcome"] in UNSETTLED]
     keys = {Need(c, {"unit": u}).key for u in unsettled for c in UNIT_CATEGORIES}
-    # A failed unit whose marker was pushed is a need itself, so its issue isn't asked about.
-    keys |= {_stuck(u).key for u in units if u["outcome"] in (*UNSETTLED, *FAILED)}
+    keys |= {_stuck(u).key for u in units if _may_be_stuck(u)}
     release = record["release_pr"]
     ci_record = release.get("ci")
     unread = release["action"] == "failed" or (
