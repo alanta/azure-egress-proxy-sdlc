@@ -29,7 +29,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 2. Tell the maintainer about a stuck unit
 
-- [ ] 2.1 Add the need `stuck` in `src/sdlc/need_issues.py` (design decision 6):
+- [x] 2.1 Add the need `stuck` in `src/sdlc/need_issues.py` (design decision 6):
   - `needs_of` adds one for each unit whose marker's state is `pushed` or `found` and whose outcome isn't `held`, concerning `{"unit": <name>, "targets": canonical_targets(<targets>)}`;
   - `keep` counts it as blocking, as it does `approval`;
   - `_unsettled` also covers the stuck key of a unit whose outcome is in `UNSETTLED`, or that failed without a marker that was pushed;
