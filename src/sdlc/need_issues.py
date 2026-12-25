@@ -31,8 +31,6 @@ from sdlc import fork_ci, issues
 from sdlc.need_issue_text import CATEGORIES, MARKED, Background, Need, body, title
 from sdlc.prepare_record import INTEGRATION, UNSETTLED, canonical_targets
 
-# The categories whose need concerns a unit by its name alone.
-UNIT_CATEGORIES = ("supply_chain",)
 # The categories of the needs no escalation raises, which always get an issue.
 WITHOUT_ESCALATION = ("approval", "spending", "stuck")
 
@@ -188,7 +186,7 @@ def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
     wasn't read, or of the agent's budget when work may still wait for it."""
     units = record["units"]
     unsettled = [u["name"] for u in units if u["outcome"] in UNSETTLED]
-    keys = {Need(c, {"unit": u}).key for u in unsettled for c in UNIT_CATEGORIES}
+    keys = {Need("supply_chain", {"unit": u}).key for u in unsettled}
     keys |= {_stuck(u).key for u in units if _may_be_stuck(u)}
     release = record["release_pr"]
     ci_record = release.get("ci")

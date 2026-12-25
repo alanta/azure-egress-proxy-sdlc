@@ -65,7 +65,7 @@ An agent reads each change and decides whether to escalate.
 * An agent's judgement, steerable by upstream text, would decide what the maintainer sees. That breaks ADR-0002. Rejected without further weighing.
 
 ## Decision
-The decision has been made to adopt option 2: the factory escalates only the four categories above, and decides everything else itself, because that spends the maintainer's time only on trust, permissions, behaviour and cost, and keeps every other decision deterministic and recorded.
+The decision has been made to adopt option 2: the factory involves the maintainer only for the four categories above, and decides everything else itself, because that spends the maintainer's time only on trust, permissions, behaviour and cost, and keeps every other decision deterministic and recorded.
 
 **How an escalation is raised.** Deterministic code derives the escalations from the run's record, from enumerated facts only:
 - **Supply chain:** a change adds a declaration that its base doesn't have; the sandbox proxy refused a host; a module asks for a toolchain the code didn't accept.

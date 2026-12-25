@@ -26,6 +26,30 @@ The body SHALL show the run's time and scanned commit, the release PR's state (o
 - **WHEN** `go-proxy` and `nuget-root` wait for the agent's budget
 - **THEN** "needs the maintainer" has one line that names both, linked to their one issue, without an amount
 
+### Requirement: Render only enumerated, sanitised fields
+
+The body SHALL be built only from enumerated fields of the prepare record: the time, the scanned commit, unit names and outcomes, the release PR's action and number, the integration's stage states, and what needs the maintainer, by category and what it concerns: the escalations, the release PR's CI awaiting approval, the stuck units and the updates that wait for the agent's budget; with fixed text for each value. The line about the waiting updates SHALL name at most five, and say how many more there are. The body SHALL NOT hold a free-text detail, reason, evidence or error, an agent's text, hosts, costs, session ids, file paths, or anything from the scan record beyond the scanned commit. Every name SHALL go through the same sanitising as a PR body, so the body mentions no one and references no issue. The body SHALL stay under GitHub's limit for an issue body: when it would not, the unit rows SHALL be cut and the body SHALL say how many were left out, and "needs the maintainer" SHALL be kept whole.
+
+#### Scenario: A unit name with a mention
+
+- **WHEN** a unit's name holds `@azure` and `#12`
+- **THEN** the body shows the name without mentioning anyone or referencing an issue
+
+#### Scenario: A unit stopped with a detail
+
+- **WHEN** a unit's record entry has a stopped detail
+- **THEN** the body shows the unit's outcome in fixed text, without the detail
+
+#### Scenario: Many units
+
+- **WHEN** a run has more units than fit in the body
+- **THEN** "needs the maintainer" is whole, the unit rows are cut, and the body says how many were left out
+
+#### Scenario: Many updates wait for the agent's budget
+
+- **WHEN** seven updates wait for the agent's budget
+- **THEN** their one line names five and says that there are 2 more
+
 ### Requirement: Tell the maintainer about each new blocking need with an issue on the fork
 
 For each need of the run that holds up updates, a unit held for supply chain, a guard setting that stops every push, the release PR's CI awaiting approval, a stuck unit, or the updates that wait for the agent's budget, the machine account SHALL keep one issue on its fork that mentions the maintainer, identified by a hidden marker with a stable key built from the need's category and what it concerns. It SHALL open one when no issue with that key exists, or when the last one with that key was closed by the machine account. It SHALL NOT open, reopen or edit one while an issue with that key is open, or after the maintainer closed the issue with that key. It SHALL close its own open need issue whose need is gone or doesn't block, and SHALL leave it open when this run couldn't establish its need: one of a unit that is deferred or whose verification or proxy refusals are unknown, one of a stuck unit that failed this run without a marker or was left alone for a closed PR whose closer or targets couldn't be read, one of approval when the release PR's CI wasn't read, or one of updates waiting for the agent's budget when no work waits for it, but a unit or the integration's repair is deferred for another reason, or the run couldn't establish whether the integration needs a repair: its CI is neither passed nor failed, or it failed on a check a repair may fix, yet no repair was recorded and whether a search is under way isn't known. Unknown is not gone. A review escalation SHALL get no need issue: the release PR and the status issue list it. The title and body SHALL be built only from fixed text and these values of the run's records, sanitised as for a PR body: the names of units, packages and guard settings, versions, advisory ids, PR and issue numbers, what the run's agent spent and may spend, and the run's address. The maintainer's mention SHALL be a fixed string from the system's configuration; no other text from the record, the agent, a tool or upstream SHALL reach them. The status issue SHALL link each need's issue. When the fork's issues can't all be read, the run SHALL open and close none, and SHALL record why. The fork guard SHALL accept issues enabled on the fork and SHALL still refuse every setting it refused before.

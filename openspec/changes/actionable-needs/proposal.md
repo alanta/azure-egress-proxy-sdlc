@@ -29,7 +29,7 @@ None.
 
 ## Impact
 
-- **Code:** the texts in `need_issues.py`; `cli.py`, `prepare/records.py` and `status_issue.py` pass on what they need: the scan record, the attempts of the run's earlier passes, and the run's address.
+- **Code:** the texts in `need_issue_text.py`, and when their issues are opened and closed in `need_issues.py`; `cli.py`, `prepare/records.py` and `status_issue.py` pass on what they need: the scan record, the attempts of the run's earlier passes, and the run's address.
 - **Hosting:** one step in `factory.yml` and a small script in `scripts/ci`.
 - **Records:** the prepare record says that a unit, or the integration's repair, waits for the budget. The per-unit `spending` escalation, which no run raised, goes from the schema and the validator.
 - **Decisions:** ADR-0003 described that escalation. Its text is rewritten.

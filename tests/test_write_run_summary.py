@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "ci" / "write-run-summary.py"
+ROOT = Path(__file__).parents[1]
+SCRIPT = ROOT / "scripts" / "ci" / "write-run-summary.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "factory.yml"
 MIB = 1024 * 1024
 LOG_CUT = "The start of this log was cut"
 REPORT_CUT = "the rest of this report didn't fit"
@@ -215,3 +217,15 @@ def test_latest_of_several_run_directories_is_shown(run, tmp_path):
         (other / "prepare.md").write_text(f"# Started {start}\n")
 
     assert _page(tmp_path) == "# Started 20261223T042312Z\n\n"
+
+
+def test_the_page_is_written_on_the_uploads_condition():
+    """Both publish the run directory, so both wait for the token search."""
+    steps = WORKFLOW.read_text().split("\n      - ")
+    [search] = [s for s in steps if "check-no-secrets.py" in s]
+    [upload] = [s for s in steps if "actions/upload-artifact@" in s]
+    [summary] = [s for s in steps if "write-run-summary.py" in s]
+    condition = re.findall(r"^ +if: (.+)$", summary, re.MULTILINE)
+    assert "\n        id: search\n" in search
+    assert condition == ["always() && steps.search.outcome == 'success'"]
+    assert re.findall(r"^ +if: (.+)$", upload, re.MULTILINE) == condition

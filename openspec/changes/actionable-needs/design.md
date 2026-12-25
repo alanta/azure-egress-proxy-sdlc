@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md for why. The issues below are the main thing to review: they are what the maintainer will receive. [The last table](#what-each-text-promises-and-where-the-code-does-it) checks each promise against the code, with the line numbers of `9b380aa`.
+See proposal.md for why. The issues below are the main thing to review: they are what the maintainer will receive. [The last table](#what-each-text-promises-and-where-the-code-does-it) checks each promise against the code, with the line numbers of `9b380aa`, or by function.
 
 - **The advisories aren't in the prepare record.** They are in the scan record (`selection.units[].evidence.advisories`), which the release PR's body also reads.
 - **The reason is known only to the pass that made the attempt.** Run 51049905377 records "the agent changed nothing". Run 51563183370, which opened issue #18 on the scratch fork, only found the marker of an earlier attempt, with its outcome `apply_failed`.
@@ -190,7 +190,7 @@ The issue is written moments before this step runs, so the page is empty until t
 
 ### 2. The texts get what the prepare record lacks in one value
 
-`need_issues.Background` has the scan record, the attempts of this run by unit, and the run's address or None. `cli.prepare` has the scan record and the address, and `Records` the attempts. *Alternative:* add these to the prepare record. The scan record next to it has the advisories, and the run knows its address.
+`need_issue_text.Background` has the scan record, the attempts of this run by unit, and the run's address or None. `cli.prepare` has the scan record and the address, and `Records` the attempts. *Alternative:* add these to the prepare record. The scan record next to it has the advisories, and the run knows its address.
 
 ### 3. `Records` remembers the attempts of a followed run
 
@@ -259,10 +259,10 @@ What a need concerns decides what closing covers: for `stuck` the update with it
 | Its latest commit has the attempt's date | `marker.py:203-246`, `subject.py:113-131`: committed at that moment, with no date set |
 | After an address is allowed, the update needs a retry | `prepare/__init__.py:284-291`: the marker doesn't know the allowlist |
 | A retry uses the changed allowlist | `sandbox.py:298-316`: the image's tag is a hash of its directory |
-| The first run after `main` has the new versions closes the issue | `selection.py:190`: only vulnerabilities of the scanned commit are selected; `need_issues.py:315-319` |
-| What closing an issue silences | `need_issues.py:95-104, 111, 114, 308-314` |
+| The first run after `main` has the new versions closes the issue | `selection.py:190`: only vulnerabilities of the scanned commit are selected; `need_issues.py`, `_plan` |
+| What closing an issue silences | `need_issues.py`, `needs_of`, `_identified` and `_waiting`: what each need concerns; `_plan`: an issue the maintainer closed stays closed |
 | Nothing is delivered while a setting is wrong or unread | `prepare/run.py:300-311` |
-| The next run reads the settings again, and closes the issue | `prepare/run.py:225-249`, `need_issues.py:315-319` |
+| The next run reads the settings again, and closes the issue | `prepare/run.py:225-249`, `need_issues.py`, `_plan` |
 | After a closed release PR, no new one until its updates change | `release.py:260-263, 436-460` |
 | The run's page names a refused address, and what is wrong with a setting | `prepare/unit.py:522-527`, `prepare/records.py:47-73`, `prepare_report.py:349-360`, decision 1 |
 | The next run has a full budget and tries again | `prepare/run.py:87, 101`; a deferred unit has no marker, `prepare/unit.py:153-155` |
