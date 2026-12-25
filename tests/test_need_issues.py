@@ -21,7 +21,7 @@ from test_status_issue import (
     without_needs,
 )
 
-from sdlc import fork_guard, need_issues, status_issue
+from sdlc import fork_guard, need_issue_text, need_issues, status_issue
 from sdlc.dependabot import Response
 from sdlc.prepare_record import AGENT_ERROR, CHANGED_NOTHING, validate_prepare_record
 
@@ -43,8 +43,8 @@ def valid(kept):
 
 
 def need_marker(category, concerns):
-    need = need_issues.Need(category, concerns)
-    return need_issues.MARKER.format(category=category, key=need.key) + "\nbody"
+    need = need_issue_text.Need(category, concerns)
+    return need_issue_text.MARKER.format(category=category, key=need.key) + "\nbody"
 
 
 REFUSED = "Supply chain: the sandbox's proxy refused a host the work on go-proxy asked for"
@@ -71,7 +71,7 @@ def holding(calm, name):
 def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
     github = FakeIssues()
     kept = status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
-    key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
+    key = need_issue_text.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"] == {
         "state": "done",
         "needs": [{"key": key, "category": "supply_chain", "issue": 1, "action": "opened"}],
@@ -103,7 +103,7 @@ def test_a_need_that_is_gone_has_its_issue_closed_by_the_factory(calm):
     github = FakeIssues()
     gone = github.add(FORK, body=need_marker("supply_chain", {"unit": "go-proxy"}))
     kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
-    key = need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
+    key = need_issue_text.Need("supply_chain", {"unit": "go-proxy"}).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": "supply_chain", "issue": gone, "action": "closed"}
     ]
@@ -192,8 +192,8 @@ def test_a_name_in_a_need_is_neutralised(calm, marker):
     record = holding(calm, "x @someone #12 --> [y](z) y")
     record["units"][-1]["marker"] |= marker
     [need] = need_issues.needs_of(record)
-    title = need_issues.title(need, record, BACKGROUND)
-    body = need_issues.body(need, record, BACKGROUND)
+    title = need_issue_text.title(need, record, BACKGROUND)
+    body = need_issue_text.body(need, record, BACKGROUND)
     assert "@" not in title and "#" not in title
     assert re.findall(r"@[\w-]+", body) == ["@alanta"]
     assert "#12" not in body and "-->" not in body.split("\n", 1)[1] and "[y](z)" not in body
@@ -214,8 +214,8 @@ def test_the_same_need_has_the_same_key(record):
     first = [n.key for n in need_issues.needs_of(record)]
     again = [n.key for n in need_issues.needs_of(json.loads(json.dumps(record)))]
     assert first == again and len(set(first)) == len(first)
-    other = need_issues.Need("review", {"unit": "go-proxy"})
-    assert other.key != need_issues.Need("supply_chain", {"unit": "go-proxy"}).key
+    other = need_issue_text.Need("review", {"unit": "go-proxy"})
+    assert other.key != need_issue_text.Need("supply_chain", {"unit": "go-proxy"}).key
 
 
 def test_ci_awaiting_approval_is_a_need(calm):
@@ -307,8 +307,8 @@ def test_an_answer_that_doesnt_say_the_issue_is_closed_writes_nothing(one_need):
 
 
 def test_a_title_keeps_a_modules_slashes(calm):
-    need = need_issues.Need("supply_chain", {"unit": "go-golang.org/x/net"})
-    assert need_issues.title(need, calm, BACKGROUND).endswith(" (go-golang.org/x/net)")
+    need = need_issue_text.Need("supply_chain", {"unit": "go-golang.org/x/net"})
+    assert need_issue_text.title(need, calm, BACKGROUND).endswith(" (go-golang.org/x/net)")
 
 
 def test_a_review_escalation_opens_no_need_issue(calm):
@@ -335,7 +335,7 @@ def test_each_blocking_escalation_opens_one_need_issue(one_need, category, conce
     calm["escalations"] = [escalation | {"reason": "r", "evidence": ["e"]}]
     github = FakeIssues()
     kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
-    key = need_issues.Need(category, concerns).key
+    key = need_issue_text.Need(category, concerns).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": category, "issue": 1, "action": "opened"}
     ]
@@ -359,7 +359,7 @@ def test_an_open_issue_for_a_review_escalation_is_closed(calm):
     github = FakeIssues()
     stale = github.add(FORK, body=need_marker("review", {"unit": "go-proxy"}))
     kept = status_issue.keep(calm, BACKGROUND, TOKEN, send=github)
-    key = need_issues.Need("review", {"unit": "go-proxy"}).key
+    key = need_issue_text.Need("review", {"unit": "go-proxy"}).key
     assert kept["needs"]["needs"] == [
         {"key": key, "category": "review", "issue": stale, "action": "closed"}
     ]
@@ -537,14 +537,14 @@ ON_ACTIONS = {
 
 
 def test_a_run_on_github_actions_has_its_page():
-    assert need_issues.run_url(ON_ACTIONS) == (
+    assert need_issue_text.run_url(ON_ACTIONS) == (
         "https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377"
     )
 
 
 @pytest.mark.parametrize("name", ON_ACTIONS)
 def test_a_run_without_one_of_githubs_variables_has_no_page(name):
-    assert need_issues.run_url({k: v for k, v in ON_ACTIONS.items() if k != name}) is None
+    assert need_issue_text.run_url({k: v for k, v in ON_ACTIONS.items() if k != name}) is None
 
 
 @pytest.mark.parametrize(
@@ -561,7 +561,7 @@ def test_a_run_without_one_of_githubs_variables_has_no_page(name):
     ],
 )
 def test_a_run_whose_address_isnt_a_runs_has_no_page(changed):
-    assert need_issues.run_url(ON_ACTIONS | changed) is None
+    assert need_issue_text.run_url(ON_ACTIONS | changed) is None
 
 
 # What an issue says (actionable-needs, design, "The issues"). The texts below are the design's,
@@ -633,14 +633,14 @@ def a_run(calm, unit, packages, *, attempts=None, run_url: str | None = RUN):
         unit["outcome"] = "held"
         escalations = [HELD | {"concerns": {"unit": unit["name"]}}]
     record = calm | {"units": [unit], "escalations": escalations}
-    return record, need_issues.Background(scan, attempts or {}, run_url)
+    return record, need_issue_text.Background(scan, attempts or {}, run_url)
 
 
 def said(record, background):
     """The title and body of the record's one need."""
     [need] = need_issues.needs_of(record)
-    title = need_issues.title(need, record, background)
-    body = need_issues.body(need, record, background)
+    title = need_issue_text.title(need, record, background)
+    body = need_issue_text.body(need, record, background)
     # Outside the marker, the links' addresses and the table, as the requirement counts.
     words = "\n".join(line for line in body.split("\n")[1:] if not line.startswith("|"))
     limit = 125 if "An earlier run" in body or "on the machine it ran on" in body else 100
@@ -754,7 +754,7 @@ def test_a_hold_whose_marker_wasnt_pushed_says_the_branch_may_not_exist(calm):
 def permissions(calm, setting, run_url: str | None = RUN):
     escalation = {"category": "permissions", "concerns": {"setting": setting}, "holds": "pushes"}
     record = calm | {"escalations": [escalation | {"reason": "r", "evidence": ["free text"]}]}
-    return said(record, need_issues.Background(BACKGROUND.scan, {}, run_url))
+    return said(record, need_issue_text.Background(BACKGROUND.scan, {}, run_url))
 
 
 def test_the_permissions_issue_is_the_designs(calm):
@@ -779,7 +779,7 @@ def test_the_approval_issue_is_the_designs(calm):
     pr = {"number": 158, "url": f"https://github.com/{SUBJECT}/pull/158"}
     ci = {"state": "pending", "awaiting_approval": True}
     record = calm | {"release_pr": {"action": "kept", "pr": pr, "ci": ci}}
-    title, body = said(record, need_issues.Background(BACKGROUND.scan, {}, RUN))
+    title, body = said(record, need_issue_text.Background(BACKGROUND.scan, {}, RUN))
     assert title == "Release PR 158 for azure-egress-proxy waits for you to approve its CI"
     assert body == dedent("""\
         <!-- sdlc-need: approval b1fbc6bb0a74ffc5e2885181b8bc465a0bc82c8edbdd6fd21b86c850346a8dbd -->
@@ -847,13 +847,13 @@ def test_each_reason_of_this_runs_attempt(calm, outcome, unit, reason):
     assert why(said(*a_run(calm, failed, NUGET))[1]) == f"{reason} {HERE}"
 
 
-@pytest.mark.parametrize("outcome", need_issues.REASONS)
+@pytest.mark.parametrize("outcome", need_issue_text.REASONS)
 def test_an_earlier_runs_failure_says_only_what_its_marker_remembers(calm, outcome):
     # What the last pass says of the unit isn't the earlier run's, so it isn't read.
     steps = [agent_step(AGENT_ERROR)]
     found = nuget_root(FOUND | {"outcome": outcome}, detail=CHANGED_NOTHING, steps=steps)
     _, body = said(*a_run(calm, found, NUGET))
-    assert why(body) == f"{need_issues.REASONS[outcome]} {EARLIER}"
+    assert why(body) == f"{need_issue_text.REASONS[outcome]} {EARLIER}"
     assert RUN not in body
 
 
@@ -898,7 +898,7 @@ def test_a_large_units_table_is_bounded_and_its_options_are_whole(calm):
     title, body = said(*a_run(calm, a_unit("big", packages, PUSHED), packages))
     assert title.startswith("5 security fixes ")
     head, *listed, last = rows(body)
-    assert len(listed) == need_issues.ROWS and len(head) == 4
+    assert len(listed) == need_issue_text.ROWS and len(head) == 4
     assert [r[0] for r in listed[:6]] == ["z0", "z1", "z2", "z3", "z4", "a00"]
     assert last == ["and 3 more", "", "", ""]
     assert body.endswith("You won't be told again that these versions are stuck.\n")
@@ -1016,4 +1016,248 @@ def test_every_setting_the_guard_names_is_shown_by_its_name():
     wrong += fork_guard.pushed(FIXTURE.parent, "0" * 40, None)
     names = {p.setting for p in unread + wrong}
     assert {"Actions", "workflows", "SHA pinning", "token scopes", "pushed workflows"} <= names
-    assert names <= set(need_issues.SETTINGS)
+    assert names <= set(need_issue_text.SETTINGS)
+
+
+# What waits for the agent's budget (actionable-needs, design decision 7)
+
+GO_MOD = "gomod:proxy/go.mod:"
+GOLANG = "docker.io/library/golang"
+CRYPTO = "Microsoft.Bcl.Cryptography"
+# The targets of the scans the design's example comes from, as (id, name, from, to).
+WAITING = {
+    "nuget-root": [
+        *((f"{LOCK}{name}", name, *NUGET[name][:2]) for name in NUGET if name != CRYPTO),
+        *(
+            (f"locked:src/{project}/packages.lock.json:{CRYPTO}", CRYPTO, *NUGET[CRYPTO][:2])
+            for project in ("ControlPlane", "ControlPlane.Tests")
+        ),
+    ],
+    "go-proxy": [
+        ("dockerfile:proxy/Dockerfile:docker.io/library/golang", GOLANG, *GO_PROXY[GOLANG][:2]),
+        ("github-actions:.github/workflows/ci.yml:go", "go", "1.25", "1.27"),
+        ("github-actions:.github/workflows/release.yml:go", "go", "1.25", "1.27"),
+        (f"{GO_MOD}go", "go", *GO_PROXY["Go"][:2]),
+        *(
+            (f"{GO_MOD}{name}", name, *GO_PROXY[name][:2])
+            for name in GO_PROXY
+            if "/" in name and name != GOLANG
+        ),
+    ],
+}
+
+
+def waiting_run(calm, *names, fixes=True, repair=False, run_url: str | None = RUN):
+    """The record of a run that spent $4.62 of $5 and left these units of `WAITING` waiting for
+    the budget, or, with `repair`, the repair of an integration that holds `docker-major`; and
+    its background."""
+    units, inventory, selected = [], [], []
+    for name in names:
+        advisories = []
+        for dependency, package, _, _ in WAITING[name]:
+            known = "Go" if dependency == f"{GO_MOD}go" else package
+            ids = (GO_PROXY | NUGET)[known][2] if fixes else []
+            advisories += [{"advisory": i, "dependency": dependency} for i in ids]
+        targets = [
+            {"dependency": dependency, "current": current, "version": to}
+            for dependency, _, current, to in WAITING[name]
+        ]
+        units.append(waiting(name, targets))
+        inventory += [{"id": d, "name": package} for d, package, _, _ in WAITING[name]]
+        selected.append({"name": name, "evidence": {"advisories": advisories}})
+    record = calm | {"units": units, "spending": {"spent_usd": 4.62, "cap_usd": 5.0}}
+    record["integration"] = {"groups": []}
+    del record["follow"]
+    if repair:
+        units.append({"name": "docker-major", "outcome": "integrated", "targets": [TARGET]})
+        record["integration"] = {
+            "groups": [{"unit": "docker-major"}],
+            "ci": {"state": "failed"},
+            "repair": {"state": "deferred", "waits_for_budget": True},
+        }
+    scan = {"inventory": inventory, "selection": {"units": selected}}
+    return record, need_issue_text.Background(scan, {}, run_url)
+
+
+def waiting(name, targets=(TARGET,)):
+    unit = {"name": name, "outcome": "deferred", "targets": list(targets), "steps": []}
+    return unit | {"stopped": {"detail": "free text"}, "waits_for_budget": True}
+
+
+def test_the_spending_issue_is_the_designs(calm):
+    title, body = said(*waiting_run(calm, "nuget-root", "go-proxy"))
+    assert title == "31 security fixes for azure-egress-proxy wait for the agent's budget"
+    assert body == dedent("""\
+        <!-- sdlc-need: spending 160de0c2586b69920a99260825d011fb9a1c0e696a80e750b24dfc7e8e2b4e91 -->
+        @alanta, these updates wait, because the factory's agent has too little budget left:
+
+        | Update | Packages | Security fixes |
+        |---|---|---|
+        | go-proxy | github.com/klauspost/compress, Go, golang.org/x/crypto and 3 more | 26 |
+        | nuget-root | Aspire.Dashboard.Sdk.linux-x64, Aspire.Hosting, Aspire.Hosting.AppHost and 3 more | 5 |
+
+        **Why:** the agent spent $4.62 of the $5.00 it may spend in a run. [See what happened](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377) or [download all files](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377#artifacts).
+
+        **Your options**
+
+        - **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
+        - **Don't wait:** [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) now.
+        - **Raise the limit:** change `CAP_USD` in [reasons.py](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/prepare/reasons.py) in a PR.
+        - **Ignore it:** close this issue. You won't be told again while exactly these updates wait.
+        """)  # noqa: E501
+
+
+@pytest.mark.parametrize("part", ["spending", "follow"])
+def test_a_cost_that_cant_be_read_gives_no_amount(calm, part):
+    record, background = waiting_run(calm, "go-proxy", run_url=None)
+    record[part] = {"spent_usd": None, "cap_usd": 5.0}
+    title, body = said(record, background)
+    assert why(body) == f"what the agent spent couldn't be read, so it was stopped. {ELSEWHERE}"
+    assert "$" not in title + body
+
+
+def test_a_followed_runs_amounts_are_the_whole_runs(calm):
+    record, background = waiting_run(calm, "go-proxy")
+    record["follow"] = {"spent_usd": 4.62, "cap_usd": 5.0}
+    record["spending"] = {"spent_usd": 0, "cap_usd": 0.38}
+    _, body = said(record, background)
+    assert why(body) == f"the agent spent $4.62 of the $5.00 it may spend in a run. {HERE}"
+
+
+def test_waiting_updates_without_advisories_name_no_security_fixes(calm):
+    title, body = said(*waiting_run(calm, "nuget-root", "go-proxy", fixes=False))
+    assert title == "2 updates for azure-egress-proxy wait for the agent's budget"
+    head, go_proxy, nuget = rows(body)
+    assert head == ["Update", "Packages"]
+    # Without advisories, the packages are in the order of their names.
+    assert go_proxy == [
+        "go-proxy",
+        "docker.io/library/golang, github.com/klauspost/compress, Go and 3 more",
+    ]
+    assert nuget[0] == "nuget-root"
+    title, _ = said(*waiting_run(calm, "go-proxy", fixes=False))
+    assert title == "1 update for azure-egress-proxy waits for the agent's budget"
+
+
+def test_a_waiting_repair_is_the_next_release(calm):
+    title, body = said(*waiting_run(calm, repair=True))
+    assert title == "The next release of azure-egress-proxy waits for the agent's budget"
+    assert rows(body) == [["Update", "Packages"], ["repair of the next release", ""]]
+
+
+def test_a_waiting_repair_is_listed_with_the_updates_that_wait(calm):
+    record, background = waiting_run(calm, "nuget-root", repair=True)
+    title, body = said(record, background)
+    assert title == "5 security fixes for azure-egress-proxy wait for the agent's budget"
+    assert [[r[0], r[2]] for r in rows(body)[1:]] == [
+        ["repair of the next release", ""],
+        ["nuget-root", "5"],
+    ]
+    # Another integration to repair is another need.
+    [need] = need_issues.needs_of(record)
+    record["units"][-1]["targets"] = [TARGET | {"version": "13.7.0"}]
+    assert need_issues.needs_of(record) != [need]
+
+
+def test_an_advisory_two_waiting_updates_fix_counts_once(calm):
+    record, background = waiting_run(calm, "go-proxy", "nuget-root")
+    for unit in background.scan["selection"]["units"]:
+        unit["evidence"] = {"advisories": [{"advisory": "GO-1", "dependency": "x"}]}
+    title, _ = said(record, background)
+    assert title == "1 security fix for azure-egress-proxy waits for the agent's budget"
+
+
+def test_many_waiting_updates_are_bounded(calm):
+    record, background = waiting_run(calm)
+    record["units"] = [waiting(f"unit-{n:02}") for n in range(23)]
+    title, body = said(record, background)
+    assert title.startswith("23 updates ")
+    _, *listed, last = rows(body)
+    assert len(listed) == need_issue_text.ROWS and last == ["and 3 more", ""]
+
+
+@pytest.mark.parametrize(("value", "shown"), HOSTILE.items(), ids=lambda v: repr(v[:12]))
+def test_a_hostile_name_that_waits_is_plain_text(calm, value, shown):
+    record, _ = waiting_run(calm)
+    target = {"dependency": "d", "current": "1", "version": "2"}
+    record["units"] = [waiting(value, [target])]
+    scan = {"inventory": [{"id": "d", "name": value}], "selection": {"units": []}}
+    title, body = said(record, need_issue_text.Background(scan, {}, RUN))
+    assert rows(body)[1:] == [[shown, shown]]
+    assert value not in title
+    assert f"budget: {shown}" in need_issue_text.need_text(need_issues.needs_of(record)[0], SUBJECT)
+
+
+def test_a_run_that_finished_everything_has_no_spending_need(calm):
+    record, _ = waiting_run(calm)
+    record["units"] = [{"name": "go-proxy", "outcome": "integrated", "targets": [TARGET]}]
+    assert need_issues.needs_of(record) == []
+
+
+def test_the_same_waiting_updates_have_one_issue_until_others_wait(calm):
+    record, _ = waiting_run(calm, "nuget-root", "go-proxy")
+    github = FakeIssues()
+    assert kept_actions(record, github) == [("spending", "opened", 1)]
+    writes = github.writes(FORK)
+    # The next run, whose scan and selection may list them otherwise.
+    record["units"] = [
+        unit | {"targets": unit["targets"][::-1]} for unit in reversed(record["units"])
+    ]
+    assert kept_actions(record, github) == [("spending", "open", 1)]
+    github.issues[FORK][1] |= {"state": "closed", "closed_by": {"login": "alanta"}}
+    assert kept_actions(record, github) == [("spending", "closed_by_maintainer", 1)]
+    assert github.writes(FORK) == writes
+    record["units"] = [waiting("docker-major")]
+    assert kept_actions(record, github) == [("spending", "opened", 2)]
+
+
+def test_what_is_left_of_the_waiting_updates_is_a_new_need(calm):
+    record, _ = waiting_run(calm, "nuget-root", "go-proxy")
+    github = FakeIssues()
+    kept_actions(record, github)
+    record["units"][0] |= {"outcome": "integrated"}
+    del record["units"][0]["waits_for_budget"]
+    assert kept_actions(record, github) == [("spending", "opened", 2), ("spending", "closed", 1)]
+
+
+DEFERRED = {"name": "go-proxy", "outcome": "deferred", "targets": [TARGET]}
+JOINED = {"name": "go-proxy", "outcome": "integrated", "targets": [TARGET]}
+GROUPS = {"groups": [{"unit": "go-proxy"}]}
+
+
+@pytest.mark.parametrize(
+    ("unit", "integration", "action"),
+    [
+        # Put off by a limit on agent units, such as --max-agent-units 0.
+        (DEFERRED, {"groups": []}, "open"),
+        (DEFERRED, GROUPS | {"ci": {"state": "passed"}}, "open"),
+        (JOINED, GROUPS | {"ci": {"state": "failed"}, "repair": {"state": "deferred"}}, "open"),
+        # Whether the integration needs a repair isn't known.
+        (JOINED, GROUPS, "open"),
+        (JOINED, GROUPS | {"ci": {"state": "pending"}}, "open"),
+        (JOINED, GROUPS | {"ci": {"state": "unknown"}}, "open"),
+        # They got their turn.
+        (JOINED, GROUPS | {"ci": {"state": "passed"}}, "closed"),
+        (JOINED, GROUPS | {"ci": {"state": "failed"}, "repair": {"state": "failed"}}, "closed"),
+        (JOINED | {"outcome": "no_applier_yet"}, {"groups": []}, "closed"),
+    ],
+)
+def test_a_spending_issue_is_closed_only_when_nothing_may_wait(calm, unit, integration, action):
+    record, _ = waiting_run(calm, "nuget-root")
+    github = FakeIssues()
+    kept_actions(record, github)
+    later = record | {"units": [unit], "integration": integration}
+    assert kept_actions(later, github) == [("spending", action, 1)]
+
+
+def test_the_same_updates_that_wait_after_the_factory_closed_their_issue_get_a_new_one(calm):
+    record, _ = waiting_run(calm, "nuget-root")
+    github = FakeIssues()
+    kept_actions(record, github)
+    assert kept_actions(record | {"units": []}, github) == [("spending", "closed", 1)]
+    assert kept_actions(record, github) == [("spending", "opened", 2)]
+
+
+def test_a_kept_spending_need_is_valid(calm):
+    record, background = waiting_run(calm, "nuget-root")
+    assert valid(status_issue.keep(record, background, TOKEN, send=FakeIssues()))

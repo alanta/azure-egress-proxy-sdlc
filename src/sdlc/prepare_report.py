@@ -9,7 +9,8 @@ from collections import Counter
 from typing import Any
 
 from sdlc import fork_ci
-from sdlc.need_issues import need_text, needs_of
+from sdlc.need_issue_text import need_text
+from sdlc.need_issues import needs_of
 from sdlc.prepare_record import FAILED_ATTEMPTS, MOVE_KINDS, move_reasons
 from sdlc.report import count, text
 
@@ -351,12 +352,12 @@ def render(record: dict[str, Any]) -> str:
         for name in fork_ci.blocking(integration.get("ci"))
     ]
     subject = record["subject"]["repository"]
-    stuck = [f"- {need_text(n, subject)}" for n in needs_of(record) if n.category == "stuck"]
+    notices = [n for n in needs_of(record) if n.category in ("spending", "stuck")]
     lines += [
         f"- {e['category']}, {text(_concerns(e))}: {text(e['reason'])}"
         + "".join(f"\n  - {text(x)}" for x in e["evidence"])
         for e in record["escalations"]
-    ] + stuck + blocking or ["Nothing."]
+    ] + [f"- {need_text(n, subject)}" for n in notices] + blocking or ["Nothing."]
     lines += ["", "## Units", ""]
     if not units:
         lines += ["No units were selected.", ""]

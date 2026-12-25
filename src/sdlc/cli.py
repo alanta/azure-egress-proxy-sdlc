@@ -20,7 +20,6 @@ from sdlc import (
     govulncheck,
     lifecycle,
     native,
-    need_issues,
     osv,
     outputs,
     policy,
@@ -30,6 +29,7 @@ from sdlc import (
     verify_policy,
 )
 from sdlc import prepare as preparing
+from sdlc.need_issue_text import Background, run_url
 from sdlc.prepare import MAX_AGENT_UNITS
 from sdlc.prepare.follow import FOLLOW_TIMEOUT, follow
 from sdlc.prepare.records import Records
@@ -275,7 +275,7 @@ def prepare(
         return 1
 
     def keep(prepared: dict, attempts: dict[str, dict]) -> dict:
-        background = need_issues.Background(record, attempts, need_issues.run_url(os.environ))
+        background = Background(record, attempts, run_url(os.environ))
         return status_issue.keep(
             prepared, background, run.machine_token, tokens=run.tokens(), send=run.send
         )

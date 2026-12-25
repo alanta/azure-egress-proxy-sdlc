@@ -2264,6 +2264,24 @@ def test_a_unit_whose_repair_has_too_little_left_waits_for_the_budget(repos, che
     assert waiting_for_budget(record) == [UNIT] and "waits_for_budget" not in unit["repair"]
 
 
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_unit_whose_apply_spends_the_budget_its_repair_needs_waits_for_it(
+    repos, checked, verifier
+):
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    verifier.judge = lambda path: "failed"
+    scan = scan_of(repo, breaking=True)
+    fake = Fake(agent_bump, stdout=lambda s: answer(s, total_cost_usd=0.8))
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, cap=1.0)
+    [unit] = record["units"]
+    assert unit["outcome"] == unit["repair"]["state"] == "deferred" and "marker" not in unit
+    assert waiting_for_budget(record) == [UNIT] and len(fake.calls) == 1
+    [step] = unit["steps"]
+    assert step["role"] == "apply" and step["result"]["cost_usd"] == 0.8
+
+
 # A target Go's version selection raised past its planned version (#78)
 
 

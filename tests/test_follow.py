@@ -37,9 +37,12 @@ from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 from test_progress import at_noon, steps
+from test_status_issue import TOKEN as ISSUES_TOKEN
+from test_status_issue import FakeIssues
 
 from sdlc import closed, deliver, integration_branch, prepare_report, status_issue
 from sdlc.dependabot import Response
+from sdlc.need_issue_text import Background
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
 from sdlc.prepare.run import Pass, Run
@@ -469,6 +472,53 @@ def test_a_later_pass_still_says_what_waits_for_the_budget(repos, checked, verif
     assert waiting_for_budget(second) == (["redis"] if read else [UNIT, "redis"])
     assert second["spending"]["cap_usd"] == pytest.approx(0.3 if read else 0)
     assert second["spending"]["spent_usd"] == 0
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_followed_run_opens_one_issue_about_what_waits_for_the_budget(
+    repos, checked, verifier, tmp_path
+):
+    """Pass 1's one agent step reaches the cap, which leaves redis waiting, and pass 2 builds
+    nothing: the issues, kept once after it, get one about redis, with what the whole run spent.
+    The next run, with too little for redis again, leaves it as it is; and one that gives redis
+    its turn closes it once the integration's CI passed."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    scan = breaking_images(repo, "redis", nginx=True)
+    fake = Fake(bump_next, stdout=lambda s: answer(s, total_cost_usd=0.7))
+
+    def keep(prepared, attempts):
+        background = Background(scan, attempts, None)
+        return status_issue.keep(prepared, background, ISSUES_TOKEN, send=issues)
+
+    def run(name, cap):
+        (tmp_path / name).mkdir()
+        written = records.Records(tmp_path / name / "record.json", [], "scan")
+        clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+        options = {"runner": fake, "cap": cap, "passes": [], "written": written}
+        followed(repo, fork_path, github, verifier, clock, timeout=3 * 60, scan=scan, **options)
+        assert written.finish(keep)
+        kept = json.loads((tmp_path / name / "prepare.json").read_text())["needs"]
+        assert kept["state"] == "done"
+        needs = [(n["action"], n["issue"]) for n in kept["needs"] if n["category"] == "spending"]
+        return options["passes"], needs
+
+    passes, needs = run("first", cap=1.0)
+    assert len(passes) > 1 and len(fake.calls) == 1 and needs == [("opened", 1)]
+    assert passes[-1]["spending"]["spent_usd"] == 0
+    [(method, _, issue)] = issues.writes(FORK)
+    assert method == "POST" and issue is not None
+    assert issue["title"] == "1 update for demo waits for the agent's budget"
+    assert "\n| redis | redis |\n" in issue["body"]
+    assert "the agent spent $0.70 of the $1.00 it may spend in a run." in issue["body"]
+
+    _, needs = run("second", cap=0.4)
+    assert needs == [("open", 1)] and len(issues.writes(FORK)) == 1
+
+    _, needs = run("third", cap=1.0)
+    assert len(fake.calls) == 2 and needs == [("closed", 1)]
 
 
 def integration(*stages, value=False, search=None, testing="pending"):

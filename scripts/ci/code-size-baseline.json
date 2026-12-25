@@ -149,11 +149,11 @@
   },
   "src/sdlc/prepare_report.py": {
     "size": 607,
-    "why": "the prepare report's one renderer, a function per part of the record, the stuck units among them (applier-first, decision 6), and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body and the escalation's evidence share, so all say them alike"
+    "why": "the prepare report's one renderer, a function per part of the record, the stuck units and what waits for the agent's budget among them, and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body and the escalation's evidence share, so all say them alike"
   },
   "src/sdlc/prepare_report.py::render": {
     "size": 78,
-    "why": "reads top to bottom as the report's sections; grew by the followed-pass line and the stuck units under what needs the maintainer (applier-first, decision 6)"
+    "why": "reads top to bottom as the report's sections; grew by the followed-pass line and the stuck units and what waits for the agent's budget under what needs the maintainer"
   },
   "src/sdlc/record.py::_consistency_problems": {
     "size": 89,

@@ -4193,7 +4193,7 @@
             "approval",
             "stuck"
           ],
-          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval, or stuck: a unit's attempt failed, and its marker stops later runs from repeating it."
+          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval, stuck: a unit's attempt failed, and its marker stops later runs from repeating it, or spending: work waits for the agent's budget."
         },
         "issue": {
           "type": "integer",

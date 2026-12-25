@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc import need_issues, status_issue
+from sdlc import need_issue_text, need_issues, prepare_report, status_issue
 from sdlc.dependabot import API, Response
 from sdlc.prepare_record import validate_prepare_record
 
@@ -17,7 +17,7 @@ FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
 TOKEN = "machine-token-value"  # noqa: S105 - a fake
 # A run outside GitHub Actions that attempted no unit, for a scan that knows no advisory.
-BACKGROUND = need_issues.Background(
+BACKGROUND = need_issue_text.Background(
     scan={"inventory": [], "selection": {"units": []}}, attempts={}, run_url=None
 )
 
@@ -308,6 +308,29 @@ def test_free_text_costs_hosts_and_paths_never_appear(record):
     assert "4.321" not in body
 
 
+def test_what_waits_for_the_budget_is_one_line_linked_to_its_one_issue(calm):
+    deferred = next(u for u in calm["units"] if u["outcome"] == "deferred")
+    waiting = deferred | {"waits_for_budget": True}
+    calm["units"] = [waiting | {"name": n} for n in ("nuget-root", "go-proxy")]
+    calm["spending"]["spent_usd"] = calm["follow"]["spent_usd"] = 4.62
+    [need] = need_issues.needs_of(calm)
+    body = status_issue.render(calm, {need.key: 7})
+    line = "- Spending: waiting for the agent's budget: go-proxy, nuget-root"
+    link = f"[{FORK}&#8203;#7](https://github.com/{FORK}/issues/7)"
+    assert f"\n## Needs the maintainer\n\n{line}, {link}\n\n## Units\n" in body
+    assert "$" not in body and "4.62" not in body
+    # The run's report lists it too.
+    assert f"\n## Needs the maintainer\n\n{line}\n" in prepare_report.render(calm)
+
+
+def test_a_line_names_five_that_wait_for_the_budget_and_counts_the_rest(calm):
+    waiting = {"outcome": "deferred", "targets": [], "waits_for_budget": True}
+    calm["units"] = [waiting | {"name": f"unit-{n}"} for n in range(6)]
+    calm["integration"]["repair"] = {"state": "deferred", "waits_for_budget": True}
+    line = "budget: repair of the next release, unit-0, unit-1, unit-2, unit-3 and 2 more\n"
+    assert line in status_issue.render(calm)
+
+
 def test_many_units_keep_every_need_and_say_how_many_were_cut(record):
     unit = record["units"][1]
     record["units"] = [unit | {"name": f"unit-{n:04}-{'x' * 80}"} for n in range(2000)]
@@ -420,9 +443,9 @@ def test_every_enumerated_value_has_its_text():
     assert set(status_issue.STAGES) == set(stage["stage"]["enum"])
     assert set(status_issue.STAGE_STATES) == set(stage["state"]["enum"]) - {"passed", "not_needed"}
     categories = set(defs["escalation"]["properties"]["category"]["enum"])
-    assert set(need_issues.CATEGORIES) == categories | {"approval", "spending", "stuck"}
+    assert set(need_issue_text.CATEGORIES) == categories | {"approval", "spending", "stuck"}
     need = defs["need"]["properties"]
-    assert set(need_issues.CATEGORIES) == set(need["category"]["enum"])
+    assert set(need_issue_text.CATEGORIES) == set(need["category"]["enum"])
     assert set(need_issues.ACTIONS) == set(need["action"]["enum"])
 
 

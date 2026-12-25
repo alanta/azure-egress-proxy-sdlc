@@ -25,9 +25,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sdlc import deliver, issues, need_issues
+from sdlc import deliver, issues, need_issue_text, need_issues
 from sdlc.dependabot import Unavailable
-from sdlc.need_issues import awaits_approval, need_text, needs_of
+from sdlc.need_issue_text import need_text
+from sdlc.need_issues import awaits_approval, needs_of
 from sdlc.report import count, text
 
 MARKER = "<!-- sdlc-status-issue -->"
@@ -102,7 +103,7 @@ Send = issues.Send
 
 def keep(
     record: dict[str, Any],
-    background: need_issues.Background,
+    background: need_issue_text.Background,
     token: str,
     *,
     tokens: tuple[str, ...] = (),
