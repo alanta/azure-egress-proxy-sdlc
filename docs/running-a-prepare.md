@@ -429,10 +429,10 @@ Editing the status issue notifies no one. So an issue on the machine account's f
   - Respects a close by anyone else: none is opened again, though the status issue still lists the need (`closed_by_maintainer`).
   - Closes an open one whose need is gone or is only a review (`closed`), and the older of two with one key.
   - Leaves an issue `open` when it can't tell whether the need is gone:
-    - a unit without a result (`deferred`, `verify_unknown`, `refusals_unknown`);
-    - a stuck unit that failed again for the same targets without its marker being pushed, or left alone for a closed PR whose closer or targets couldn't be read;
+    - a held unit that is now `deferred`, `verify_unknown` or `refusals_unknown`;
+    - a stuck unit with one of those outcomes, that failed again for the same targets without its marker being pushed, or that was left alone for a closed PR whose closer or targets couldn't be read;
     - approval, when the release PR's CI wasn't read;
-    - the budget, when no work waits for it, but a unit or the integration's repair is deferred for another reason, or whether the integration needs a repair isn't known: its CI is neither passed nor failed, or it failed, no repair was tried, and whether a search is under way couldn't be read.
+    - the budget, when no work waits for it, but a unit has one of those three outcomes or was left alone for such a closed PR, or the integration's repair is deferred for another reason, or whether the integration needs a repair isn't known: its CI is neither passed nor failed, or it failed, no repair was tried, and whether a search is under way couldn't be read.
 - **Closing one yourself.** On the fork, only the machine account and its collaborators can close an issue. The maintainer has write access on both forks (a personal account can't grant triage). To grant it, the machine account invites them in the fork's Settings, Collaborators, "Add people", and they accept.
 - **What it says.** What is at stake, why and what you can do, with links to [the run's page](#finding-a-run-and-its-output), the run's files and where to act. Only fixed text and a few values of the run's records reach it, neutralised: names, versions, advisory ids, guard settings, PR numbers, amounts and addresses. No evidence, and no text of the agent, a tool or upstream.
 - **What it can't tell.** It doesn't name a refused host (the run's page does), or say whether a setting is wrong or couldn't be read. For an earlier run's attempt it has no link to that run, and outside GitHub Actions there is no page to link. An open issue isn't updated, so it keeps its first reason and link; the status issue and the latest run are current.

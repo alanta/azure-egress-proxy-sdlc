@@ -1225,6 +1225,7 @@ def test_what_is_left_of_the_waiting_updates_is_a_new_need(calm):
 
 DEFERRED = {"name": "go-proxy", "outcome": "deferred", "targets": [TARGET]}
 JOINED = {"name": "go-proxy", "outcome": "integrated", "targets": [TARGET]}
+CLOSED = JOINED | {"outcome": "closed_by_maintainer"}
 GROUPS = {"groups": [{"unit": "go-proxy"}]}
 NEW = {"name": "Build", "conclusion": "failure", "base": "new", "readable": True}
 CI_FAILED = {"ci": {"state": "failed", "failed_checks": [NEW]}}
@@ -1238,6 +1239,15 @@ CI_FAILS_ON_MAIN = {"ci": {"state": "failed", "failed_checks": [NEW | {"base": "
         (DEFERRED, {"groups": []}, "open"),
         (DEFERRED, GROUPS | {"ci": {"state": "passed"}}, "open"),
         (JOINED, GROUPS | {"ci": {"state": "failed"}, "repair": {"state": "deferred"}}, "open"),
+        # Left out without a result for another reason.
+        (JOINED | {"outcome": "verify_unknown"}, {"groups": []}, "open"),
+        (JOINED | {"outcome": "refusals_unknown"}, {"groups": []}, "open"),
+        (CLOSED | {"closed_pr": {"closed_by": "unknown", "targets": []}}, {"groups": []}, "open"),
+        (
+            CLOSED | {"closed_pr": {"closed_by": "maintainer", "targets": None}},
+            {"groups": []},
+            "open",
+        ),
         # Whether the integration needs a repair isn't known.
         (JOINED, GROUPS, "open"),
         (JOINED, GROUPS | {"ci": {"state": "pending"}}, "open"),
@@ -1250,6 +1260,11 @@ CI_FAILS_ON_MAIN = {"ci": {"state": "failed", "failed_checks": [NEW | {"base": "
         (JOINED, GROUPS | {"ci": {"state": "passed"}}, "closed"),
         (JOINED, GROUPS | {"ci": {"state": "failed"}, "repair": {"state": "failed"}}, "closed"),
         (JOINED | {"outcome": "no_applier_yet"}, {"groups": []}, "closed"),
+        (
+            CLOSED | {"closed_pr": {"closed_by": "maintainer", "targets": []}},
+            {"groups": []},
+            "closed",
+        ),
     ],
 )
 def test_a_spending_issue_is_closed_only_when_nothing_may_wait(calm, unit, integration, action):

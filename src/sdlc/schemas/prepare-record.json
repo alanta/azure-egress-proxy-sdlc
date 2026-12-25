@@ -2414,7 +2414,7 @@
       },
       "allOf": [
         {
-          "description": "Only a unit left out without a result waits for the agent's budget.",
+          "description": "Only a unit left out without a result waits for the agent's budget. The validator allows closed_by_maintainer only when who closed the PR, or its targets, couldn't be read.",
           "if": {
             "required": [
               "waits_for_budget"
@@ -2426,7 +2426,8 @@
                 "enum": [
                   "deferred",
                   "verify_unknown",
-                  "refusals_unknown"
+                  "refusals_unknown",
+                  "closed_by_maintainer"
                 ]
               }
             }

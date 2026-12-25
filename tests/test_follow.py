@@ -52,7 +52,7 @@ from sdlc import (
     prepare_report,
     status_issue,
 )
-from sdlc.dependabot import Response
+from sdlc.dependabot import Response, Unavailable
 from sdlc.need_issue_text import Background
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
@@ -543,6 +543,17 @@ def marker_unread(monkeypatch, verifier):
     monkeypatch.setattr(marker, "read", unread)
 
 
+def prs_unread(monkeypatch, verifier):
+    prs = closed._prs
+
+    def unread(reader, name):
+        if name == f"sdlc/{NGINX}":
+            raise Unavailable("GitHub answered 502")
+        return prs(reader, name)
+
+    monkeypatch.setattr(closed, "_prs", unread)
+
+
 def applier_stops(outcome):
     def then(monkeypatch, verifier):
         stopped = apply.Stopped(outcome, {"detail": "no", "dependency": NGINX_DEP})
@@ -560,6 +571,7 @@ def verification_gives(result):
     ("then", "outcome", "waits"),
     [
         (marker_unread, "deferred", True),
+        (prs_unread, "closed_by_maintainer", True),  # whether they closed one isn't known
         (verification_gives("unknown"), "verify_unknown", True),
         (verification_gives("passed"), "integrated", False),
         (applier_stops(apply.NO_APPLIER_YET), "no_applier_yet", False),

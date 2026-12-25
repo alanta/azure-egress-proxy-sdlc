@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.prepare_record import STAGES, UNSETTLED, validate_prepare_record
+from sdlc.prepare_record import STAGES, TARGET_FIELDS, UNSETTLED, validate_prepare_record
 from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -934,7 +934,27 @@ def test_only_a_unit_without_a_result_waits_for_the_budget(record):
         record["units"][waiting["position"] - 1] = waiting | {"outcome": outcome}
         if not any("is not one of ['deferred'" in p for p in validate(record)):
             accepted.append(outcome)
-    assert sorted(accepted) == sorted(UNSETTLED)
+    assert sorted(accepted) == sorted([*UNSETTLED, "closed_by_maintainer"])
+
+
+@pytest.mark.parametrize(
+    ("closed_by", "targets_read", "refused"),
+    [("maintainer", True, True), ("maintainer", False, False), ("unknown", True, False)],
+)
+def test_a_unit_the_maintainer_is_known_to_have_closed_doesnt_wait_for_the_budget(
+    record, closed_by, targets_read, refused
+):
+    waiting = unit(record, "dotnet-major")
+    targets = [{k: t[k] for k in TARGET_FIELDS} for t in waiting["targets"]]
+    waiting |= {
+        "outcome": "closed_by_maintainer",
+        "closed_pr": {"closed_by": closed_by, "targets": targets if targets_read else None},
+        "waits_for_budget": True,
+    }
+    problem = f"$.units[{waiting['position'] - 1}].waits_for_budget: yet the unit has a result"
+    problems = validate(record)
+    assert any("yet enough was left" in p for p in problems)  # past the schema
+    assert (problem in problems) is refused
 
 
 def test_waiting_for_the_budget_is_absent_rather_than_false(record):

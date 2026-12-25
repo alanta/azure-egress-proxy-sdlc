@@ -12,7 +12,12 @@ from typing import Any
 from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
-from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, UNSETTLED, validate_prepare_record
+from sdlc.prepare_record import (
+    DETAIL_LENGTH,
+    MOVE_KINDS,
+    validate_prepare_record,
+    without_result,
+)
 from sdlc.prepare_report import move_text, pass_name, render
 from sdlc.report import count as counted
 
@@ -197,7 +202,7 @@ def _still_waiting(units: list[dict[str, Any]], earlier: dict[str, Any]) -> list
     this pass's answer (actionable-needs, design decision 7)."""
     waited = {u["name"] for u in earlier["units"] if "waits_for_budget" in u}
     return [
-        u | {"waits_for_budget": True} if u["name"] in waited and u["outcome"] in UNSETTLED else u
+        u | {"waits_for_budget": True} if u["name"] in waited and without_result(u) else u
         for u in units
     ]
 

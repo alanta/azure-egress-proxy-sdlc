@@ -299,8 +299,7 @@ CENTS = 0.005
 
 # The outcomes a marker pushed this run remembers, and the outcome the unit then has.
 MARKED = ("apply_failed", "check_failed", "verify_failed", "ci_failed", "held")
-# The outcomes of a unit left out without a result: the run doesn't know whether its needs are
-# gone, and only such a unit waits for the agent's budget.
+# The outcomes that always leave a unit without a result (`without_result`).
 UNSETTLED = ("deferred", "verify_unknown", "refusals_unknown")
 # Outcomes of a unit that took no step this run.
 # What the tools name for an image this run used.
@@ -308,6 +307,15 @@ AGENT_TOOLS = ("claude-code",)
 VERIFICATION_TOOLS = ("go", "python3", "python3.12")
 NO_STEP = ("no_applier_yet", "already_attempted", "closed_by_maintainer")
 INTEGRATION = "integration"
+
+
+def without_result(unit: dict[str, Any]) -> bool:
+    """Whether a run left the unit out without knowing whether its needs are gone: its outcome is
+    unsettled, or who closed its PR, or that PR's targets, couldn't be read."""
+    closed = unit.get("closed_pr")
+    if closed is not None:
+        return closed["closed_by"] == "unknown" or closed["targets"] is None
+    return unit["outcome"] in UNSETTLED
 
 
 def consistency_problems(record: dict[str, Any]) -> list[str]:
@@ -1206,7 +1214,7 @@ def _release_problems(record: dict[str, Any]) -> list[str]:
 def _spending_problems(record: dict[str, Any]) -> list[str]:
     """What was spent is the sum of this run's agent steps' costs, or unknown when one
     couldn't be read; each step's budget is within the step budget and the cap; and work waits
-    for the budget only once too little is left for a step."""
+    for the budget only without a result, and once too little is left for a step."""
     spending = record["spending"]
     problems = []
     steps = agent_steps(record)
@@ -1233,6 +1241,11 @@ def _spending_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{where} had a budget of {step['budget_usd']}, not {budget:.2f}")
         cost = step["result"].get("cost_usd")
         left = None if cost is None else left - cost
+    problems += [
+        f"$.units[{i}].waits_for_budget: yet the unit has a result"
+        for i, unit in enumerate(record["units"])
+        if "waits_for_budget" in unit and not without_result(unit)
+    ]
     # Work waits for a later run once less than the minimum less CENTS is left (`Run.budget`).
     # Without CENTS here, sums that differ in their last digits never refuse such a record.
     if left is not None and left >= spending["minimum_usd"]:

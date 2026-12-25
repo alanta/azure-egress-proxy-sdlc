@@ -29,7 +29,7 @@ from typing import Any
 
 from sdlc import fork_ci, issues
 from sdlc.need_issue_text import CATEGORIES, MARKED, Background, Need, body, title
-from sdlc.prepare_record import INTEGRATION, UNSETTLED, canonical_targets
+from sdlc.prepare_record import INTEGRATION, UNSETTLED, canonical_targets, without_result
 
 # The categories of the needs no escalation raises, which always get an issue.
 WITHOUT_ESCALATION = ("approval", "spending", "stuck")
@@ -171,18 +171,14 @@ def _found(fork: str, account: str, token: str, send: issues.Send) -> list[_Foun
 
 def _may_be_stuck(unit: dict[str, Any]) -> bool:
     """Whether this run can't tell that a unit it doesn't list as stuck no longer is: left out
-    without a result, failed without its marker being pushed, or left alone for a closed PR
-    whose closer or targets couldn't be read. That PR is looked at before the marker, so the
-    next run that can read it may find the marker again."""
-    closed = unit.get("closed_pr")
-    if closed is not None:
-        return closed["closed_by"] == "unknown" or closed["targets"] is None
-    return unit["outcome"] in (*UNSETTLED, *FAILED)
+    without a result, or failed without its marker being pushed. A closed PR is looked at
+    before the marker, so the next run that can read it may find the marker again."""
+    return without_result(unit) or unit["outcome"] in FAILED
 
 
 def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
-    """Whether this run couldn't establish if an issue's need is gone: one of a unit left out
-    without a result, of a unit that may still be stuck, of approval when the release PR's CI
+    """Whether this run couldn't establish if an issue's need is gone: one of a held unit whose
+    outcome is unsettled, of a unit that may still be stuck, of approval when the release PR's CI
     wasn't read, or of the agent's budget when work may still wait for it."""
     units = record["units"]
     unsettled = [u["name"] for u in units if u["outcome"] in UNSETTLED]
@@ -201,12 +197,15 @@ def _unsettled(record: dict[str, Any]) -> Callable[[_Found], bool]:
 
 def _may_wait_for_budget(record: dict[str, Any]) -> bool:
     """Whether this run can't tell that the work of an earlier one no longer waits for the
-    agent's budget: none waits for it, but some was put off for another reason, or whether the
-    integration needs a repair isn't known. An issue's key is a hash, so it doesn't say which
-    work it was about."""
+    agent's budget: none waits for it, but a unit was left without a result, or the integration's
+    repair was put off for another reason, or whether it needs one isn't known. An issue's key
+    is a hash, so it doesn't say which work it was about."""
     integration = record["integration"]
-    put_off = [u["outcome"] for u in record["units"]] + [integration.get("repair", {}).get("state")]
-    unknown = "deferred" in put_off or _repair_unknown(integration)
+    unknown = (
+        any(without_result(u) for u in record["units"])
+        or integration.get("repair", {}).get("state") == "deferred"
+        or _repair_unknown(integration)
+    )
     return unknown and not _waiting(record)
 
 

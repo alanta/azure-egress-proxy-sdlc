@@ -132,8 +132,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record.py": {
-    "size": 1299,
-    "why": "the prepare record's one validator: its shared policy, with the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares; checks of the integration were not yet reviewed"
+    "size": 1302,
+    "why": "the prepare record's one validator: its shared policy, with the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares, and when a unit was left without a result (without_result), which the need issues share; checks of the integration were not yet reviewed"
   },
   "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
