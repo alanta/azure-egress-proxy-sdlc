@@ -68,13 +68,13 @@ An agent reads each change and decides whether to escalate.
 The decision has been made to adopt option 2: the factory escalates only the four categories above, and decides everything else itself, because that spends the maintainer's time only on trust, permissions, behaviour and cost, and keeps every other decision deterministic and recorded.
 
 **How an escalation is raised.** Deterministic code derives the escalations from the run's record, from enumerated facts only:
-- **Supply chain:** the sandbox proxy refused a host.
+- **Supply chain:** a change adds a declaration that its base doesn't have; the sandbox proxy refused a host; a module asks for a toolchain the code didn't accept.
 - **Permissions:** the fork's settings differ from the guard, a setting can't be read, or the machine token's scopes differ from the expected ones.
 - **Review:** a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, the diff policy flags a path, or modules were added transitively.
 
 Agent spending raises no escalation: it gives a notice (see The channel).
 
-**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". Work the agent's budget keeps it from is put off to the next run, without a marker, and nothing is held. In every case, the rest of the work goes on.
+**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". Work that waits for the agent's budget is put off to the next run, without a marker, and nothing is held. In every case, the rest of the work goes on.
 
 **The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer. A stuck unit, left out by a failure that its marker keeps later runs from repeating, is listed there too and notifies the maintainer. That is a notice, not an escalation: it holds nothing, as the unit is already out, and the factory needs no decision to go on. Work that waits for the agent's budget is a notice too, one per run for all of it: the next run tries again, and the maintainer wants to know all the same.
 
