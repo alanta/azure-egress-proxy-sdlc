@@ -193,7 +193,9 @@ The issue is written moments before this step runs, so the page is empty until t
 
 ### 3. `Records` remembers the attempts of a followed run
 
-When a pass ends, `Records` keeps the entry of each unit whose marker that pass pushed. All passes have the same scan, so an entry stays true until the run ends. With an entry, this run made the attempt; without one, an earlier run did.
+When a pass ends, `Records` keeps the entry of each unit that pass attempted: one with a marker in any state but `found`. A push that is recorded as `failed` may still have reached the fork, and then the next pass finds the marker. A later attempt in the same run replaces the entry. All passes have the same scan, so an entry stays true until the run ends.
+
+The kept entry is used only when the unit in the last record has a marker that was `found`. With a kept entry, an earlier pass of this run made the attempt; without one, an earlier run did. When the marker has another state, the last record's own entry is this run's attempt.
 
 *Alternative:* put the reason or the run's address in the marker. That changes a format the factory parses strictly, for a rare case: an issue is normally opened by the run that fails.
 

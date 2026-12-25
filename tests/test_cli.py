@@ -1266,10 +1266,13 @@ def test_prepare_keeps_its_standard_output_and_reports_progress_on_standard_erro
 def test_prepare_keeps_the_status_issue_from_its_valid_record(
     prepare_tokens, monkeypatch, tmp_path, capsys
 ):
-    from sdlc import status_issue
+    from sdlc import cli, status_issue
+    from sdlc.prepare.records import Records
     from sdlc.prepare_record import validate_prepare_record
 
     given = []
+    attempts = {"nuget-root": {"name": "nuget-root", "outcome": "apply_failed"}}
+    monkeypatch.setattr(cli, "Records", lambda *args: Records(*args, attempts=attempts))
 
     def keep(record, background, token, tokens, send):
         # The record given passed validation, and says the issue isn't kept yet.
@@ -1289,10 +1292,10 @@ def test_prepare_keeps_the_status_issue_from_its_valid_record(
     assert set(tokens) == {"secret-" + name for name in TOKENS}
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
-    # What the need issues say beyond the record: the scan's record, no unit attempted, and
-    # the run's page.
+    # What the need issues say beyond the record: the scan's record, the run's attempts
+    # and the run's page.
     assert background.scan == json.loads((directory / "record.json").read_text())
-    assert background.attempts == {}
+    assert background.attempts == attempts != {}
     assert background.run_url == "https://github.com/alanta/factory/actions/runs/42"
     # A failure is recorded, and changes no outcome and not the exit code.
     assert prepared["status_issue"] == {"state": "failed", "reason": "GitHub answered 403."}

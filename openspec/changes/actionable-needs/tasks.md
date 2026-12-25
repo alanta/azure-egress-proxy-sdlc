@@ -13,13 +13,13 @@ Every task that changes logic gets a read-only review round, and the fixes that 
 
 ## 2. The need issues
 
-- [ ] 2.1 Give the need issues their background (design decisions 2, 3 and 6). Requirement: "Link what happened when there is a run to link", and the scenario "A followed run":
+- [x] 2.1 Give the need issues their background (design decisions 2, 3 and 6). Requirement: "Link what happened when there is a run to link", and the scenario "A followed run":
   - `need_issues.Background`, a frozen dataclass: the scan record, `attempts` (unit name to the unit's entry) and `run_url` (or None);
   - `need_issues.run_url(environ)`: `https://github.com/<GITHUB_REPOSITORY>/actions/runs/<GITHUB_RUN_ID>` when `GITHUB_ACTIONS` is `true` and the result matches `fork_ci._RUN_URL`, made public; else None;
-  - `Records` (`src/sdlc/prepare/records.py`): `__call__` adds to `attempts` the entry of each unit whose marker's state is `pushed`, for every pass, and `finish` calls `keep(prepared, attempts)`;
+  - `Records` (`src/sdlc/prepare/records.py`): `__call__` adds to `attempts` the entry of each unit with a marker in any state but `found`, for every pass, a later attempt replacing an earlier one, and `finish` calls `keep(prepared, attempts)`. The texts of 2.2 use a kept entry only for a unit whose marker the last record says was `found`; without one, an earlier run made the attempt. For any other state, the last record's own entry is this run's;
   - `cli.prepare` builds the `Background`; `status_issue.keep` passes it on to `need_issues.keep`, and that to `title` and `body`.
 
-  Verify in `tests/test_need_issues.py`: `run_url` with the variables, without them, and with a repository or run id that doesn't match. In the tests of `Records`: two passes, the first with a `pushed` marker and the second with it `found`, hand `keep` the first pass's entry; a single pass that only finds the marker hands it none. **opus high**.
+  Verify in `tests/test_need_issues.py`: `run_url` with the variables, without them, and with a repository or run id that doesn't match. In the tests of `Records`: two passes, the first with a `pushed` marker, or a `failed` one that did reach the fork, and the second with it `found`, hand `keep` the first pass's entry; a single pass that only finds the marker hands it none. **opus high**.
 - [ ] 2.2 Write the issues in `need_issues.title` and `body`, exactly as in the design, in place of `TITLE_CATEGORIES`, `TO_DO` and `CLOSING`. Requirements: "Say what is at stake, why, and what the maintainer can do", "Show an update's versions and advisories in a bounded table", "Give the reason from a fixed list, and say when it isn't known", "Tell the maintainer about each new blocking need with an issue on the fork":
   - move `package`, with `_REPEAT` and `_GO_DIRECTIVE`, from `release.py` to `report.py`, for the table (design decision 4);
   - "the agent changed nothing" becomes a constant in `prepare_record.py`, next to `FAILED_ATTEMPTS`, that `agent.py` also uses. No other `stopped.detail` is read;

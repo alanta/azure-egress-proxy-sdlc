@@ -207,16 +207,17 @@ class Records:
     date_source: str
     # The last pass's record, once it was written.
     last: dict[str, Any] | None = None
-    # The entry of each unit whose marker this run pushed, by name: later passes only find the
-    # marker, and their entries don't say what the attempt did. Every pass has the same scan, so
-    # an entry stays true until the run ends.
+    # This run's latest attempt at each unit, as its entry by name, for the later passes that
+    # only find its marker: any entry with a marker that wasn't found, as a push that failed may
+    # still have reached the fork. Every pass has the same scan, so an entry stays true until
+    # the run ends.
     attempts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __call__(
         self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
     ) -> None:
         """Build a pass's record, and write it when the run follows, and remember the attempts
-        whose marker the pass pushed. Raises NotWritten."""
+        the pass made. Raises NotWritten."""
         prepared = record(
             run,
             list(self.units),
@@ -232,7 +233,9 @@ class Records:
                 raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
         self.attempts |= {
-            u["name"]: u for u in prepared["units"] if u.get("marker", {}).get("state") == "pushed"
+            u["name"]: u
+            for u in prepared["units"]
+            if "marker" in u and u["marker"]["state"] != "found"
         }
 
     def finish(

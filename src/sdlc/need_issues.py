@@ -101,10 +101,13 @@ class Need:
 
 @dataclass(frozen=True)
 class Background:
-    """What a need issue says that the prepare record doesn't hold: the scan record, the entry
-    of each unit whose marker this run pushed, by the unit's name (a unit whose marker was found
-    and that has no entry here was attempted by an earlier run), and the address of this run's
-    page, or None when there is none to link."""
+    """What a need issue says that the prepare record doesn't hold: the scan record, this
+    run's latest attempt at each unit, as the unit's entry by its name, and the address of this
+    run's page, or None when there is none to link.
+
+    An attempt counts only for a unit whose marker the prepare record says was found: with one,
+    an earlier pass of this run made it, and without one, an earlier run did. Any other unit's
+    own entry in the prepare record is this run's."""
 
     scan: dict[str, Any]
     attempts: dict[str, dict[str, Any]]

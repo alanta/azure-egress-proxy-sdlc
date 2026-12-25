@@ -19,7 +19,7 @@ from test_fork_ci import (
     release,
 )
 from test_integration_repair import BUILD, failing_ci
-from test_prepare import agent_bump, on_fork, python_fails, repair_fix, run_whole, scan_of
+from test_prepare import UNIT, agent_bump, on_fork, python_fails, repair_fix, run_whole, scan_of
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
@@ -323,12 +323,25 @@ def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
     assert "- Pass 1: prepare.pass-1.json" in shown
 
 
+@pytest.mark.parametrize("state", ["pushed", "failed"])
 @pytest.mark.usefixtures("wide_footprint")
-def test_the_issues_get_the_attempts_the_run_made_itself(repos, checked, verifier, tmp_path):
-    """Pass 1 fails the python unit and pushes its marker, which pass 2 finds: the issues are
-    kept with pass 1's entry. A later run only finds the marker, and has no attempt to give."""
+def test_the_issues_get_the_attempts_the_run_made_itself(
+    repos, checked, verifier, monkeypatch, tmp_path, state
+):
+    """Pass 1 fails the python unit and its marker reaches the fork, also when the push seems to
+    have failed, so pass 2 finds it: the issues are kept with pass 1's entry. A later run only
+    finds the marker, and has no attempt to give."""
     from test_agent import Fake
 
+    push = deliver.push_branch
+
+    def dropped(checkout, fork, branch, *args):
+        push(checkout, fork, branch, *args)
+        if branch == f"sdlc/{UNIT}":
+            raise deliver.DeliveryError("The connection was lost after the push.")
+
+    if state == "failed":
+        monkeypatch.setattr(deliver, "push_branch", dropped)
     repo, fork_path = repos
     github = FakeGitHub()
     verifier.judge = python_fails
@@ -365,7 +378,7 @@ def test_the_issues_get_the_attempts_the_run_made_itself(repos, checked, verifie
     assert later.finish(keep)
 
     failed = passes[0]["units"][0]
-    assert len(passes) == 2 and failed["marker"]["state"] == "pushed"
+    assert len(passes) == 2 and failed["marker"]["state"] == state
     [(last, attempts), (found, none)] = given
     assert last["marker"]["state"] == found["marker"]["state"] == "found"
     assert attempts == {failed["name"]: failed}
