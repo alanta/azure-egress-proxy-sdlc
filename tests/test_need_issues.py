@@ -733,11 +733,22 @@ def test_the_supply_chain_issue_is_the_designs(calm):
 
         **Your options**
 
-        - **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry. Merging alone doesn't release the update.
-        - **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy), then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
+        - **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry.
+        - **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy) if it exists, then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
         - **Fix it yourself** in a PR. The first run after `main` has the new versions closes this issue.
         - **Ignore it:** close this issue. Later blocked addresses for go-proxy are silenced too.
         """)  # noqa: E501
+
+
+def test_a_hold_whose_marker_wasnt_pushed_says_the_branch_may_not_exist(calm):
+    marker = {"state": "not_pushed", "outcome": "held", "repair": False, "detail": "free text"}
+    _, body = said(*a_run(calm, a_unit("go-proxy", GO_PROXY, marker), GO_PROXY))
+    assert (
+        f"- **Retry:** delete [the branch that marks the hold](https://github.com/{FORK}/branches/"
+        "all?query=sdlc%2Fgo-proxy) if it exists, then [start a run]"
+    ) in body
+    # This run was refused the address, so its page names it.
+    assert why(body).endswith(f"[See which one]({RUN}) or [download all files]({RUN}#artifacts).")
 
 
 def permissions(calm, setting, run_url: str | None = RUN):
@@ -913,6 +924,7 @@ HOSTILE = {
     "a\n\n# b": "a # b",
     "GHSA-1](https://evil.example.org)": "`GHSA-1](https://evil.example.org)`",
     "x" * 500: "x" * 100,
+    "_" * 500: "\\_" * 100,  # cut before it is escaped, so no escape is cut in half
 }
 
 
@@ -953,7 +965,7 @@ def test_a_hostile_value_is_plain_text(calm, value, shown):
         ),
         ("variables", "The fork must have no variables.", "settings/variables/actions"),
         ("environments", "The fork must have no environments.", "settings/environments"),
-        ("Actions", "The run's page says what is wrong.", "settings"),
+        ("Actions", "The run's report says what is wrong.", "settings"),
     ],
 )
 def test_each_setting_says_what_it_must_be_and_where(calm, setting, must_be, page):
@@ -983,7 +995,7 @@ def test_a_workflows_setting_doesnt_show_its_path(calm):
 def test_a_setting_the_guard_doesnt_use_isnt_named(calm, name):
     title, body = permissions(calm, name)
     assert name not in title + body
-    assert "The run's page says what is wrong." in body
+    assert "The run's report says what is wrong." in body
 
 
 def test_every_setting_the_guard_names_is_shown_by_its_name():

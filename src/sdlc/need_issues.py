@@ -79,7 +79,7 @@ the factory couldn't deliver this update, so `main` still has these versions:
 **Your options**
 
 {fix_it}
-{retry}
+- **Retry:** delete [the branch that marks the failure]({branch}), then [start a run]({runs}).
 - **Ignore it:** close this issue. You won't be told again that these versions are stuck.
 """,
     "supply_chain": """\
@@ -91,8 +91,8 @@ the factory holds this update for you, so `main` still has these versions:
 
 **Your options**
 
-- **Allow it:** add it to [the allowlist]({factory}/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry. Merging alone doesn't release the update.
-{retry}
+- **Allow it:** add it to [the allowlist]({factory}/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry.
+- **Retry:** delete [the branch that marks the hold]({branch}) if it exists, then [start a run]({runs}).
 {fix_it}
 - **Ignore it:** close this issue. Later blocked addresses for {unit} are silenced too.
 """,  # noqa: E501 - one line per option, as Markdown wants it
@@ -124,9 +124,6 @@ FIX_IT = (
     "- **Fix it yourself** in a PR. The first run after `main` has the new versions closes this "
     "issue."
 )
-RETRY = (
-    "- **Retry:** delete [the branch that marks the {marks}]({branch}), then [start a run]({runs})."
-)
 # What follows the reason: links to this run's page, or why there are none.
 DETAILS = "[{see}]({run}) or [download all files]({run}#artifacts)."
 NO_PAGE = "The run wasn't on GitHub Actions, so its report is only on the machine it ran on."
@@ -147,15 +144,14 @@ ACTIONS = ("opened", "open", "closed_by_maintainer", "closed")
 UNSETTLED = ("deferred", "verify_unknown", "refusals_unknown")
 # A unit left out by a failure: stuck when its marker was pushed, and tried again when not.
 FAILED = ("apply_failed", "check_failed", "verify_failed", "ci_failed")
-# A guard setting is shown by its name when that is only words, as the guard's own names are;
-# a workflow's setting names its file, a path, so it is shown as this.
-WORD_NAME = re.compile(r"[A-Za-z][A-Za-z ]{0,60}")
+# A workflow's setting names its file, a path, so it is shown as `A_WORKFLOW`.
 WORKFLOW = "workflow "
 A_WORKFLOW = "a workflow on the fork"
-A_SETTING = "a setting the prepare record names"
-_ELSEWHERE = ("The run's page says what is wrong.", "{fork}/settings")
+A_SETTING = "a setting the run's report names"
+_ELSEWHERE = ("The run's report says what is wrong.", "{fork}/settings")
 # What each setting of the guard must be, and where it is set. A name that isn't here is never
-# shown: a workflow's is shown as `A_WORKFLOW`, any other as `A_SETTING`.
+# shown (`setting`). The guard's `commit identity` isn't here: without it, no issue is written
+# (`issues.confirm`).
 SETTINGS = {
     "owner": (
         "The fork must belong to a user account, not an organization.",
@@ -191,7 +187,6 @@ SETTINGS = {
     "Actions": _ELSEWHERE,
     "workflows": _ELSEWHERE,
     "pushed workflows": _ELSEWHERE,
-    "commit identity": _ELSEWHERE,
     "fork": _ELSEWHERE,
     A_SETTING: _ELSEWHERE,
 }
@@ -283,8 +278,8 @@ def need_text(need: Need, subject: str) -> str:
 
 
 def setting(name: str) -> str:
-    """A guard setting as it may be shown in public."""
-    if WORD_NAME.fullmatch(name):
+    """A guard setting as it may be shown in public: by its name only when the guard uses it."""
+    if name in SETTINGS:
         return name
     return A_WORKFLOW if name.startswith(WORKFLOW) else A_SETTING
 
@@ -344,11 +339,7 @@ def body(need: Need, record: dict[str, Any], background: Background) -> str:
             "reason": _reason(unit, attempt) if stuck else "",
             "details": details,
             "fix_it": FIX_IT,
-            "retry": RETRY.format(
-                marks="failure" if stuck else "hold",
-                branch=f"{fork}/branches/all?query={quote(branch, safe='')}",
-                runs=RUNS,
-            ),
+            "branch": f"{fork}/branches/all?query={quote(branch, safe='')}",
         }
     marker = MARKER.format(category=need.category, key=need.key)
     return f"{marker}\n{MAINTAINER}, {BODIES[need.category].format(**said)}"
@@ -362,9 +353,8 @@ def _details(see: str, background: Background) -> str:
 
 def _guarded(name: str) -> tuple[str, str, str]:
     """A guard setting as a need issue shows it, what it must be, and the page it is set on."""
-    if name not in SETTINGS:
-        name = A_WORKFLOW if name.startswith(WORKFLOW) else A_SETTING
-    return name, *SETTINGS[name]
+    shown = setting(name)
+    return shown, *SETTINGS[shown]
 
 
 def _reason(unit: dict[str, Any], attempt: dict[str, Any] | None) -> str:

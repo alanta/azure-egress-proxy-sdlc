@@ -270,16 +270,14 @@ def test_a_guard_setting_is_named_under_permissions(record):
     record["escalations"] = [
         {
             "category": "permissions",
-            "concerns": {"setting": "default workflow permissions"},
+            "concerns": {"setting": "workflow token"},
             "reason": "A setting isn't met.",
             "evidence": ["it is write"],
             "holds": "pushes",
         }
     ]
     body = status_issue.render(record)
-    assert (
-        "- Permissions: a setting of the fork's guard isn't met: default workflow permissions"
-    ) in body
+    assert "- Permissions: a setting of the fork's guard isn't met: workflow token" in body
 
 
 def test_a_name_mentions_and_references_nothing_and_doesnt_close_the_marker(record):
@@ -480,11 +478,12 @@ def test_what_the_integration_waits_for(record, states, shown):
     ("setting", "shown"),
     [
         ("workflow .github/workflows/deploy.yml", "a workflow on the fork"),
-        ("x @azure #12 --> y", "a setting the prepare record names"),
+        ("x @azure #12 --> y", "a setting the run's report names"),
+        ("Call this number", "a setting the run's report names"),
         ("PR approval by Actions", "PR approval by Actions"),
     ],
 )
-def test_a_guard_setting_is_named_only_by_words(record, setting, shown):
+def test_a_guard_setting_is_named_only_when_the_guard_uses_it(record, setting, shown):
     record["escalations"] = [
         {
             "category": "permissions",

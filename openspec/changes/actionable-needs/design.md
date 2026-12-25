@@ -58,7 +58,7 @@ Title: `5 security fixes for azure-egress-proxy are stuck (nuget-root)`
 | --- | --- |
 | the attempt stopped with "the agent changed nothing" | the agent changed nothing. |
 | the agent's step failed as `agent_error` | the agent reached its limit of turns, money or time. |
-| the agent's step failed as `refused` | the factory couldn't accept what the agent left. |
+| the agent's step failed as `refused`, and it wasn't a repair, which may have changed nothing | the factory couldn't accept what the agent left. |
 | `apply_failed` | the agent didn't make the update. |
 | `check_failed` | the update didn't pass the factory's check of what it may change. |
 | `verify_failed` | the project didn't build or pass its checks with the update. |
@@ -85,8 +85,8 @@ Title: `26 security fixes for azure-egress-proxy are held over a blocked interne
 
 **Your options**
 
-- **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry. Merging alone doesn't release the update.
-- **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy), then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
+- **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry.
+- **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy) if it exists, then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
 - **Fix it yourself** in a PR. The first run after `main` has the new versions closes this issue.
 - **Ignore it:** close this issue. Later blocked addresses for go-proxy are silenced too.
 ```
@@ -109,7 +109,7 @@ Title: `The factory can't deliver updates for azure-egress-proxy: check SHA pinn
 - **Ignore it:** close this issue. The factory stays blocked, and you're never told about this setting again, not even if it breaks after a fix.
 ```
 
-**The settings.** The name is shown as today, a workflow as "a workflow on the fork", since its name is a path.
+**The settings.** A setting is shown by its name only when the guard uses that name. A workflow is shown as "a workflow on the fork", since its name is a path, and any other as "a setting the run's report names".
 
 | Setting | What it must be | Link |
 | --- | --- | --- |
@@ -120,7 +120,7 @@ Title: `The factory can't deliver updates for azure-egress-proxy: check SHA pinn
 | `PR approval by Actions` | GitHub Actions must not be allowed to create and approve pull requests. | `settings/actions` |
 | a workflow on the fork | Every workflow except `ci.yml` and `release.yml` must be disabled. | the fork's `actions` page |
 | `secrets`, `Dependabot secrets`, `variables`, `environments` | The fork must have no Actions secrets (and so on). | the matching settings page |
-| any other | The run's page says what is wrong. | the fork's settings |
+| any other | The run's report says what is wrong. | the fork's settings |
 
 ### Approval
 
@@ -249,9 +249,10 @@ What a need concerns decides what closing covers: for `stuck` the update with it
 | Promise | Where |
 | --- | --- |
 | Deleting the branch makes the next run try again | `marker.py:165-172`, `prepare/__init__.py:277-297`: no branch, no marker. The maintainer has write access to both forks |
+| A held update may have no branch, and is then tried again anyway | `prepare/unit.py`, `_mark`: the marker isn't pushed while the guard isn't met, or its push fails |
 | The branch only marks the failure or hold | `marker.py:1-18`: one empty commit |
 | Its latest commit has the attempt's date | `marker.py:203-246`, `subject.py:113-131`: committed at that moment, with no date set |
-| Allowing an address doesn't release the update | `prepare/__init__.py:284-291`: the marker doesn't know the allowlist |
+| After an address is allowed, the update needs a retry | `prepare/__init__.py:284-291`: the marker doesn't know the allowlist |
 | A retry uses the changed allowlist | `sandbox.py:298-316`: the image's tag is a hash of its directory |
 | The first run after `main` has the new versions closes the issue | `selection.py:190`: only vulnerabilities of the scanned commit are selected; `need_issues.py:315-319` |
 | What closing an issue silences | `need_issues.py:95-104, 111, 114, 308-314` |

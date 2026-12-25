@@ -84,7 +84,7 @@ A need issue SHALL say what is at stake, why it happened and what the maintainer
 #### Scenario: A refused host
 
 - **WHEN** an issue is opened for a unit held because the sandbox's proxy refused a host
-- **THEN** it links the allowlist and the unit's branch, and says that allowing the host doesn't release the update without a retry
+- **THEN** it links the allowlist and the unit's branch, and says to retry after the host is allowed, by deleting that branch if it exists and starting a run
 
 #### Scenario: A guard setting
 
