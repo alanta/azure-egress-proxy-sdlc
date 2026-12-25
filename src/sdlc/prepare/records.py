@@ -9,11 +9,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sdlc import fork_ci, status_issue, verify_policy
-from sdlc.need_issues import closing_unread
+from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
-from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, validate_prepare_record
+from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, UNSETTLED, validate_prepare_record
 from sdlc.prepare_report import move_text, pass_name, render
 from sdlc.report import count as counted
 
@@ -192,30 +191,15 @@ def write(
     return True
 
 
-def _still_waiting(prepared: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]:
-    """A later pass's record, in which what waited for the agent's budget in the `earlier` pass's
-    still does while this pass couldn't settle it (actionable-needs, design decision 7). No agent
-    starts once the budget is used up, so a unit is settled once it joined, failed with a marker,
-    or is known to be closed by the maintainer; and the integration's repair once the
-    integration was replaced, or this pass knows whether a repair is due."""
+def _still_waiting(units: list[dict[str, Any]], earlier: dict[str, Any]) -> list[dict[str, Any]]:
+    """A later pass's units, in which one that waited for the agent's budget in the `earlier`
+    pass's record still does when this pass left it out without a result. Any other outcome is
+    this pass's answer (actionable-needs, design decision 7)."""
     waited = {u["name"] for u in earlier["units"] if "waits_for_budget" in u}
-    units = []
-    for unit in prepared["units"]:
-        settled = (
-            unit["outcome"] == "integrated"
-            or "marker" in unit
-            or ("closed_pr" in unit and not closing_unread(unit["closed_pr"]))
-        )
-        waits = unit["name"] in waited and not settled
-        units.append(unit | {"waits_for_budget": True} if waits else unit)
-    integration, repair = prepared["integration"], earlier["integration"].get("repair", {})
-    if (
-        "waits_for_budget" in repair
-        and integration["push"]["state"] != "pushed"
-        and fork_ci.repair_unknown(integration)
-    ):
-        integration = integration | {"repair": repair}
-    return prepared | {"units": units, "integration": integration}
+    return [
+        u | {"waits_for_budget": True} if u["name"] in waited and u["outcome"] in UNSETTLED else u
+        for u in units
+    ]
 
 
 class NotWritten(Exception):
@@ -244,19 +228,20 @@ class Records:
         self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
     ) -> None:
         """Build a pass's record, and write it when the run follows, and remember the attempts
-        the pass made. What waited for the agent's budget in the pass before may still wait.
-        Raises NotWritten."""
+        the pass made. A unit that waited for the agent's budget in the pass before may still
+        wait. Raises NotWritten."""
+        units = list(self.units)
+        if self.last is not None:
+            units = _still_waiting(units, self.last)
         prepared = record(
             run,
-            list(self.units),
+            units,
             integration,
             scan_path=self.record_path.name,
             prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
             date_source=self.date_source,
             follow=follow,
         )
-        if self.last is not None:
-            prepared = _still_waiting(prepared, self.last)
         if follow is not None:
             name = pass_name(follow["pass"])
             if not write(prepared, self.record_path, name, run.progress):

@@ -29,7 +29,7 @@ from typing import Any
 
 from sdlc import fork_ci, issues
 from sdlc.need_issue_text import CATEGORIES, MARKED, Background, Need, body, title
-from sdlc.prepare_record import INTEGRATION, canonical_targets
+from sdlc.prepare_record import INTEGRATION, UNSETTLED, canonical_targets
 
 # The categories whose need concerns a unit by its name alone.
 UNIT_CATEGORIES = ("supply_chain",)
@@ -37,8 +37,6 @@ UNIT_CATEGORIES = ("supply_chain",)
 WITHOUT_ESCALATION = ("approval", "spending", "stuck")
 
 ACTIONS = ("opened", "open", "closed_by_maintainer", "closed")
-# A unit left out this run without a result: whether its needs are gone isn't known.
-UNSETTLED = ("deferred", "verify_unknown", "refusals_unknown")
 # A unit left out by a failure: stuck when its marker was pushed, and tried again when not.
 FAILED = ("apply_failed", "check_failed", "verify_failed", "ci_failed")
 
@@ -173,19 +171,14 @@ def _found(fork: str, account: str, token: str, send: issues.Send) -> list[_Foun
     return sorted(found, key=lambda f: f.number)
 
 
-def closing_unread(closed_pr: dict[str, Any]) -> bool:
-    """Whether a run left a unit alone for a closed PR without knowing that the maintainer
-    declined the unit's targets with it."""
-    return closed_pr["closed_by"] == "unknown" or closed_pr["targets"] is None
-
-
 def _may_be_stuck(unit: dict[str, Any]) -> bool:
     """Whether this run can't tell that a unit it doesn't list as stuck no longer is: left out
     without a result, failed without its marker being pushed, or left alone for a closed PR
     whose closer or targets couldn't be read. That PR is looked at before the marker, so the
     next run that can read it may find the marker again."""
-    if "closed_pr" in unit:
-        return closing_unread(unit["closed_pr"])
+    closed = unit.get("closed_pr")
+    if closed is not None:
+        return closed["closed_by"] == "unknown" or closed["targets"] is None
     return unit["outcome"] in (*UNSETTLED, *FAILED)
 
 
@@ -215,8 +208,22 @@ def _may_wait_for_budget(record: dict[str, Any]) -> bool:
     work it was about."""
     integration = record["integration"]
     put_off = [u["outcome"] for u in record["units"]] + [integration.get("repair", {}).get("state")]
-    unknown = "deferred" in put_off or fork_ci.repair_unknown(integration)
+    unknown = "deferred" in put_off or _repair_unknown(integration)
     return unknown and not _waiting(record)
+
+
+def _repair_unknown(integration: dict[str, Any]) -> bool:
+    """Whether a run couldn't establish if the integration, as its record has it, needs a repair:
+    its CI is neither passed nor failed, or it failed on a check a repair may fix, yet no repair
+    is recorded and no search is known to have taken over, as when whether one is under way
+    couldn't be read."""
+    if not integration["groups"] or "repair" in integration:
+        return False
+    ci_record = integration.get("ci", {})
+    if ci_record.get("state") != "failed":
+        return ci_record.get("state") != "passed"
+    searching = integration.get("search", {}).get("state", "unknown") != "unknown"
+    return bool(fork_ci.repairable(ci_record)) and not searching
 
 
 def _plan(

@@ -114,10 +114,10 @@ the factory delivers no updates, security fixes included, until a setting of [it
 
 **Your options**
 
-- **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
+- **Wait:** the next run has a full budget and tries again. Other work may use it up first.
 - **Don't wait:** [start a run]({runs}) now.
 {raise_limit}- **Ignore it:** close this issue. You won't be told again about exactly these updates.
-""",  # noqa: E501
+""",
 }
 FIX_IT = (
     "- **Fix it yourself** in a PR. The first run after `main` has the new versions closes this "

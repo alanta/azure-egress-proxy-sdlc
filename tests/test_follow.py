@@ -20,6 +20,8 @@ from test_fork_ci import (
 )
 from test_integration_repair import BUILD, failing_ci
 from test_prepare import (
+    NGINX,
+    NGINX_DEP,
     UNIT,
     agent_bump,
     breaking_images,
@@ -40,7 +42,16 @@ from test_progress import at_noon, steps
 from test_status_issue import TOKEN as ISSUES_TOKEN
 from test_status_issue import FakeIssues
 
-from sdlc import closed, deliver, integration_branch, marker, prepare_report, status_issue
+from sdlc import (
+    apply,
+    closed,
+    deliver,
+    integration_branch,
+    marker,
+    prepare,
+    prepare_report,
+    status_issue,
+)
 from sdlc.dependabot import Response
 from sdlc.need_issue_text import Background
 from sdlc.prepare import records
@@ -521,96 +532,78 @@ def test_a_followed_run_opens_one_issue_about_what_waits_for_the_budget(
     assert len(fake.calls) == 2 and needs == [("closed", 1)]
 
 
+def marker_unread(monkeypatch, verifier):
+    read = marker.read
+
+    def unread(checkout, url, unit):
+        if unit == NGINX:
+            raise marker.MarkerError(f"can't read sdlc/{NGINX} from the fork")
+        return read(checkout, url, unit)
+
+    monkeypatch.setattr(marker, "read", unread)
+
+
+def applier_stops(outcome):
+    def then(monkeypatch, verifier):
+        stopped = apply.Stopped(outcome, {"detail": "no", "dependency": NGINX_DEP})
+        monkeypatch.setattr(prepare, "apply_unit", lambda *args, **kwargs: stopped)
+
+    return then
+
+
+def verification_gives(result):
+    return lambda monkeypatch, verifier: setattr(verifier, "judge", lambda path: result)
+
+
 @pytest.mark.usefixtures("digest_pinned")
-def test_a_unit_that_waited_still_waits_when_the_last_pass_cant_read_its_marker(
-    repos, checked, verifier, monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    ("then", "outcome", "waits"),
+    [
+        (marker_unread, "deferred", True),
+        (verification_gives("unknown"), "verify_unknown", True),
+        (verification_gives("passed"), "integrated", False),
+        (applier_stops(apply.NO_APPLIER_YET), "no_applier_yet", False),
+        (applier_stops(apply.APPLY_FAILED), "apply_failed", False),  # without a marker
+    ],
+)
+def test_a_unit_that_waited_still_waits_when_a_later_pass_has_no_result(
+    repos, checked, verifier, monkeypatch, tmp_path, then, outcome, waits
 ):
-    """Pass 1 uses up the budget and leaves redis waiting. In pass 2 its marker can't be read, so
-    that pass alone doesn't know why it is deferred. The run still tells the maintainer, and its
-    record, report, status issue and need issue say the same."""
+    """Pass 1 uses up the budget, which leaves the repair of nginx waiting. Pass 2 alone doesn't
+    know that it waited. Without a result, the run still tells the maintainer, and its record,
+    report, status issue and need issue say the same; any other outcome is the run's answer."""
     from test_agent import Fake, answer
 
     repo, fork_path = repos
     github, issues = FakeGitHub(), FakeIssues()
-    scan = breaking_images(repo, "redis", nginx=True)
-    fake = Fake(bump_next, stdout=lambda s: answer(s, total_cost_usd=0.7))
-    read = marker.read
+    scan = scan_of(repo, breaking=True, nginx=True)
+    fake = Fake(agent_bump, stdout=lambda s: answer(s, total_cost_usd=0.7))
+    verifier.judge = lambda path: (
+        "failed" if "1.28" in (path / "web" / "Dockerfile").read_text() else "passed"
+    )
 
-    def unread(checkout, url, unit):
-        if unit == "redis":
-            raise marker.MarkerError("can't read sdlc/redis from the fork")
-        return read(checkout, url, unit)
-
-    def then():
+    def after_first():
         ci_passes(github, tip_of(fork_path))
-        monkeypatch.setattr(marker, "read", unread)
+        then(monkeypatch, verifier)
 
     passes = []
     written = records.Records(tmp_path / "record.json", [], "scan")
     options = {"runner": fake, "cap": 1.0, "passes": passes, "written": written}
-    followed(repo, fork_path, github, verifier, Clock({1: then}), 3 * 60, scan, **options)
-    assert waiting_for_budget(passes[0]) == ["redis"] and waiting_for_budget(passes[-1]) == []
+    followed(repo, fork_path, github, verifier, Clock({1: after_first}), 3 * 60, scan, **options)
+    assert waiting_for_budget(passes[0]) == [NGINX] and waiting_for_budget(passes[-1]) == []
     assert written.finish(
         lambda prepared, attempts: status_issue.keep(
             prepared, Background(scan, attempts, None), ISSUES_TOKEN, send=issues
         )
     )
     kept = json.loads((tmp_path / "prepare.json").read_text())
-    assert waiting_for_budget(kept) == ["redis"]
-    [(method, _, issue)] = issues.writes(FORK)
-    assert method == "POST" and issue is not None and "\n| redis | redis |\n" in issue["body"]
-    line = "- Spending: waiting for the agent's budget: redis"
-    assert line in (tmp_path / "prepare.md").read_text()
-    assert line in issues.issues[SUBJECT][1]["body"]
-
-
-def closed_pr(closed_by, targets):
-    found = {"closed_by": closed_by, "targets": targets}
-    return {"outcome": "closed_by_maintainer", "closed_pr": found}
-
-
-WAITED = {"name": "redis", "outcome": "deferred", "waits_for_budget": True}
-WAITING_REPAIR = {"state": "deferred", "detail": "why", "waits_for_budget": True}
-
-
-@pytest.mark.parametrize(
-    ("entry", "waits"),
-    [
-        ({"outcome": "deferred"}, True),
-        ({"outcome": "verify_unknown"}, True),
-        ({"outcome": "apply_failed"}, True),  # not remembered: the next run tries again
-        (closed_pr("unknown", []), True),
-        (closed_pr("maintainer", None), True),
-        (closed_pr("maintainer", []), False),
-        ({"outcome": "integrated"}, False),
-        ({"outcome": "check_failed", "marker": {"state": "pushed"}}, False),
-        ({"outcome": "already_attempted", "marker": {"state": "found"}}, False),
-    ],
-)
-def test_a_waiting_unit_waits_until_a_pass_settles_it(entry, waits):
-    integration = {"groups": [], "push": {"state": "not_needed"}}
-    earlier = {"units": [WAITED], "integration": integration}
-    later = {"units": [{"name": "redis"} | entry, {"name": "x", "outcome": "deferred"}]}
-    found = records._still_waiting(later | {"integration": integration}, earlier)
-    assert waiting_for_budget(found) == (["redis"] if waits else [])
-
-
-@pytest.mark.parametrize(
-    ("changed", "waits"),
-    [
-        ({"ci": {"state": "unknown"}}, True),
-        ({}, True),
-        ({"ci": {"state": "passed"}}, False),
-        ({"ci": {"state": "pending"}, "push": {"state": "pushed"}}, False),  # another integration
-        ({"ci": {"state": "failed"}, "repair": {"state": "failed"}}, False),
-    ],
-)
-def test_a_waiting_repair_waits_until_a_pass_settles_it(changed, waits):
-    integration = {"groups": [{"unit": "redis"}], "push": {"state": "not_needed"}}
-    earlier = {"units": [], "integration": integration | {"repair": WAITING_REPAIR}}
-    later = {"units": [], "integration": integration | changed}
-    found = records._still_waiting(later, earlier)["integration"].get("repair")
-    assert (found == WAITING_REPAIR) is waits
+    assert kept["units"][1]["outcome"] == outcome
+    assert waiting_for_budget(kept) == ([NGINX] if waits else [])
+    opened = [issue["body"] for _, _, issue in issues.writes(FORK) if issue is not None]
+    assert [f"\n| {NGINX} | nginx |\n" in body for body in opened] == ([True] if waits else [])
+    line = f"- Spending: waiting for the agent's budget: {NGINX}"
+    assert (line in (tmp_path / "prepare.md").read_text()) is waits
+    assert (line in issues.issues[SUBJECT][1]["body"]) is waits
 
 
 def integration(*stages, value=False, search=None, testing="pending"):

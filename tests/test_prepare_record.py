@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.prepare_record import STAGES, validate_prepare_record
+from sdlc.prepare_record import STAGES, UNSETTLED, validate_prepare_record
 from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -917,41 +917,24 @@ def test_work_waits_for_the_budget_once_too_little_is_left(record):
     assert validate(record) == []
 
 
-def test_only_deferred_work_waits_for_the_budget(record):
+def test_only_a_deferred_repair_waits_for_the_budget(record):
     record["integration"]["repair"] = {
         "state": "not_run",
         "failed_checks": ["Build and test .NET solution"],
         "detail": "The agent couldn't be started.",
         "waits_for_budget": True,
     }
-    unit(record, "go-proxy")["waits_for_budget"] = True  # it is on the integration
-    unit(record, "microsoft")["waits_for_budget"] = True  # it failed, with a marker
-    joined, failed = (unit(record, n)["position"] - 1 for n in ("go-proxy", "microsoft"))
-    problems = [p.split(":")[0] for p in validate(record)]
-    assert problems == [
-        "$.integration.repair.state",
-        f"$.units[{joined}].outcome",
-        f"$.units[{failed}]",
-    ]
+    assert [p.split(":")[0] for p in validate(record)] == ["$.integration.repair.state"]
 
 
-def test_a_repair_that_waited_in_an_earlier_pass_needs_no_ci_that_failed(record):
-    record["integration"]["repair"] = {
-        "state": "deferred",
-        "failed_checks": ["A check of an earlier pass's CI"],
-        "detail": "Too little is left of the run's agent cap.",
-        "waits_for_budget": True,
-    }
-    record["integration"]["ci"] = {
-        "state": "unknown",
-        "head": record["integration"]["ci"]["head"],
-        "check_runs": [],
-        "failed_checks": [],
-        "reason": "GitHub answered 502.",
-    }
-    problems = validate(record)
-    assert not any(p.startswith("$.integration.repair:") for p in problems), problems
-    assert not any(p.startswith("$.integration.repair.failed_checks") for p in problems), problems
+def test_only_a_unit_without_a_result_waits_for_the_budget(record):
+    waiting = unit(record, "dotnet-major") | {"waits_for_budget": True}
+    accepted = []
+    for outcome in OUTCOMES:
+        record["units"][waiting["position"] - 1] = waiting | {"outcome": outcome}
+        if not any("is not one of ['deferred'" in p for p in validate(record)):
+            accepted.append(outcome)
+    assert sorted(accepted) == sorted(UNSETTLED)
 
 
 def test_waiting_for_the_budget_is_absent_rather_than_false(record):

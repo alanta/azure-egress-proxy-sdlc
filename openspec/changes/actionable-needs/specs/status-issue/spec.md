@@ -160,7 +160,7 @@ A need issue whose cause this run observed SHALL link the run's page on GitHub A
 
 ### Requirement: Tell the maintainer when updates wait for the agent's budget
 
-When the agent's budget keeps it from at least one unit or from the integration's repair, because too little is left or a cost couldn't be read, the run SHALL have one need in the category spending for all of them together, identified by the waiting units and their targets, and for the repair by the units on the integration and their targets. It SHALL be worked out from enumerated values of the record alone. Work put off by a limit on agent units SHALL NOT raise it. It isn't an escalation, and it holds nothing. Its issue SHALL list the waiting updates in a bounded table, and say what the run's agent spent of its limit, or that this isn't known. It SHALL offer to raise the limit only when what the agent spent is known. In a followed run, what waited in an earlier pass SHALL still wait until a later pass settles it: a unit once it joined, failed with a marker or is known to be closed by the maintainer, and the repair once the integration was replaced or it is known whether a repair is due.
+When the agent's budget keeps it from at least one unit or from the integration's repair, because too little is left or a cost couldn't be read, the run SHALL have one need in the category spending for all of them together, identified by the waiting units and their targets, and for the repair by the units on the integration and their targets. It SHALL be worked out from enumerated values of the record alone. Work put off by a limit on agent units SHALL NOT raise it. It isn't an escalation, and it holds nothing. Its issue SHALL list the waiting updates in a bounded table, and say what the run's agent spent of its limit, or that this isn't known. It SHALL offer to raise the limit only when what the agent spent is known. In a followed run, a unit that waited in the pass before SHALL still wait when a later pass left it out without a result: deferred, or with its verification or proxy refusals unknown. Any other outcome is the later pass's answer, and the unit SHALL no longer wait.
 
 #### Scenario: The budget runs out
 
@@ -201,6 +201,11 @@ When the agent's budget keeps it from at least one unit or from the integration'
 
 - **WHEN** a unit waits for the budget in the first pass of a followed run, and its marker can't be read in the last
 - **THEN** the run has that need, and the report, the status issue and the need issue name the unit
+
+#### Scenario: A later pass has an answer
+
+- **WHEN** a unit waits for the budget in the first pass of a followed run, and in the last it joins, fails, or has no applier
+- **THEN** the run has no need in the category spending for it
 
 #### Scenario: Whether a repair is due isn't known
 

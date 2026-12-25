@@ -1100,7 +1100,7 @@ def test_the_spending_issue_is_the_designs(calm):
 
         **Your options**
 
-        - **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
+        - **Wait:** the next run has a full budget and tries again. Other work may use it up first.
         - **Don't wait:** [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) now.
         - **Raise the limit:** change `CAP_USD` in [reasons.py](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/prepare/reasons.py) in a PR.
         - **Ignore it:** close this issue. You won't be told again about exactly these updates.
