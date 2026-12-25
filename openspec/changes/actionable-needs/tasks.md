@@ -39,7 +39,7 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - `title` and `body`: a row per update, 20 rows, 3 package names a row, and the amounts from `follow`, else from `spending`.
 
   Verify in `tests/test_need_issues.py`: the design's issue, and one test per scenario of the first requirement, with its three variants. In `tests/test_follow.py`, a followed run with a fake agent whose costs reach the cap in the first pass opens one issue after its last pass, with the whole run's spending; a second run with the same units opens none. In `tests/test_status_issue.py`, one line without an amount. **opus high**.
-- [ ] 2.5 Bring the documents in line:
+- [x] 2.5 Bring the documents in line:
   - `docs/running-a-prepare.md`, "The need issues": what an issue says, what closing one silences per category, and the issue about the agent's budget. Under "Escalations" and in the row `held`: after the allowlist is changed, a held unit also needs its branch `sdlc/<unit>` deleted, or a new commit on `main`;
   - `docs/running-a-prepare.md`, the agent's budget: "Escalations" loses its `spending` row, and "The agent and its cap" and the row `deferred` say that the maintainer is told;
   - `docs/adr/ADR-0003-escalation-policy.md`: "Resolving an item" gets the same correction. Agent spending stays one of the four reasons to involve the maintainer, but as one notice per run, like a stuck unit, that holds nothing: "How an escalation is raised", "What happens to the item", "The channel" and "The spending limits";
