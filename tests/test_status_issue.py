@@ -420,7 +420,7 @@ def test_every_enumerated_value_has_its_text():
     assert set(status_issue.STAGES) == set(stage["stage"]["enum"])
     assert set(status_issue.STAGE_STATES) == set(stage["state"]["enum"]) - {"passed", "not_needed"}
     categories = set(defs["escalation"]["properties"]["category"]["enum"])
-    assert set(need_issues.CATEGORIES) == categories | {"approval", "stuck"}
+    assert set(need_issues.CATEGORIES) == categories | {"approval", "spending", "stuck"}
     need = defs["need"]["properties"]
     assert set(need_issues.CATEGORIES) == set(need["category"]["enum"])
     assert set(need_issues.ACTIONS) == set(need["action"]["enum"])

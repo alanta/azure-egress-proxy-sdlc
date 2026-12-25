@@ -19,7 +19,18 @@ from test_fork_ci import (
     release,
 )
 from test_integration_repair import BUILD, failing_ci
-from test_prepare import UNIT, agent_bump, on_fork, python_fails, repair_fix, run_whole, scan_of
+from test_prepare import (
+    UNIT,
+    agent_bump,
+    breaking_images,
+    bump_next,
+    on_fork,
+    python_fails,
+    repair_fix,
+    run_whole,
+    scan_of,
+    waiting_for_budget,
+)
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
@@ -424,6 +435,40 @@ def test_a_later_pass_repairs_with_what_is_left_of_the_cap(repos, checked, verif
         "spent_usd": COST,
     }
     assert second["follow"]["spent_usd"] == round(2 * COST, 6)
+
+
+@pytest.mark.usefixtures("digest_pinned")
+@pytest.mark.parametrize("read", [True, False], ids=["cap reached", "cost unread"])
+def test_a_later_pass_still_says_what_waits_for_the_budget(repos, checked, verifier, read):
+    """An earlier pass's step used up the budget: the pass's own record has no step, yet says
+    so, with the cap the earlier one left."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = breaking_images(repo, "redis", nginx=True)
+    stdout = (lambda s: answer(s, total_cost_usd=0.7)) if read else "not JSON"
+    fake = Fake(bump_next, stdout=stdout)
+    passes = []
+    clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        clock,
+        timeout=3 * 60,
+        scan=scan,
+        runner=fake,
+        cap=1.0,
+        passes=passes,
+    )
+    first, second = passes[:2]
+    assert len(fake.calls) == 1 and waiting_for_budget(first) == ["redis"]
+    # Without its cost read, the first unit wasn't made, and isn't remembered either.
+    assert waiting_for_budget(second) == (["redis"] if read else [UNIT, "redis"])
+    assert second["spending"]["cap_usd"] == pytest.approx(0.3 if read else 0)
+    assert second["spending"]["spent_usd"] == 0
 
 
 def integration(*stages, value=False, search=None, testing="pending"):

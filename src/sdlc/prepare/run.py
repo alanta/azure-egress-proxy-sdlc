@@ -65,6 +65,19 @@ class Pass:
     workflows: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class Withheld:
+    """Why a run doesn't give the agent a unit or the integration's repair, and whether its
+    budget is the cause: too little left of it, or a cost that couldn't be read."""
+
+    why: str
+    by_budget: bool = False
+
+    def recorded(self) -> dict[str, Any]:
+        """What the deferred unit's or repair's record gets besides why."""
+        return {"waits_for_budget": True} if self.by_budget else {}
+
+
 @dataclass
 class Run:
     """What a prepare run integrates with: the scan record it works from, the policy text the
@@ -183,17 +196,19 @@ class Run:
             return None
         return round(min(self.step_usd, left), 2)
 
-    def withheld(self, unit_name: str, not_given: str, spent: str) -> str | None:
-        """Why this run doesn't give the unit to the agent, or None when it does."""
+    def withheld(self, unit_name: str, not_given: str, spent: str) -> Withheld | None:
+        """Why this run doesn't give the unit to the agent, or None when it does. The limits on
+        agent units come first: a larger budget wouldn't give the agent what they put off."""
         if self.agent_units is not None and unit_name not in self.agent_units:
-            return not_given
+            return Withheld(not_given)
         if self.given >= self.max_agent_units:
-            return spent.format(count=self.max_agent_units)
+            return Withheld(spent.format(count=self.max_agent_units))
         if self.spent is None:
-            return COST_UNKNOWN
+            return Withheld(COST_UNKNOWN, by_budget=True)
         if self.budget() is None:
             left = max(0.0, self.cap_usd - self.spent)
-            return CAP_SPENT.format(left=f"${left:.2f}", minimum=f"${MINIMUM_USD:.2f}")
+            why = CAP_SPENT.format(left=f"${left:.2f}", minimum=f"${MINIMUM_USD:.2f}")
+            return Withheld(why, by_budget=True)
         return None
 
     def spend(self, step: dict[str, Any] | None) -> None:

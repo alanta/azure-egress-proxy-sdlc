@@ -284,7 +284,6 @@ REPAIRS = {
     "not_remembered": "made this run, and failed in a way that may be transient, so it isn't "
     "remembered",
     "deferred": "deferred to a later run",
-    "held": "held",
     "not_run": "not made",
 }
 

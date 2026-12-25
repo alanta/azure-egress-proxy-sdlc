@@ -124,8 +124,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress lines, one per step it starts (factory-visibility)"
   },
   "src/sdlc/prepare/integration_repair.py::_repair_integration": {
-    "size": 109,
-    "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
+    "size": 110,
+    "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility), and by saying that a deferred repair waits for the budget (actionable-needs, decision 7)"
   },
   "src/sdlc/prepare/unit.py::_repair": {
     "size": 115,

@@ -32,6 +32,7 @@ from sdlc import (
 )
 from sdlc.dependabot import Response
 from sdlc.prepare import follow as following
+from sdlc.prepare.run import Withheld
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.subject import Revision, checkout
 
@@ -377,6 +378,42 @@ def agent_bump(workspace):
     dockerfile.write_text(dockerfile.read_text().replace("python:3.12-", "python:3.15-"))
 
 
+def breaking_images(repo, *names, nginx=False):
+    """The scan of a subject with an image `<name>:1-alpine` for each name, pinned by digest like
+    python's (`digest_pinned`), each with a breaking unit after `scan_of`'s that needs the
+    agent."""
+    for name in names:
+        (repo / name).mkdir()
+        (repo / name / "Dockerfile").write_text(f"FROM {name}:1-alpine@sha256:{'cd' * 32}\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "more pinned images")
+    scan = scan_of(repo, breaking=True, nginx=nginx)
+    units = scan["selection"]["units"]
+    for name in names:
+        dep, file = f"dockerfile:{name}/Dockerfile:{name}", f"{name}/Dockerfile"
+        scan["inventory"].append(_declaration(dep, file, name, "1-alpine"))
+        made = _unit(
+            name, len(units) + 1, dep, "1-alpine", "2-alpine", breaking=True, reasons=["batch"]
+        )
+        units.append(made)
+    return scan
+
+
+def bump_next(workspace):
+    """The agent's change for the first of `breaking_images` that isn't bumped yet."""
+    if "python:3.12-" in (workspace / "Dockerfile").read_text():
+        agent_bump(workspace)
+        return
+    files = sorted(workspace.glob("*/Dockerfile"))
+    dockerfile = next(f for f in files if ":1-" in f.read_text())
+    dockerfile.write_text(dockerfile.read_text().replace(":1-", ":2-"))
+
+
+def waiting_for_budget(record):
+    """The names of the units the record says wait for the budget."""
+    return [u["name"] for u in record["units"] if u.get("waits_for_budget")]
+
+
 def repair_fix(workspace):
     (workspace / "fix.txt").write_text("fixed\n")
 
@@ -665,26 +702,7 @@ def test_the_agent_gets_the_first_breaking_units_up_to_the_limit(repos, checked,
     from test_agent import Fake
 
     repo, fork_path = repos
-    redis = "dockerfile:cache/Dockerfile:redis"
-    pin = f"@sha256:{'cd' * 32}\n"
-    (repo / "web" / "Dockerfile").write_text(f"FROM nginx:1.26-alpine{pin}")
-    (repo / "cache").mkdir()
-    (repo / "cache" / "Dockerfile").write_text(f"FROM redis:7-alpine{pin}")
-    git(repo, "add", ".")
-    git(repo, "commit", "--quiet", "-m", "three pinned images")
-    scan = scan_of(repo, breaking=True, nginx=True)
-    scan["inventory"].append(_declaration(redis, "cache/Dockerfile", "redis", "7-alpine"))
-    units = scan["selection"]["units"]
-    units[1]["breaking"] = True
-    third = _unit("redis", 3, redis, "7-alpine", "8-alpine", breaking=True, reasons=["batch"])
-    units.append(third)
-
-    def bump_next(workspace):
-        if len(fake.calls) == 1:
-            agent_bump(workspace)
-        else:
-            (workspace / "web" / "Dockerfile").write_text(f"FROM nginx:1.28-alpine{pin}")
-
+    scan = breaking_images(repo, "memcached", "redis")
     fake = Fake(bump_next)
     record = run_whole(
         repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, max_agents=2
@@ -2144,9 +2162,8 @@ def test_a_step_gets_the_step_budget_then_what_is_left_and_none_under_the_minimu
     assert run.budget() == 0.6  # a repair after three steps
     run.spent = 4.6
     assert run.budget() is None
-    assert run.withheld("go-proxy", "", "") == prepare.CAP_SPENT.format(
-        left="$0.40", minimum="$0.50"
-    )
+    cap_spent = prepare.CAP_SPENT.format(left="$0.40", minimum="$0.50")
+    assert run.withheld("go-proxy", "", "") == Withheld(cap_spent, by_budget=True)
 
 
 def test_a_cost_that_cant_be_read_stops_agent_work():
@@ -2154,7 +2171,7 @@ def test_a_cost_that_cant_be_read_stops_agent_work():
     run.spend(agent_step(1.0))
     run.spend(agent_step(None))
     assert run.spent is None and run.budget() is None
-    assert run.withheld("go-proxy", "", "") == prepare.COST_UNKNOWN
+    assert run.withheld("go-proxy", "", "") == Withheld(prepare.COST_UNKNOWN, by_budget=True)
 
 
 @pytest.mark.usefixtures("digest_pinned")
@@ -2177,6 +2194,74 @@ def test_with_too_little_left_an_agent_unit_is_deferred_and_a_routine_one_goes_o
         "minimum_usd": 0.5,
         "spent_usd": 0,
     }
+    assert waiting_for_budget(record) == [UNIT]
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_the_units_after_the_steps_that_reach_the_cap_wait_for_the_budget(repos, checked, verifier):
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    scan = breaking_images(repo, "haproxy", "memcached", "redis")
+    fake = Fake(bump_next, stdout=lambda s: answer(s, total_cost_usd=0.8))
+    options = {"runner": fake, "max_agents": 20, "cap": 2.0}
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, **options)
+    outcomes = [u["outcome"] for u in record["units"]]
+    assert outcomes == ["integrated", "integrated", "deferred", "deferred"]
+    assert waiting_for_budget(record) == ["memcached", "redis"] and len(fake.calls) == 2
+    assert record["spending"]["spent_usd"] == 1.6
+    assert record["escalations"] == [e for e in record["escalations"] if e["category"] == "review"]
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_unit_after_a_cost_that_cant_be_read_waits_for_the_budget(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    scan = breaking_images(repo, "redis")
+    fake = Fake(bump_next, stdout="not JSON")
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake)
+    spent, left = record["units"]
+    assert spent["outcome"] == "apply_failed" and record["spending"]["spent_usd"] is None
+    assert left["stopped"]["detail"] == prepare.COST_UNKNOWN
+    assert waiting_for_budget(record) == ["redis"] and len(fake.calls) == 1
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_nothing_waits_when_the_last_agent_step_reaches_the_cap(repos, checked, verifier):
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True, nginx=True)
+    fake = Fake(agent_bump, stdout=lambda s: answer(s, total_cost_usd=1.0))
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, runner=fake, cap=1.0)
+    assert [u["outcome"] for u in record["units"]] == ["integrated", "integrated"]
+    assert record["spending"]["spent_usd"] == record["spending"]["cap_usd"]
+    assert "waits_for_budget" not in json.dumps(record)
+
+
+@pytest.mark.usefixtures("digest_pinned")
+@pytest.mark.parametrize("cap", [5.0, 0.4], ids=["enough left", "too little left"])
+@pytest.mark.parametrize(
+    "limit", [{"max_agents": 0}, {"agents": frozenset()}], ids=["no agent units", "not named"]
+)
+def test_a_unit_a_limit_on_agent_units_puts_off_doesnt_wait_for_the_budget(
+    repos, checked, verifier, limit, cap
+):
+    repo, fork_path = repos
+    scan = scan_of(repo, breaking=True)
+    record = run_whole(repo, fork_path, FakeGitHub(), scan, verifier=verifier, cap=cap, **limit)
+    assert record["units"][0]["outcome"] == "deferred"
+    assert "waits_for_budget" not in json.dumps(record)
+
+
+def test_a_unit_whose_repair_has_too_little_left_waits_for_the_budget(repos, checked, verifier):
+    repo, fork_path = repos
+    verifier.judge = lambda path: "failed"
+    record = run_whole(repo, fork_path, FakeGitHub(), verifier=verifier, cap=0.4)
+    [unit] = record["units"]
+    assert unit["outcome"] == unit["repair"]["state"] == "deferred" and "marker" not in unit
+    assert waiting_for_budget(record) == [UNIT] and "waits_for_budget" not in unit["repair"]
 
 
 # A target Go's version selection raised past its planned version (#78)
