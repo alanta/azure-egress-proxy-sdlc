@@ -68,18 +68,19 @@ An agent reads each change and decides whether to escalate.
 The decision has been made to adopt option 2: the factory escalates only the four categories above, and decides everything else itself, because that spends the maintainer's time only on trust, permissions, behaviour and cost, and keeps every other decision deterministic and recorded.
 
 **How an escalation is raised.** Deterministic code derives the escalations from the run's record, from enumerated facts only:
-- **Supply chain:** a change adds a declaration that its base doesn't have; the sandbox proxy refused a host; a module asks for a toolchain the code didn't accept.
+- **Supply chain:** the sandbox proxy refused a host.
 - **Permissions:** the fork's settings differ from the guard, a setting can't be read, or the machine token's scopes differ from the expected ones.
-- **Review:** a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, or the diff policy flags a path.
-- **Spending:** the run's agent spending reached its cap, or can't be worked out.
+- **Review:** a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, the diff policy flags a path, or modules were added transitively.
 
-**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". A spending item holds the unit for that run. In every case, the rest of the work goes on.
+Agent spending raises no escalation: it gives a notice (see The channel).
 
-**The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer. A stuck unit, left out by a failure that its marker keeps later runs from repeating, is listed there too and notifies the maintainer. That is a notice, not an escalation: it holds nothing, as the unit is already out, and the factory needs no decision to go on.
+**What happens to the item.** A supply chain item is held out of the release, and a marker keeps it from being redone while its inputs are unchanged. A permissions item stops every push in the run. A review item stays in the release, and the release PR's body opens with the reasons under "Needs review". Work the agent's budget keeps it from is put off to the next run, without a marker, and nothing is held. In every case, the rest of the work goes on.
 
-**Resolving an item.** Only the maintainer resolves an escalation, outside the factory: by a change to the subject or its policy, to this repository's configuration, or to the fork's settings. The factory picks up the changed inputs on its next run. It never resolves an escalation itself.
+**The channel.** The run's record and report list the items in "Needs the maintainer", and the release PR names the held ones. The status issue on the subject, designed in the `factory-visibility` change, carries the list to the maintainer. A stuck unit, left out by a failure that its marker keeps later runs from repeating, is listed there too and notifies the maintainer. That is a notice, not an escalation: it holds nothing, as the unit is already out, and the factory needs no decision to go on. Work that waits for the agent's budget is a notice too, one per run for all of it: the next run tries again, and the maintainer wants to know all the same.
 
-**The spending limits** are $5 of agent cost per prepare run, and at most $1.50 per agent step within it. A step's budget is the smaller of $1.50 and what is left of the run's cap, and a step starts only when at least $0.50 is left. Once no step can start, the factory starts no further agent work in that run and escalates the units that needed it. A step of $1.50 keeps one unit from spending the whole run's cap, and leaves room for at least three full steps.
+**Resolving an item.** Only the maintainer resolves an escalation, outside the factory: by a change to the subject or its policy, to this repository's configuration, or to the fork's settings. The factory picks up the changed inputs on its next run. A held unit's marker doesn't see a changed allowlist, so it also needs its branch `sdlc/<unit>` on the fork deleted, or a new commit on `main`. The factory never resolves an escalation itself.
+
+**The spending limits** are $5 of agent cost per prepare run, and at most $1.50 per agent step within it. A step's budget is the smaller of $1.50 and what is left of the run's cap, and a step starts only when at least $0.50 is left. Once no step can start, the factory starts no further agent work in that run, defers the work that needed it and tells the maintainer. A step of $1.50 keeps one unit from spending the whole run's cap, and leaves room for at least three full steps.
 
 **Decisions about the factory itself** follow the same categories. When a design needs a new tool, host, toolchain download or permission, that item is put to the maintainer as an open question with options and a recommendation, and the factory decides the rest of the design.
 

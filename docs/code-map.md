@@ -7,7 +7,7 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `cli` — the commands. `subject` — resolve a ref, check out a commit, run git (`commit_as` for every commit a prepare run makes, `git_blob` for a file's bytes).
 - `renovate`, `native`, `osv`, `govulncheck`, `dependabot`, `lifecycle`, `coverage`, `consistency` — the sources an inventory and its candidates come from.
 - `policy` — the subject's update policy. `selection` — which units to prepare, why and to which versions; `pseudo`, `gover`, `gomodver`, `scope` help it.
-- `record`, `report`, `outputs` — the scan record (its one schema, `schemas/scan-record.json`, and the checks a schema can't express), its report and the run directory.
+- `record`, `report`, `outputs` — the scan record (its one schema, `schemas/scan-record.json`, and the checks a schema can't express), its report (also how the need issues name and escape a value) and the run directory.
 
 ## Prepare: `sdlc prepare`
 
@@ -26,8 +26,9 @@ The modules of `src/sdlc`, by the stage of the pipeline that uses them. Each mod
 - `prepare/integration_repair` — one repair of a failed integration.
 - `search` — the search for the unit that breaks CI, and its stages.
 - `release` — the release PR. `closed` — respect a PR the maintainer closed.
-- `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record (its escalations, the release PR's CI awaiting approval, the stuck units, and what waits for the agent's budget), and when the issue on the fork about each is opened, left open or closed. `need_issue_text` — what such an issue says: its title, its body with the tables, and a need's line in the status issue. `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
-- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's), and its report. `prepare_record` — the record's one validator, `validate_prepare_record`, of `schemas/prepare-record.json`: the checks a schema can't express, and what the builder shares with it (the diff policy, CI states, step order, `added_modules`, `agent_steps`).
+- `status_issue` — the status issue on the subject: rendering it from the record, and keeping it and the need issues current (`keep`, which `Records.finish` calls once, after the last pass). `need_issues` — the needs of a record (its escalations, the release PR's CI awaiting approval, the stuck units, and what waits for the agent's budget), and when the issue on the fork about each is opened, left open or closed. `need_issue_text` — what such an issue says: its title, its body with the tables, and a need's line in the status issue, with what else it takes from the run (`Background`). `issues` — the machine account's own issues: listing them, who closed one, opening and editing.
+- `prepare/records`, `prepare_report` — the prepare record a run writes (`records.write` validates and writes it, `records.Records` each pass's of a followed run and the run's, and the attempts of earlier passes), and its report. `prepare_record` — the record's one validator, `validate_prepare_record`, of `schemas/prepare-record.json`: the checks a schema can't express, and what the builder shares with it (the diff policy, CI states, step order, `added_modules`, `agent_steps`).
+- `scripts/ci/write-run-summary.py` (outside `src/sdlc`) — the reports and agent logs on the run's page, run by `factory.yml`.
 
 ## For X, read Y
 

@@ -37,7 +37,7 @@ It runs as a daily workflow in this repository, on GitHub Actions ([ADR-0005](do
 ## Decisions so far
 
 - **Deterministic code decides and checks; an agent may do the work** ([ADR-0002](docs/adr/ADR-0002-deterministic-decisions-agent-work.md)). Deterministic tools try every update first. Breaking updates they can't make, and repairs, go to a coding agent, not to a single structured LLM call. Every result passes the same deterministic check, whoever made it.
-- **The maintainer is involved only for four categories** ([ADR-0003](docs/adr/ADR-0003-escalation-policy.md)): new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending above $5 per run. Code raises these escalations from what a run observed; the factory decides everything else and records why.
+- **The maintainer is involved only for four categories** ([ADR-0003](docs/adr/ADR-0003-escalation-policy.md)): new tools and supply chain, permissions and tokens, breaking or functional changes, and agent spending, capped at $5 per run. Code raises these escalations from what a run observed; the factory decides everything else and records why. Work that the spending cap puts off raises a notice, not an escalation.
 - **The first slice scans a whole revision,** not individual Dependabot PRs.
 - **The update policy stays with the code.** No cross-tool standard exists, so it uses Renovate's config format in the subject repository (`.github/renovate.json5`). Until the maintainer merges one, a trial policy kept here stands in for it.
 - **Dependabot's version-update PRs are retired once slice 2 runs.** Slice 1 showed that the scan finds what they propose, so the scan no longer compares with them. Dependabot alerts stay as a second source for vulnerabilities.

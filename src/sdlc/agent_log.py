@@ -15,8 +15,10 @@ before. The sandbox hands each line, redacted, to an `AgentLog`, which:
 
 The log holds the agent's untrusted text and the subject's files and CI output. Nothing reads it
 back: the record, the report, commits, PRs and the status issue take nothing from it, and the
-counts decide nothing (ADR-0002). Redaction catches whole token values only, also with escapes
-or invisible characters between their characters, so the log must never be published.
+counts decide nothing (ADR-0002). The hosted run publishes the log in its artifact and on its
+page (ADR-0005), after a search for the tokens' literal values. Redaction and that search can't
+recognise a disguised value, such as an encoded or split one, so don't publish the log of a
+local run.
 """
 
 import hashlib
