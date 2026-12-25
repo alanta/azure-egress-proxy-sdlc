@@ -90,6 +90,8 @@ FAILED_ATTEMPTS = {
     REFUSED: ("apply_failed", "what the agent left was refused, or it changed nothing"),
     CHECK_FAILED: ("check_failed", "the agent's change failed its check"),
 }
+# The `stopped.detail` of a refused attempt that left nothing to refuse.
+CHANGED_NOTHING = "the agent changed nothing"
 
 
 def canonical_targets(targets: list[dict[str, Any]]) -> str:
@@ -220,10 +222,11 @@ def _raise_problems(
         problems.append(f"{where}: the {directive} directive of {file!r} is listed twice")
     seen.add((file, directive))
     old, new = raised["from"], raised["to"]
-    keys = {v: gover.directive_key(directive, v) for v in (old, new) if v is not None}
-    if any(k is None for k in keys.values()):
+    keys = [gover.directive_key(directive, v) for v in (old, new) if v is not None]
+    known = [k for k in keys if k is not None]
+    if len(known) < len(keys):
         problems.append(f"{where}: not a {directive} directive's version in Go's order")
-    elif old is not None and new is not None and not keys[old] < keys[new]:
+    elif old is not None and new is not None and not known[0] < known[1]:
         problems.append(f"{where}: {old!r} to {new!r} isn't a raise")
     return problems
 

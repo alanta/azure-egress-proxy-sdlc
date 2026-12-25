@@ -17,8 +17,8 @@ the number. No free text of the record (a detail, reason, evidence or error), no
 path, and nothing of the scan record beyond the scanned commit reaches it.
 
 Each need in it links its issue on the fork (`need_issues`). The status issue is found, or
-opened, first, so that a need issue can link it; then the need issues are kept, and the status
-issue's body is written with their links.
+opened, first; then the need issues are kept, and the status issue's body is written with their
+links.
 """
 
 from dataclasses import dataclass
@@ -123,8 +123,7 @@ def keep(
         status = _find(record, token, send)
     except Exception as error:
         status = issues.not_kept(error, hide)
-    number = status.number if isinstance(status, _Status) else None
-    needs = need_issues.keep(record, number, background, token, send, hide)
+    needs = need_issues.keep(record, background, token, send, hide)
     if isinstance(status, _Status):
         try:
             status = _write(record, status, needs["needs"], token, send)

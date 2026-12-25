@@ -15,7 +15,7 @@ from typing import Any
 
 from sdlc import branch, closed, deliver, integration_branch, prepare_report, report
 from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, canonical_targets
-from sdlc.report import count, text
+from sdlc.report import count, package, text
 from sdlc.subject import COMMIT, SubjectError, _git, github_url
 
 # The title starts with a gitmoji, as the subject's history does. It never says "needs review":
@@ -25,11 +25,6 @@ TITLE_MARK = "\u2b06\ufe0f "
 _UNSAFE = re.compile(r"[^A-Za-z0-9._/@:+-]")
 NAME_LIMIT = 80
 TITLE_LIMIT = 200
-# The scan names a declaration `<manager>:<file>:<name>`; a second one of a name in a file is
-# `<name>#<n>`.
-_REPEAT = re.compile(r"#[0-9]+$")
-# A go.mod's `go` directive.
-_GO_DIRECTIVE = re.compile(r"^gomod:[^:]+:go$")
 
 
 def released(record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -42,16 +37,6 @@ def released(record: dict[str, Any]) -> list[dict[str, Any]]:
 def _repaired(record: dict[str, Any]) -> bool:
     """Whether the integration's repair, an agent's change, is on the tip."""
     return record["integration"].get("repair", {}).get("state") == "passed"
-
-
-def package(dependency: str, entries: dict[str, dict[str, Any]]) -> str:
-    """A target's package as a title names it: its scan name without the file, the Go
-    directive as `Go`."""
-    if _GO_DIRECTIVE.match(dependency):
-        return "Go"
-    entry = entries.get(dependency)
-    name = entry["name"] if entry else dependency.split(":", 2)[-1]
-    return _REPEAT.sub("", name)
 
 
 def _safe(value: str) -> str:
@@ -338,7 +323,7 @@ def deliver_release(
         return _failed(f"{BRANCH} wasn't pushed: {error}", run, pr)
     pr_title, pr_body = title(record, run.scan), body(record, run.scan)
     try:
-        if found is None:
+        if found is None or pr is None:
             pr = _open(run, pr_title, pr_body)
             return {"action": "opened", "pr": pr, "head": tip}
         if (

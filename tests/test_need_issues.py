@@ -3,8 +3,11 @@ GitHub's issues API in test_status_issue."""
 
 import json
 import re
+from textwrap import dedent
 
 import pytest
+from test_deliver import TOKEN as FORK_TOKEN
+from test_deliver import FakeGitHub, verified
 from test_status_issue import (
     ACCOUNT,
     API,
@@ -18,9 +21,9 @@ from test_status_issue import (
     without_needs,
 )
 
-from sdlc import need_issues, status_issue
+from sdlc import fork_guard, need_issues, status_issue
 from sdlc.dependabot import Response
-from sdlc.prepare_record import validate_prepare_record
+from sdlc.prepare_record import AGENT_ERROR, CHANGED_NOTHING, validate_prepare_record
 
 
 @pytest.fixture
@@ -51,8 +54,18 @@ REVIEW = {"category": "review", "reason": "r", "evidence": ["e"], "holds": "noth
 
 @pytest.fixture
 def one_need(calm):
-    calm["escalations"] = [HELD | {"concerns": {"unit": "go-proxy"}}]
-    return calm
+    return holding(calm, "go-proxy")
+
+
+def holding(calm, name):
+    """The record with one unit `name`, which this run held for a refused host."""
+    target = {"dependency": "gomod:proxy/go.mod:go", "current": "1.25.14", "version": "1.27.5"}
+    unit = {"name": name, "outcome": "held", "targets": [target], "steps": []}
+    unit["stopped"] = {"detail": "The proxy refused evil.example.org"}
+    unit["marker"] = {"state": "pushed", "outcome": "held", "repair": False}
+    escalation = HELD | {"concerns": {"unit": name}, "evidence": ["refused evil.example.org"]}
+    others = [u for u in calm["units"] if u["name"] != name]
+    return calm | {"units": [*others, unit], "escalations": [escalation]}
 
 
 def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
@@ -66,13 +79,12 @@ def test_a_new_need_opens_an_issue_that_mentions_only_the_maintainer(one_need):
     [(method, _, issue)] = github.writes(FORK)
     assert issue is not None
     assert method == "POST"
-    assert issue["title"] == "Needs you: supply chain, go-proxy"
+    assert issue["title"] == (
+        "An update for azure-egress-proxy is held over a blocked internet address (go-proxy)"
+    )
     assert issue["body"].startswith(f"<!-- sdlc-need: supply_chain {key} -->\n@alanta, ")
     assert re.findall(r"@[\w-]+", issue["body"]) == ["@alanta"]
-    assert REFUSED in issue["body"]
-    # On the first run, the status issue is opened first, so the need links it, and then gets
-    # the need's link.
-    assert f"https://github.com/{SUBJECT}/issues/1" in issue["body"]
+    # The status issue, opened in the same run, gets the need's link.
     assert kept["status_issue"] == {"state": "opened", "issue": 1}
     status_body = github.issues[SUBJECT][1]["body"]
     assert f"(https://github.com/{FORK}/issues/1)" in status_body
@@ -175,26 +187,27 @@ def test_a_write_that_fails_records_the_needs_done_so_far(one_need):
     assert valid(kept)
 
 
-def test_a_name_in_a_need_is_neutralised(calm):
-    need = need_issues.Need("supply_chain", {"unit": "x @someone #12 --> y"})
-    title = need_issues.title(need, BACKGROUND)
-    body = need_issues.body(need, SUBJECT, 3, BACKGROUND)
+@pytest.mark.parametrize("marker", [{}, {"state": "found"}])
+def test_a_name_in_a_need_is_neutralised(calm, marker):
+    record = holding(calm, "x @someone #12 --> [y](z) y")
+    record["units"][-1]["marker"] |= marker
+    [need] = need_issues.needs_of(record)
+    title = need_issues.title(need, record, BACKGROUND)
+    body = need_issues.body(need, record, BACKGROUND)
     assert "@" not in title and "#" not in title
     assert re.findall(r"@[\w-]+", body) == ["@alanta"]
-    assert "#12" not in body and "-->" not in body.split("\n", 1)[1]
-    setting = need_issues.Need("permissions", {"setting": "workflow .github/workflows/x.yml"})
-    title = need_issues.title(setting, BACKGROUND)
-    assert title == "Needs you: permissions, a workflow on the fork"
-    assert ".github" not in need_issues.body(setting, SUBJECT, None, BACKGROUND)
+    assert "#12" not in body and "-->" not in body.split("\n", 1)[1] and "[y](z)" not in body
 
 
-def test_an_escalations_reason_and_evidence_never_reach_a_need_issue(one_need):
-    one_need["escalations"][0] |= {"reason": "free text reason", "evidence": ["free evidence"]}
+def test_the_refused_host_and_an_escalations_words_never_reach_a_need_issue(one_need):
+    one_need["escalations"][0]["reason"] = "free text reason"
+    one_need["units"][-1]["steps"] = [{"kind": "agent", "refused_hosts": ["evil.example.org"]}]
     github = FakeIssues()
     status_issue.keep(one_need, BACKGROUND, TOKEN, send=github)
     [(_, _, issue)] = github.writes(FORK)
     assert issue is not None
-    assert "free" not in issue["title"] + issue["body"]
+    for hidden in ("free text", "evil", "example.org"):
+        assert hidden not in issue["title"] + issue["body"]
 
 
 def test_the_same_need_has_the_same_key(record):
@@ -210,9 +223,6 @@ def test_ci_awaiting_approval_is_a_need(calm):
     calm["release_pr"]["ci"] = ci
     [need] = need_issues.needs_of(calm)
     assert (need.category, need.concerns) == ("approval", {"pr": 151})
-    title = need_issues.title(need, BACKGROUND)
-    assert title == "Needs you: approval of CI on the release PR, PR 151"
-    assert "Approve and run" in need_issues.body(need, SUBJECT, None, BACKGROUND)
     ci["state"] = "failed"
     assert need_issues.needs_of(calm) == []
 
@@ -296,9 +306,9 @@ def test_an_answer_that_doesnt_say_the_issue_is_closed_writes_nothing(one_need):
     assert kept["needs"]["state"] == "not_done" and github.writes(FORK) == []
 
 
-def test_a_title_keeps_a_modules_slashes():
+def test_a_title_keeps_a_modules_slashes(calm):
     need = need_issues.Need("supply_chain", {"unit": "go-golang.org/x/net"})
-    assert need_issues.title(need, BACKGROUND) == "Needs you: supply chain, go-golang.org/x/net"
+    assert need_issues.title(need, calm, BACKGROUND).endswith(" (go-golang.org/x/net)")
 
 
 def test_a_review_escalation_opens_no_need_issue(calm):
@@ -317,11 +327,10 @@ def test_a_review_escalation_opens_no_need_issue(calm):
     [
         ("supply_chain", {"unit": "go-proxy"}, "unit"),
         ("permissions", {"setting": "Actions permissions"}, "pushes"),
-        ("spending", {"unit": "go-proxy"}, "unit"),
-        ("spending", {"unit": "integration"}, "unit"),
     ],
 )
-def test_each_blocking_escalation_opens_one_need_issue(calm, category, concerns, holds):
+def test_each_blocking_escalation_opens_one_need_issue(one_need, category, concerns, holds):
+    calm = one_need
     escalation = {"category": category, "concerns": concerns, "holds": holds}
     calm["escalations"] = [escalation | {"reason": "r", "evidence": ["e"]}]
     github = FakeIssues()
@@ -367,14 +376,6 @@ def test_an_open_review_issue_of_a_deferred_unit_is_closed(calm):
     assert [(n["action"], n["issue"]) for n in kept["needs"]["needs"]] == [("closed", stale)]
 
 
-def test_a_spending_need_on_the_integrations_repair_says_what_is_held():
-    need = need_issues.Need("spending", {"unit": "integration"})
-    assert need_issues.title(need, BACKGROUND) == "Needs you: spending, integration"
-    body = need_issues.body(need, SUBJECT, None, BACKGROUND)
-    assert "Spending: the agent's work on integration is held for spending" in body
-    assert "The unit" not in body and "spending cap is reached" in body
-
-
 # Stuck units (applier-first, design decision 6)
 
 PUSHED = {"state": "pushed", "outcome": "apply_failed", "repair": False}
@@ -386,7 +387,7 @@ TARGET = {"dependency": "Aspire.AppHost.Sdk", "current": "9.0.0", "version": "13
 def with_unit(calm, outcome, marker=None, version="13.6.5"):
     """The record with `nuget-root` as its only unit."""
     unit = {"name": "nuget-root", "outcome": outcome, "targets": [TARGET | {"version": version}]}
-    unit["stopped"] = {"detail": "free text of a stopped detail"}
+    unit |= {"stopped": {"detail": "free text of a stopped detail"}, "steps": []}
     return calm | {"units": [unit | ({"marker": marker} if marker else {})]}
 
 
@@ -405,15 +406,13 @@ def stuck(calm):
     return github
 
 
-def test_a_failed_attempt_opens_one_issue_that_names_the_stuck_unit(stuck):
+def test_a_failed_attempt_opens_one_issue_about_the_stuck_unit(stuck):
     [(method, _, issue)] = stuck.writes(FORK)
     assert issue is not None
-    assert method == "POST" and issue["title"] == "Needs you: stuck, nuget-root"
+    assert method == "POST"
+    assert issue["title"] == "An update for azure-egress-proxy is stuck (nuget-root)"
     assert re.findall(r"@[\w-]+", issue["body"]) == ["@alanta"]
-    assert "Stuck: the attempt at nuget-root failed" in issue["body"]
-    assert "delete the unit's branch `sdlc/<unit>` on the fork" in issue["body"]
-    for hidden in ("free text", "Aspire", "9.0.0", "13.6.5"):
-        assert hidden not in issue["title"] + issue["body"]
+    assert "free text" not in issue["title"] + issue["body"]
     status = stuck.issues[SUBJECT][1]["body"]
     assert "- Stuck: the attempt at nuget-root failed" in status
     assert f"(https://github.com/{FORK}/issues/1)" in status
@@ -563,3 +562,446 @@ def test_a_run_without_one_of_githubs_variables_has_no_page(name):
 )
 def test_a_run_whose_address_isnt_a_runs_has_no_page(changed):
     assert need_issues.run_url(ON_ACTIONS | changed) is None
+
+
+# What an issue says (actionable-needs, design, "The issues"). The texts below are the design's,
+# to which the maintainer agreed. A table's delimiter row and empty cells are as `report.table`
+# writes them.
+
+FACTORY = "https://github.com/alanta/azure-egress-proxy-sdlc"
+RUN = f"{FACTORY}/actions/runs/51049905377"
+LOCK = "locked:src/AppHost/packages.lock.json:"
+NUGET = {  # package: from, to, advisories
+    "Aspire.Dashboard.Sdk.linux-x64": ("13.5.4", "13.6.5", ["GHSA-4g86-54fm-h9h8"]),
+    "Aspire.Hosting": ("13.5.4", "13.6.5", ["GHSA-f7vh-h5g3-7jrh"]),
+    "Aspire.Hosting.AppHost": ("13.5.4", "13.6.5", ["GHSA-f7vh-h5g3-7jrh"]),
+    "MessagePack": ("2.5.302", "2.5.303", ["GHSA-qhrr-8q5h-9q3h"]),
+    "YamlDotNet": ("16.3.0", "18.1.2", ["GHSA-r5w3-c3gf-w53h"]),
+    "Microsoft.Bcl.Cryptography": ("10.0.2", "10.0.16", ["GHSA-jhxf-6qff-p2jg"]),
+}
+
+
+def go(*numbers):
+    return [f"GO-2026-{n}" for n in numbers]
+
+
+GO_PROXY = {
+    "docker.io/library/golang": ("1.25-alpine", "1.27-alpine", []),
+    "go": ("1.25", "1.27", []),
+    "Go": ("1.25.14", "1.27.5", go(6599, 6600, 6603, 6610, 6611, *range(6620, 6635))),
+    "github.com/klauspost/compress": ("v1.19.2", "v1.20.2", go(6865)),
+    "golang.org/x/crypto": (
+        "v0.55.0",
+        "v0.58.1-0.20261009181718-2f1f834330b2",
+        go(5932, 6354, 6355),
+    ),
+    "golang.org/x/net": (
+        "v0.58.0",
+        "v0.64.0",
+        go(6603, 6610, 6611, *range(6620, 6624), 6640, 6641),
+    ),
+}
+
+
+def a_unit(name, packages, marker, detail="free text", steps=(), files=(LOCK,)):
+    """A unit's entry in the record that updates each package in each of the files."""
+    targets = [
+        {"dependency": f"{file}{package}", "current": current, "version": to}
+        for file in files
+        for package, (current, to, _) in packages.items()
+    ]
+    outcome = {"found": "already_attempted"}.get(marker["state"], marker["outcome"])
+    unit = {"name": name, "outcome": outcome, "targets": targets, "marker": marker}
+    return unit | {"stopped": {"detail": detail}, "steps": list(steps)}
+
+
+def a_run(calm, unit, packages, *, attempts=None, run_url: str | None = RUN):
+    """The record with only `unit`, and the background of a run that scanned its packages."""
+    ids = [(t["dependency"], t["dependency"].split(":", 2)[2]) for t in unit["targets"]]
+    advisories = [
+        {"advisory": advisory, "dependency": dependency}
+        for dependency, name in ids
+        for advisory in packages[name][2]
+    ]
+    evidence = {"advisories": advisories} if advisories else {}
+    scan = {
+        "inventory": [{"id": dependency, "name": name} for dependency, name in ids],
+        "selection": {"units": [{"name": unit["name"], "evidence": evidence}]},
+    }
+    escalations = []
+    if unit["marker"]["outcome"] == "held":
+        unit["outcome"] = "held"
+        escalations = [HELD | {"concerns": {"unit": unit["name"]}}]
+    record = calm | {"units": [unit], "escalations": escalations}
+    return record, need_issues.Background(scan, attempts or {}, run_url)
+
+
+def said(record, background):
+    """The title and body of the record's one need."""
+    [need] = need_issues.needs_of(record)
+    title = need_issues.title(need, record, background)
+    body = need_issues.body(need, record, background)
+    # Outside the marker, the links' addresses and the table, as the requirement counts.
+    words = "\n".join(line for line in body.split("\n")[1:] if not line.startswith("|"))
+    limit = 125 if "An earlier run" in body or "on the machine it ran on" in body else 100
+    counted = [w for w in re.sub(r"\]\([^)]*\)", "]", words).split() if re.search(r"\w", w)]
+    assert len(counted) <= limit
+    assert re.findall(r"@[\w-]+", title + body) == ["@alanta"]
+    return title, body
+
+
+def rows(body):
+    """The cells of the table, its head included and its delimiter row left out."""
+    lines = [line for line in body.split("\n") if line.startswith("|")]
+    return [
+        [c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]] for line in (lines[0], *lines[2:])
+    ]
+
+
+def why(body):
+    [line] = [line for line in body.split("\n") if line.startswith("**Why:**")]
+    return line.removeprefix("**Why:** ")
+
+
+def nuget_root(marker=PUSHED, **unit):
+    return a_unit("nuget-root", NUGET, marker, **unit)
+
+
+HERE = f"[See what happened]({RUN}) or [download all files]({RUN}#artifacts)."
+EARLIER = (
+    "An earlier run found this and its details aren't known here; look in [the factory's runs]"
+    f"({FACTORY}/actions/workflows/factory.yml) around the date of the latest commit on "
+    "[the branch](https://github.com/alanta-factory/azure-egress-proxy/commits/sdlc/nuget-root)."
+)
+ELSEWHERE = "The run wasn't on GitHub Actions, so its report is only on the machine it ran on."
+
+
+def test_the_stuck_issue_is_the_designs(calm):
+    unit = nuget_root(detail=CHANGED_NOTHING)
+    # Microsoft.Bcl.Cryptography is in two lock files, as in run 51049905377.
+    [crypto] = [t for t in unit["targets"] if "Microsoft" in t["dependency"]]
+    crypto["dependency"] = "locked:src/ControlPlane/packages.lock.json:Microsoft.Bcl.Cryptography"
+    other = "locked:src/ControlPlane.Tests/packages.lock.json:Microsoft.Bcl.Cryptography"
+    unit["targets"].append(crypto | {"dependency": other})
+    title, body = said(*a_run(calm, unit, NUGET))
+    assert title == "5 security fixes for azure-egress-proxy are stuck (nuget-root)"
+    assert body == dedent("""\
+        <!-- sdlc-need: stuck bda9e705797b09ec7c39e557c36b36949ef3c4a44ef3b4c609799805566779a9 -->
+        @alanta, the factory couldn't deliver this update, so `main` still has these versions:
+
+        | Package | On `main` | Update to | Security advisories |
+        |---|---|---|---|
+        | Aspire.Dashboard.Sdk.linux-x64 | 13.5.4 | 13.6.5 | [GHSA-4g86-54fm-h9h8](https://osv.dev/vulnerability/GHSA-4g86-54fm-h9h8) |
+        | Aspire.Hosting | 13.5.4 | 13.6.5 | [GHSA-f7vh-h5g3-7jrh](https://osv.dev/vulnerability/GHSA-f7vh-h5g3-7jrh) |
+        | Aspire.Hosting.AppHost | 13.5.4 | 13.6.5 | [GHSA-f7vh-h5g3-7jrh](https://osv.dev/vulnerability/GHSA-f7vh-h5g3-7jrh) |
+        | MessagePack | 2.5.302 | 2.5.303 | [GHSA-qhrr-8q5h-9q3h](https://osv.dev/vulnerability/GHSA-qhrr-8q5h-9q3h) |
+        | Microsoft.Bcl.Cryptography | 10.0.2 | 10.0.16 | [GHSA-jhxf-6qff-p2jg](https://osv.dev/vulnerability/GHSA-jhxf-6qff-p2jg) |
+        | YamlDotNet | 16.3.0 | 18.1.2 | [GHSA-r5w3-c3gf-w53h](https://osv.dev/vulnerability/GHSA-r5w3-c3gf-w53h) |
+
+        **Why:** the agent changed nothing. [See what happened](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377) or [download all files](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377#artifacts).
+
+        **Your options**
+
+        - **Fix it yourself** in a PR. The first run after `main` has the new versions closes this issue.
+        - **Retry:** delete [the branch that marks the failure](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fnuget-root), then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
+        - **Ignore it:** close this issue. You won't be told again that these versions are stuck.
+        """)  # noqa: E501
+
+
+def test_the_supply_chain_issue_is_the_designs(calm):
+    marker = {"state": "pushed", "outcome": "held", "repair": False, "category": "supply_chain"}
+    record, background = a_run(calm, a_unit("go-proxy", GO_PROXY, marker), GO_PROXY)
+    title, body = said(record, background)
+    assert title == (
+        "26 security fixes for azure-egress-proxy are held over a blocked internet address "
+        "(go-proxy)"
+    )
+    assert body == dedent("""\
+        <!-- sdlc-need: supply_chain 1416805d040ebf4cacd866fdb41e6d360fb81a6779bdeb36b54892bf1166b7ae -->
+        @alanta, the factory holds this update for you, so `main` still has these versions:
+
+        | Package | On `main` | Update to | Security advisories |
+        |---|---|---|---|
+        | github.com/klauspost/compress | v1.19.2 | v1.20.2 | [GO-2026-6865](https://osv.dev/vulnerability/GO-2026-6865) |
+        | Go | 1.25.14 | 1.27.5 | [GO-2026-6599](https://osv.dev/vulnerability/GO-2026-6599), [GO-2026-6600](https://osv.dev/vulnerability/GO-2026-6600), [GO-2026-6603](https://osv.dev/vulnerability/GO-2026-6603) and 17 more |
+        | golang.org/x/crypto | v0.55.0 | v0.58.1-0.20261009181718-2f1f834330b2 | [GO-2026-5932](https://osv.dev/vulnerability/GO-2026-5932), [GO-2026-6354](https://osv.dev/vulnerability/GO-2026-6354), [GO-2026-6355](https://osv.dev/vulnerability/GO-2026-6355) |
+        | golang.org/x/net | v0.58.0 | v0.64.0 | [GO-2026-6603](https://osv.dev/vulnerability/GO-2026-6603), [GO-2026-6610](https://osv.dev/vulnerability/GO-2026-6610), [GO-2026-6611](https://osv.dev/vulnerability/GO-2026-6611) and 6 more |
+        | docker.io/library/golang | 1.25-alpine | 1.27-alpine |  |
+        | go | 1.25 | 1.27 |  |
+
+        **Why:** the agent or a build asked for an internet address that isn't allowed. [See which one](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377) or [download all files](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377#artifacts).
+
+        **Your options**
+
+        - **Allow it:** add it to [the allowlist](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/containers/proxy/allowlist) in a PR, merge that, then retry. Merging alone doesn't release the update.
+        - **Retry:** delete [the branch that marks the hold](https://github.com/alanta-factory/azure-egress-proxy/branches/all?query=sdlc%2Fgo-proxy), then [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml).
+        - **Fix it yourself** in a PR. The first run after `main` has the new versions closes this issue.
+        - **Ignore it:** close this issue. Later blocked addresses for go-proxy are silenced too.
+        """)  # noqa: E501
+
+
+def permissions(calm, setting, run_url: str | None = RUN):
+    escalation = {"category": "permissions", "concerns": {"setting": setting}, "holds": "pushes"}
+    record = calm | {"escalations": [escalation | {"reason": "r", "evidence": ["free text"]}]}
+    return said(record, need_issues.Background(BACKGROUND.scan, {}, run_url))
+
+
+def test_the_permissions_issue_is_the_designs(calm):
+    title, body = permissions(calm, "SHA pinning")
+    assert title == "The factory can't deliver updates for azure-egress-proxy: check SHA pinning"
+    assert body == dedent("""\
+        <!-- sdlc-need: permissions ae8ad21432053da4c1591cd1951c454919df53b1c42dfc17ccc4a00505637fbb -->
+        @alanta, the factory delivers no updates, security fixes included, until a setting of [its fork](https://github.com/alanta-factory/azure-egress-proxy) is in order.
+
+        **SHA pinning:** GitHub Actions must require that actions are pinned to a full-length commit SHA.
+
+        **Why:** the setting is wrong, or the factory couldn't read it. [See which](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377) or [download all files](https://github.com/alanta/azure-egress-proxy-sdlc/actions/runs/51049905377#artifacts).
+
+        **Your options**
+
+        - **Fix it:** sign in as alanta-factory and change [the setting](https://github.com/alanta-factory/azure-egress-proxy/settings/actions), or follow [the guide](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/docs/running-a-prepare.md#the-fork-guard). The next [run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) closes this issue.
+        - **Ignore it:** close this issue. The factory stays blocked, and you're never told about this setting again, not even if it breaks after a fix.
+        """)  # noqa: E501
+
+
+def test_the_approval_issue_is_the_designs(calm):
+    pr = {"number": 158, "url": f"https://github.com/{SUBJECT}/pull/158"}
+    ci = {"state": "pending", "awaiting_approval": True}
+    record = calm | {"release_pr": {"action": "kept", "pr": pr, "ci": ci}}
+    title, body = said(record, need_issues.Background(BACKGROUND.scan, {}, RUN))
+    assert title == "Release PR 158 for azure-egress-proxy waits for you to approve its CI"
+    assert body == dedent("""\
+        <!-- sdlc-need: approval b1fbc6bb0a74ffc5e2885181b8bc465a0bc82c8edbdd6fd21b86c850346a8dbd -->
+        @alanta, [release PR 158](https://github.com/alanta/azure-egress-proxy/pull/158) is ready for you, but its CI doesn't run until you approve it. The PR lists its updates.
+
+        **Why:** the PR comes from the factory's fork, and GitHub can hold the CI of such a PR.
+
+        **Your options**
+
+        - **Approve it:** check [the changed files](https://github.com/alanta/azure-egress-proxy/pull/158/files), above all `.github/workflows`, then approve the workflows at the bottom of [the PR](https://github.com/alanta/azure-egress-proxy/pull/158).
+        - **Turn it down:** close the PR. The factory opens no new one until its updates change.
+        - **Ignore it:** close this issue. You won't be told again that this PR waits for approval.
+        """)  # noqa: E501
+
+
+def agent_step(failed, role="apply"):
+    return {"kind": "agent", "role": role, "failed": failed}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "unit", "reason"),
+    [
+        (
+            "apply_failed",
+            {"detail": CHANGED_NOTHING, "steps": [agent_step("refused")]},
+            "the agent changed nothing.",
+        ),
+        (
+            "apply_failed",
+            {"steps": [agent_step(AGENT_ERROR)]},
+            "the agent reached its limit of turns, money or time.",
+        ),
+        (
+            "apply_failed",
+            {"steps": [agent_step("refused")]},
+            "the factory couldn't accept what the agent left.",
+        ),
+        ("apply_failed", {}, "the agent didn't make the update."),
+        (
+            "check_failed",
+            {"steps": [agent_step("check_failed")]},
+            "the update didn't pass the factory's check of what it may change.",
+        ),
+        (
+            "verify_failed",
+            {"steps": [{"kind": "applier"}]},
+            "the project didn't build or pass its checks with the update.",
+        ),
+        # The refused repair may have changed nothing, so the issue doesn't say it left something.
+        (
+            "verify_failed",
+            {"steps": [{"kind": "applier"}, agent_step("refused", "repair")]},
+            "the project didn't build or pass its checks with the update.",
+        ),
+        (
+            "verify_failed",
+            {"steps": [{"kind": "applier"}, agent_step(AGENT_ERROR, "repair")]},
+            "the agent reached its limit of turns, money or time.",
+        ),
+        ("ci_failed", {}, "the project's CI fails with the update and passes without it."),
+    ],
+)
+def test_each_reason_of_this_runs_attempt(calm, outcome, unit, reason):
+    failed = nuget_root(PUSHED | {"outcome": outcome}, **unit)
+    assert why(said(*a_run(calm, failed, NUGET))[1]) == f"{reason} {HERE}"
+
+
+@pytest.mark.parametrize("outcome", need_issues.REASONS)
+def test_an_earlier_runs_failure_says_only_what_its_marker_remembers(calm, outcome):
+    # What the last pass says of the unit isn't the earlier run's, so it isn't read.
+    steps = [agent_step(AGENT_ERROR)]
+    found = nuget_root(FOUND | {"outcome": outcome}, detail=CHANGED_NOTHING, steps=steps)
+    _, body = said(*a_run(calm, found, NUGET))
+    assert why(body) == f"{need_issues.REASONS[outcome]} {EARLIER}"
+    assert RUN not in body
+
+
+def test_a_followed_run_gives_its_first_passs_reason(calm):
+    attempts = {"nuget-root": nuget_root(detail=CHANGED_NOTHING)}
+    _, body = said(*a_run(calm, nuget_root(FOUND), NUGET, attempts=attempts))
+    assert why(body) == f"the agent changed nothing. {HERE}"
+
+
+def test_the_last_passs_own_attempt_is_used_before_a_kept_one(calm):
+    attempts = {"nuget-root": nuget_root(detail=CHANGED_NOTHING)}
+    own = nuget_root(PUSHED | {"outcome": "verify_failed"})
+    _, body = said(*a_run(calm, own, NUGET, attempts=attempts))
+    assert why(body).startswith("the project didn't build")
+
+
+def test_a_run_on_a_laptop_says_where_its_report_is(calm):
+    _, body = said(*a_run(calm, nuget_root(detail=CHANGED_NOTHING), NUGET, run_url=None))
+    assert why(body) == f"the agent changed nothing. {ELSEWHERE}"
+    _, body = permissions(calm, "SHA pinning", run_url=None)
+    assert why(body) == f"the setting is wrong, or the factory couldn't read it. {ELSEWHERE}"
+
+
+def test_an_earlier_runs_hold_links_the_branch_and_not_this_run(calm):
+    marker = {"state": "found", "outcome": "held", "repair": False, "category": "supply_chain"}
+    _, body = said(*a_run(calm, nuget_root(marker), NUGET))
+    assert why(body).endswith(f"isn't allowed. {EARLIER}") and RUN not in body
+
+
+def test_two_files_with_the_same_package_are_one_row_and_one_fix(calm):
+    packages = {"Azure.Core": ("10.0.2", "10.0.16", ["GHSA-jhxf-6qff-p2jg"])}
+    files = (LOCK, "locked:src/ControlPlane/packages.lock.json:")
+    unit = a_unit("nuget-root", packages, PUSHED, files=files)
+    title, body = said(*a_run(calm, unit, packages))
+    assert title == "1 security fix for azure-egress-proxy is stuck (nuget-root)"
+    assert [r[0] for r in rows(body)] == ["Package", "Azure.Core"]
+
+
+def test_a_large_units_table_is_bounded_and_its_options_are_whole(calm):
+    packages = {f"a{i:02}": ("1", "2", []) for i in range(18)}
+    packages |= {f"z{i}": ("1", "2", [f"GHSA-{i}"]) for i in range(5)}
+    title, body = said(*a_run(calm, a_unit("big", packages, PUSHED), packages))
+    assert title.startswith("5 security fixes ")
+    head, *listed, last = rows(body)
+    assert len(listed) == need_issues.ROWS and len(head) == 4
+    assert [r[0] for r in listed[:6]] == ["z0", "z1", "z2", "z3", "z4", "a00"]
+    assert last == ["and 3 more", "", "", ""]
+    assert body.endswith("You won't be told again that these versions are stuck.\n")
+
+
+def test_a_routine_update_names_no_security_fixes(calm):
+    packages = {"Azure.Core": (None, "2.0.0", [])}
+    unit = a_unit("nuget-minor-patch", packages, PUSHED)
+    title, body = said(*a_run(calm, unit, packages))
+    assert title == "An update for azure-egress-proxy is stuck (nuget-minor-patch)"
+    # A version the scan doesn't know is shown as unknown.
+    assert rows(body) == [
+        ["Package", "On `main`", "Update to"],
+        ["Azure.Core", "unknown", "2.0.0"],
+    ]
+
+
+HOSTILE = {
+    "@someone": "@&#8203;someone",
+    "a #12 b": "a #&#8203;12 b",
+    "https://evil.example.org/x": "`https://evil.example.org/x`",
+    "a|b": "a\\|b",
+    "a\n\n# b": "a # b",
+    "GHSA-1](https://evil.example.org)": "`GHSA-1](https://evil.example.org)`",
+    "x" * 500: "x" * 100,
+}
+
+
+@pytest.mark.parametrize(("value", "shown"), HOSTILE.items(), ids=lambda v: repr(v[:12]))
+def test_a_hostile_value_is_plain_text(calm, value, shown):
+    unit = a_unit("nuget-root", {"p": (value, value, [])}, PUSHED)
+    record, background = a_run(calm, unit, {"p": (value, value, [value])})
+    background.scan["inventory"][0]["name"] = value
+    _, body = said(record, background)
+    assert rows(body)[1:] == [[shown] * 4]
+    assert "osv.dev" not in body
+
+
+@pytest.mark.parametrize(
+    ("setting", "must_be", "page"),
+    [
+        ("owner", "The fork must belong to a user account, not an organization.", "settings"),
+        (
+            "SHA pinning",
+            "GitHub Actions must require that actions are pinned to a full-length commit SHA.",
+            "settings/actions",
+        ),
+        (
+            "workflow token",
+            "The workflow token's default permissions must be read-only.",
+            "settings/actions",
+        ),
+        (
+            "PR approval by Actions",
+            "GitHub Actions must not be allowed to create and approve pull requests.",
+            "settings/actions",
+        ),
+        ("secrets", "The fork must have no Actions secrets.", "settings/secrets/actions"),
+        (
+            "Dependabot secrets",
+            "The fork must have no Dependabot secrets.",
+            "settings/secrets/dependabot",
+        ),
+        ("variables", "The fork must have no variables.", "settings/variables/actions"),
+        ("environments", "The fork must have no environments.", "settings/environments"),
+        ("Actions", "The run's page says what is wrong.", "settings"),
+    ],
+)
+def test_each_setting_says_what_it_must_be_and_where(calm, setting, must_be, page):
+    title, body = permissions(calm, setting)
+    assert title.endswith(f": check {setting}")
+    assert f"\n**{setting}:** {must_be}\n" in body
+    assert f"change [the setting](https://github.com/{FORK}/{page})," in body
+
+
+def test_the_token_scopes_are_set_on_the_accounts_own_page(calm):
+    _, body = permissions(calm, "token scopes")
+    assert (
+        "**token scopes:** The factory's token must have the scopes `repo` and `workflow`, and "
+        "no others."
+    ) in body
+    assert "change [the setting](https://github.com/settings/tokens)," in body
+
+
+def test_a_workflows_setting_doesnt_show_its_path(calm):
+    title, body = permissions(calm, "workflow .github/workflows/x.yml")
+    assert title.endswith(": check a workflow on the fork")
+    assert "**a workflow on the fork:** Every workflow except `ci.yml` and `release.yml`" in body
+    assert f"(https://github.com/{FORK}/actions)" in body and "x.yml" not in body
+
+
+@pytest.mark.parametrize("name", ["Call this number", "@someone #12"])
+def test_a_setting_the_guard_doesnt_use_isnt_named(calm, name):
+    title, body = permissions(calm, name)
+    assert name not in title + body
+    assert "The run's page says what is wrong." in body
+
+
+def test_every_setting_the_guard_names_is_shown_by_its_name():
+    def refused(method, url, token, payload=None):
+        return Response(500, {}, b"{}")
+
+    # Every setting that can't be read, and every one that differs.
+    unread = fork_guard.check(verified(FakeGitHub()), FORK_TOKEN, send=refused)
+    github = FakeGitHub()
+    github.fork["owner"]["type"] = "Organization"
+    github.actions["sha_pinning_required"] = False
+    github.scopes = "repo, admin:org"
+    github.workflow_token |= {
+        "default_workflow_permissions": "write",
+        "can_approve_pull_request_reviews": True,
+    }
+    wrong = fork_guard.check(verified(github), FORK_TOKEN, send=github)
+    wrong += fork_guard.pushed(FIXTURE.parent, "0" * 40, None)
+    names = {p.setting for p in unread + wrong}
+    assert {"Actions", "workflows", "SHA pinning", "token scopes", "pushed workflows"} <= names
+    assert names <= set(need_issues.SETTINGS)

@@ -99,7 +99,7 @@ from sdlc.agent_log import AgentLog
 from sdlc.apply import APPLY_FAILED, VERSION, Stopped, directive_on
 from sdlc.branch import BranchError, commit_step, commit_unstamped
 from sdlc.footprint import Footprint
-from sdlc.prepare_record import AGENT_ERROR, DETAIL_LENGTH, REFUSED
+from sdlc.prepare_record import AGENT_ERROR, CHANGED_NOTHING, DETAIL_LENGTH, REFUSED
 from sdlc.sandbox import GIT_STEERING, Result, SandboxError
 from sdlc.shown import Known
 from sdlc.shown import name as _name
@@ -640,7 +640,7 @@ def _attempt(
 
     if not changed:
         _reset(checkout)
-        return Refused(_stopped("the agent changed nothing", first), _failed(step | seen, REFUSED))
+        return Refused(_stopped(CHANGED_NOTHING, first), _failed(step | seen, REFUSED))
     try:
         subject = f"{'Repair' if role == REPAIR else 'Apply'} {unit['name']} (agent)"
         if unit["name"] == INTEGRATION and role == REPAIR:

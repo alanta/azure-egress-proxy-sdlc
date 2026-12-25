@@ -16,8 +16,10 @@ SUBJECT = "alanta/azure-egress-proxy"
 FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
 TOKEN = "machine-token-value"  # noqa: S105 - a fake
-# A run outside GitHub Actions that attempted no unit.
-BACKGROUND = need_issues.Background(scan={}, attempts={}, run_url=None)
+# A run outside GitHub Actions that attempted no unit, for a scan that knows no advisory.
+BACKGROUND = need_issues.Background(
+    scan={"inventory": [], "selection": {"units": []}}, attempts={}, run_url=None
+)
 
 
 @pytest.fixture
