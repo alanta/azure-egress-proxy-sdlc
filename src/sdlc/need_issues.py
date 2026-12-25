@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from sdlc import issues
+from sdlc import fork_ci, issues
 from sdlc.need_issue_text import CATEGORIES, MARKED, Background, Need, body, title
 from sdlc.prepare_record import INTEGRATION, canonical_targets
 
@@ -173,14 +173,19 @@ def _found(fork: str, account: str, token: str, send: issues.Send) -> list[_Foun
     return sorted(found, key=lambda f: f.number)
 
 
+def closing_unread(closed_pr: dict[str, Any]) -> bool:
+    """Whether a run left a unit alone for a closed PR without knowing that the maintainer
+    declined the unit's targets with it."""
+    return closed_pr["closed_by"] == "unknown" or closed_pr["targets"] is None
+
+
 def _may_be_stuck(unit: dict[str, Any]) -> bool:
     """Whether this run can't tell that a unit it doesn't list as stuck no longer is: left out
     without a result, failed without its marker being pushed, or left alone for a closed PR
     whose closer or targets couldn't be read. That PR is looked at before the marker, so the
     next run that can read it may find the marker again."""
-    closed = unit.get("closed_pr")
-    if closed is not None:
-        return closed["closed_by"] == "unknown" or closed["targets"] is None
+    if "closed_pr" in unit:
+        return closing_unread(unit["closed_pr"])
     return unit["outcome"] in (*UNSETTLED, *FAILED)
 
 
@@ -210,10 +215,8 @@ def _may_wait_for_budget(record: dict[str, Any]) -> bool:
     work it was about."""
     integration = record["integration"]
     put_off = [u["outcome"] for u in record["units"]] + [integration.get("repair", {}).get("state")]
-    ci_known = integration.get("ci", {}).get("state") in ("passed", "failed")
-    return not _waiting(record) and (
-        "deferred" in put_off or (bool(integration["groups"]) and not ci_known)
-    )
+    unknown = "deferred" in put_off or fork_ci.repair_unknown(integration)
+    return unknown and not _waiting(record)
 
 
 def _plan(

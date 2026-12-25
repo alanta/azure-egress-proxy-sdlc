@@ -924,12 +924,34 @@ def test_only_deferred_work_waits_for_the_budget(record):
         "detail": "The agent couldn't be started.",
         "waits_for_budget": True,
     }
-    unit(record, "microsoft")["waits_for_budget"] = True
-    problems = [p for p in validate(record) if "'deferred' was expected" in p]
-    assert [p.split(":")[0] for p in problems] == [
+    unit(record, "go-proxy")["waits_for_budget"] = True  # it is on the integration
+    unit(record, "microsoft")["waits_for_budget"] = True  # it failed, with a marker
+    joined, failed = (unit(record, n)["position"] - 1 for n in ("go-proxy", "microsoft"))
+    problems = [p.split(":")[0] for p in validate(record)]
+    assert problems == [
         "$.integration.repair.state",
-        f"$.units[{unit(record, 'microsoft')['position'] - 1}].outcome",
+        f"$.units[{joined}].outcome",
+        f"$.units[{failed}]",
     ]
+
+
+def test_a_repair_that_waited_in_an_earlier_pass_needs_no_ci_that_failed(record):
+    record["integration"]["repair"] = {
+        "state": "deferred",
+        "failed_checks": ["A check of an earlier pass's CI"],
+        "detail": "Too little is left of the run's agent cap.",
+        "waits_for_budget": True,
+    }
+    record["integration"]["ci"] = {
+        "state": "unknown",
+        "head": record["integration"]["ci"]["head"],
+        "check_runs": [],
+        "failed_checks": [],
+        "reason": "GitHub answered 502.",
+    }
+    problems = validate(record)
+    assert not any(p.startswith("$.integration.repair:") for p in problems), problems
+    assert not any(p.startswith("$.integration.repair.failed_checks") for p in problems), problems
 
 
 def test_waiting_for_the_budget_is_absent_rather_than_false(record):

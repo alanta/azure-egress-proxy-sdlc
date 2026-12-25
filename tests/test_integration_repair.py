@@ -22,8 +22,12 @@ from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
+from test_status_issue import BACKGROUND, FakeIssues
+from test_status_issue import TOKEN as ISSUES_TOKEN
 
-from sdlc import check, deliver, prepare
+from sdlc import branch, check, deliver, need_issues, prepare
+from sdlc.prepare.reasons import TRIAL
+from sdlc.subject import SubjectError
 
 BUILD = "Build proxy image"
 LOG = "2026-12-05T10:00:00.0000000Z go build\n##[error] undefined: proxy.Dial\n"
@@ -240,6 +244,38 @@ def test_a_repair_after_a_cost_that_cant_be_read_waits_for_the_budget(repos, che
     repair = record["integration"]["repair"]
     assert repair["detail"] == prepare.COST_UNKNOWN and repair["waits_for_budget"] is True
     assert waiting_for_budget(record) == [] and len(fake.calls) == 1  # redis got its step
+
+
+def test_a_run_that_cant_tell_whether_a_repair_is_due_leaves_its_issue_open(
+    repos, checked, verifier, monkeypatch
+):
+    """The repair waits for the budget. The next run can't read sdlc/trial, so it doesn't know
+    whether a search is under way, and tries no repair, though CI failed."""
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    failed_tip(repo, fork_path, github, verifier)
+
+    def needs(record):
+        kept = need_issues.keep(record, BACKGROUND, ISSUES_TOKEN, issues, ())
+        assert kept["state"] == "done"
+        return [(n["category"], n["action"]) for n in kept["needs"]]
+
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, cap=0.4)
+    assert needs(record) == [("spending", "opened")]
+
+    head = branch.fork_head
+
+    def unread(checkout, url, name):
+        if name == TRIAL:
+            raise SubjectError("no answer")
+        return head(checkout, url, name)
+
+    monkeypatch.setattr(branch, "fork_head", unread)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    integration = record["integration"]
+    assert integration["ci"]["state"] == "failed" and integration["search"]["state"] == "unknown"
+    assert "repair" not in integration
+    assert needs(record) == [("spending", "open")]
 
 
 @pytest.mark.parametrize("limit", [{"max_agents": 0}, {"agents": frozenset()}])

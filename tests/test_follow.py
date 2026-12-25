@@ -40,7 +40,7 @@ from test_progress import at_noon, steps
 from test_status_issue import TOKEN as ISSUES_TOKEN
 from test_status_issue import FakeIssues
 
-from sdlc import closed, deliver, integration_branch, prepare_report, status_issue
+from sdlc import closed, deliver, integration_branch, marker, prepare_report, status_issue
 from sdlc.dependabot import Response
 from sdlc.need_issue_text import Background
 from sdlc.prepare import records
@@ -519,6 +519,98 @@ def test_a_followed_run_opens_one_issue_about_what_waits_for_the_budget(
 
     _, needs = run("third", cap=1.0)
     assert len(fake.calls) == 2 and needs == [("closed", 1)]
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_unit_that_waited_still_waits_when_the_last_pass_cant_read_its_marker(
+    repos, checked, verifier, monkeypatch, tmp_path
+):
+    """Pass 1 uses up the budget and leaves redis waiting. In pass 2 its marker can't be read, so
+    that pass alone doesn't know why it is deferred. The run still tells the maintainer, and its
+    record, report, status issue and need issue say the same."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    scan = breaking_images(repo, "redis", nginx=True)
+    fake = Fake(bump_next, stdout=lambda s: answer(s, total_cost_usd=0.7))
+    read = marker.read
+
+    def unread(checkout, url, unit):
+        if unit == "redis":
+            raise marker.MarkerError("can't read sdlc/redis from the fork")
+        return read(checkout, url, unit)
+
+    def then():
+        ci_passes(github, tip_of(fork_path))
+        monkeypatch.setattr(marker, "read", unread)
+
+    passes = []
+    written = records.Records(tmp_path / "record.json", [], "scan")
+    options = {"runner": fake, "cap": 1.0, "passes": passes, "written": written}
+    followed(repo, fork_path, github, verifier, Clock({1: then}), 3 * 60, scan, **options)
+    assert waiting_for_budget(passes[0]) == ["redis"] and waiting_for_budget(passes[-1]) == []
+    assert written.finish(
+        lambda prepared, attempts: status_issue.keep(
+            prepared, Background(scan, attempts, None), ISSUES_TOKEN, send=issues
+        )
+    )
+    kept = json.loads((tmp_path / "prepare.json").read_text())
+    assert waiting_for_budget(kept) == ["redis"]
+    [(method, _, issue)] = issues.writes(FORK)
+    assert method == "POST" and issue is not None and "\n| redis | redis |\n" in issue["body"]
+    line = "- Spending: waiting for the agent's budget: redis"
+    assert line in (tmp_path / "prepare.md").read_text()
+    assert line in issues.issues[SUBJECT][1]["body"]
+
+
+def closed_pr(closed_by, targets):
+    found = {"closed_by": closed_by, "targets": targets}
+    return {"outcome": "closed_by_maintainer", "closed_pr": found}
+
+
+WAITED = {"name": "redis", "outcome": "deferred", "waits_for_budget": True}
+WAITING_REPAIR = {"state": "deferred", "detail": "why", "waits_for_budget": True}
+
+
+@pytest.mark.parametrize(
+    ("entry", "waits"),
+    [
+        ({"outcome": "deferred"}, True),
+        ({"outcome": "verify_unknown"}, True),
+        ({"outcome": "apply_failed"}, True),  # not remembered: the next run tries again
+        (closed_pr("unknown", []), True),
+        (closed_pr("maintainer", None), True),
+        (closed_pr("maintainer", []), False),
+        ({"outcome": "integrated"}, False),
+        ({"outcome": "check_failed", "marker": {"state": "pushed"}}, False),
+        ({"outcome": "already_attempted", "marker": {"state": "found"}}, False),
+    ],
+)
+def test_a_waiting_unit_waits_until_a_pass_settles_it(entry, waits):
+    integration = {"groups": [], "push": {"state": "not_needed"}}
+    earlier = {"units": [WAITED], "integration": integration}
+    later = {"units": [{"name": "redis"} | entry, {"name": "x", "outcome": "deferred"}]}
+    found = records._still_waiting(later | {"integration": integration}, earlier)
+    assert waiting_for_budget(found) == (["redis"] if waits else [])
+
+
+@pytest.mark.parametrize(
+    ("changed", "waits"),
+    [
+        ({"ci": {"state": "unknown"}}, True),
+        ({}, True),
+        ({"ci": {"state": "passed"}}, False),
+        ({"ci": {"state": "pending"}, "push": {"state": "pushed"}}, False),  # another integration
+        ({"ci": {"state": "failed"}, "repair": {"state": "failed"}}, False),
+    ],
+)
+def test_a_waiting_repair_waits_until_a_pass_settles_it(changed, waits):
+    integration = {"groups": [{"unit": "redis"}], "push": {"state": "not_needed"}}
+    earlier = {"units": [], "integration": integration | {"repair": WAITING_REPAIR}}
+    later = {"units": [], "integration": integration | changed}
+    found = records._still_waiting(later, earlier)["integration"].get("repair")
+    assert (found == WAITING_REPAIR) is waits
 
 
 def integration(*stages, value=False, search=None, testing="pending"):

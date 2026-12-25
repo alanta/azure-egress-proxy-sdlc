@@ -204,6 +204,20 @@ def repairable(ci_record: dict[str, Any] | None) -> list[str]:
     return [c["name"] for c in ci_record.get("failed_checks", []) if group_of(c) == REPAIRABLE]
 
 
+def repair_unknown(integration: dict[str, Any]) -> bool:
+    """Whether a run couldn't establish if the integration, as its record has it, needs a repair:
+    its CI is neither passed nor failed, or it failed on a check a repair may fix, yet no repair
+    is recorded and no search is known to have taken over, as when whether one is under way
+    couldn't be read."""
+    if not integration["groups"] or "repair" in integration:
+        return False
+    ci_record = integration.get("ci", {})
+    if ci_record.get("state") != "failed":
+        return ci_record.get("state") != "passed"
+    searching = integration.get("search", {}).get("state", "unknown") != "unknown"
+    return bool(repairable(ci_record)) and not searching
+
+
 def blocking(ci_record: dict[str, Any] | None) -> list[str]:
     """The failed checks that main already fails, which block the release and need the
     maintainer (design decision 9): ADR-0003 has no category for them, so they are listed from

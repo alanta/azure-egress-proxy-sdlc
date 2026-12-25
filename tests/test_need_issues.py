@@ -1089,7 +1089,7 @@ def test_the_spending_issue_is_the_designs(calm):
     assert title == "31 security fixes for azure-egress-proxy wait for the agent's budget"
     assert body == dedent("""\
         <!-- sdlc-need: spending 160de0c2586b69920a99260825d011fb9a1c0e696a80e750b24dfc7e8e2b4e91 -->
-        @alanta, these updates wait, because the factory's agent has too little budget left:
+        @alanta, these updates wait for the factory's agent:
 
         | Update | Packages | Security fixes |
         |---|---|---|
@@ -1103,7 +1103,7 @@ def test_the_spending_issue_is_the_designs(calm):
         - **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
         - **Don't wait:** [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) now.
         - **Raise the limit:** change `CAP_USD` in [reasons.py](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/prepare/reasons.py) in a PR.
-        - **Ignore it:** close this issue. You won't be told again while exactly these updates wait.
+        - **Ignore it:** close this issue. You won't be told again about exactly these updates.
         """)  # noqa: E501
 
 
@@ -1113,7 +1113,8 @@ def test_a_cost_that_cant_be_read_gives_no_amount(calm, part):
     record[part] = {"spent_usd": None, "cap_usd": 5.0}
     title, body = said(record, background)
     assert why(body) == f"what the agent spent couldn't be read, so it was stopped. {ELSEWHERE}"
-    assert "$" not in title + body
+    assert "$" not in title + body and "Raise the limit" not in body
+    assert "** [start a run](" in body and "\n- **Ignore it:** close this issue." in body
 
 
 def test_a_followed_runs_amounts_are_the_whole_runs(calm):
@@ -1135,13 +1136,15 @@ def test_waiting_updates_without_advisories_name_no_security_fixes(calm):
         "docker.io/library/golang, github.com/klauspost/compress, Go and 3 more",
     ]
     assert nuget[0] == "nuget-root"
-    title, _ = said(*waiting_run(calm, "go-proxy", fixes=False))
+    title, body = said(*waiting_run(calm, "go-proxy", fixes=False))
     assert title == "1 update for azure-egress-proxy waits for the agent's budget"
+    assert "\n@alanta, this update waits for the factory's agent:\n" in body
 
 
 def test_a_waiting_repair_is_the_next_release(calm):
     title, body = said(*waiting_run(calm, repair=True))
     assert title == "The next release of azure-egress-proxy waits for the agent's budget"
+    assert "\n@alanta, the next release waits for the factory's agent:\n" in body
     assert rows(body) == [["Update", "Packages"], ["repair of the next release", ""]]
 
 
@@ -1223,6 +1226,9 @@ def test_what_is_left_of_the_waiting_updates_is_a_new_need(calm):
 DEFERRED = {"name": "go-proxy", "outcome": "deferred", "targets": [TARGET]}
 JOINED = {"name": "go-proxy", "outcome": "integrated", "targets": [TARGET]}
 GROUPS = {"groups": [{"unit": "go-proxy"}]}
+NEW = {"name": "Build", "conclusion": "failure", "base": "new", "readable": True}
+CI_FAILED = {"ci": {"state": "failed", "failed_checks": [NEW]}}
+CI_FAILS_ON_MAIN = {"ci": {"state": "failed", "failed_checks": [NEW | {"base": "pre_existing"}]}}
 
 
 @pytest.mark.parametrize(
@@ -1236,7 +1242,11 @@ GROUPS = {"groups": [{"unit": "go-proxy"}]}
         (JOINED, GROUPS, "open"),
         (JOINED, GROUPS | {"ci": {"state": "pending"}}, "open"),
         (JOINED, GROUPS | {"ci": {"state": "unknown"}}, "open"),
-        # They got their turn.
+        (JOINED, GROUPS | CI_FAILED | {"search": {"state": "unknown"}}, "open"),
+        (JOINED, GROUPS | CI_FAILED, "open"),  # the branch that search was on was replaced
+        # They got their turn, or no repair is due.
+        (JOINED, GROUPS | CI_FAILED | {"search": {"state": "testing"}}, "closed"),
+        (JOINED, GROUPS | CI_FAILS_ON_MAIN, "closed"),
         (JOINED, GROUPS | {"ci": {"state": "passed"}}, "closed"),
         (JOINED, GROUPS | {"ci": {"state": "failed"}, "repair": {"state": "failed"}}, "closed"),
         (JOINED | {"outcome": "no_applier_yet"}, {"groups": []}, "closed"),

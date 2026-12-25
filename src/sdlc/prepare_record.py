@@ -1059,6 +1059,8 @@ def _integration_repair_problems(
         return problems
     if repair.get("joined", "built") != "built":
         problems.append(f"{path}.joined: kept or carried, yet its step is this run's")
+    if "waits_for_budget" in repair:
+        return problems  # an earlier pass may have found it due, on CI this one couldn't read
     if ci is None or ci["state"] != "failed":
         return [*problems, f"{path}: an integration repair follows a CI that failed"]
     if repair["state"] == "passed" and ci["head"] != below:

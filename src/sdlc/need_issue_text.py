@@ -106,7 +106,7 @@ the factory delivers no updates, security fixes included, until a setting of [it
 - **Ignore it:** close this issue. You won't be told again that this PR waits for approval.
 """,  # noqa: E501
     "spending": """\
-these updates wait, because the factory's agent has too little budget left:
+{waits} for the factory's agent:
 
 {table}
 
@@ -116,13 +116,17 @@ these updates wait, because the factory's agent has too little budget left:
 
 - **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
 - **Don't wait:** [start a run]({runs}) now.
-- **Raise the limit:** change `CAP_USD` in [reasons.py]({factory}/blob/main/src/sdlc/prepare/reasons.py) in a PR.
-- **Ignore it:** close this issue. You won't be told again while exactly these updates wait.
+{raise_limit}- **Ignore it:** close this issue. You won't be told again about exactly these updates.
 """,  # noqa: E501
 }
 FIX_IT = (
     "- **Fix it yourself** in a PR. The first run after `main` has the new versions closes this "
     "issue."
+)
+# Only when what the agent spent is known: a higher limit doesn't help a cost that can't be read.
+RAISE_LIMIT = (
+    "- **Raise the limit:** change `CAP_USD` in "
+    f"[reasons.py]({FACTORY}/blob/main/src/sdlc/prepare/reasons.py) in a PR.\n"
 )
 # What follows the reason: links to this run's page, or why there are none.
 DETAILS = "[{see}]({run}) or [download all files]({run}#artifacts)."
@@ -307,9 +311,9 @@ def body(need: Need, record: dict[str, Any], background: Background) -> str:
         url = f"https://github.com/{record['subject']['repository']}/pull/{concerns['pr']}"
         said |= {"pr": str(concerns["pr"]), "pr_url": url}
     elif "waiting" in concerns:
+        said |= _spending(concerns["waiting"], record)
         said |= {
             "table": _waiting_table(concerns["waiting"], record, background),
-            "reason": _spent(record),
             "details": _details("See what happened", background),
         }
     else:
@@ -362,14 +366,22 @@ def _reason(unit: dict[str, Any], attempt: dict[str, Any] | None) -> str:
     return REASONS[unit["marker"]["outcome"]]
 
 
-def _spent(record: dict[str, Any]) -> str:
-    """Why work waits for the agent's budget: what the whole run spent of its limit, which a
-    followed run's `follow` has, as its `spending` is the last pass's own."""
+def _spending(waiting: list[dict[str, Any]], record: dict[str, Any]) -> dict[str, str]:
+    """What waits for the agent's budget, why, and whether raising the limit helps. The amounts
+    are the whole run's, which a followed run's `follow` has: its `spending` is the last pass's."""
+    if len(waiting) > 1:
+        waits = "these updates wait"
+    elif waiting[0]["unit"] == INTEGRATION:
+        waits = "the next release waits"
+    else:
+        waits = "this update waits"
     run = record.get("follow") or record["spending"]
     if run["spent_usd"] is None:
-        return "what the agent spent couldn't be read, so it was stopped."
+        reason = "what the agent spent couldn't be read, so it was stopped."
+        return {"waits": waits, "reason": reason, "raise_limit": ""}
     spent, cap = f"${run['spent_usd']:.2f}", f"${run['cap_usd']:.2f}"
-    return f"the agent spent {spent} of the {cap} it may spend in a run."
+    reason = f"the agent spent {spent} of the {cap} it may spend in a run."
+    return {"waits": waits, "reason": reason, "raise_limit": RAISE_LIMIT}
 
 
 def _advisories(unit: str, background: Background) -> list[dict[str, Any]]:

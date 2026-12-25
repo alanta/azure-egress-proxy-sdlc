@@ -145,7 +145,7 @@ Title: `31 security fixes for azure-egress-proxy wait for the agent's budget`
 
 ```markdown
 <!-- sdlc-need: spending 160de0c2586b69920a99260825d011fb9a1c0e696a80e750b24dfc7e8e2b4e91 -->
-@alanta, these updates wait, because the factory's agent has too little budget left:
+@alanta, these updates wait for the factory's agent:
 
 | Update | Packages | Security fixes |
 | --- | --- | --- |
@@ -159,12 +159,13 @@ Title: `31 security fixes for azure-egress-proxy wait for the agent's budget`
 - **Wait:** the next run has a full budget and tries again. They wait again if other work uses it up first.
 - **Don't wait:** [start a run](https://github.com/alanta/azure-egress-proxy-sdlc/actions/workflows/factory.yml) now.
 - **Raise the limit:** change `CAP_USD` in [reasons.py](https://github.com/alanta/azure-egress-proxy-sdlc/blob/main/src/sdlc/prepare/reasons.py) in a PR.
-- **Ignore it:** close this issue. You won't be told again while exactly these updates wait.
+- **Ignore it:** close this issue. You won't be told again about exactly these updates.
 ```
 
-- **When a cost couldn't be read,** the reason is "what the agent spent couldn't be read, so it was stopped."
+- **When one update waits,** the opening is "this update waits for the factory's agent:".
+- **When a cost couldn't be read,** the reason is "what the agent spent couldn't be read, so it was stopped." The option to raise the limit is left out, since it doesn't help then.
 - **Without advisories,** the title is `2 updates for azure-egress-proxy wait for the agent's budget`, and the table has no column for security fixes.
-- **When the repair of the combined updates waits,** the table has the row "repair of the next release", without packages. When nothing else waits, the title is `The next release of azure-egress-proxy waits for the agent's budget`.
+- **When the repair of the combined updates waits,** the table has the row "repair of the next release", without packages. When nothing else waits, the title is `The next release of azure-egress-proxy waits for the agent's budget`, and the opening "the next release waits for the factory's agent:".
 
 ### Variants
 
@@ -230,9 +231,12 @@ Today `Run.withheld` puts the work off, and only the text of `stopped.detail` sa
 - **The same updates waiting again** find their issue: open, it is left alone; closed by the maintainer, it stays closed.
 - **Another set** opens a new issue, and the factory closes the old one. That includes a smaller set after a run made some of them: the maintainer is told what is left.
 - **When none waits,** the factory closes the issue. When the same set waits again after that, it opens a new one.
-- **When this run can't tell,** the issue stays open: no work waits for the budget, but a unit or the repair is deferred for another reason, or the integration has units and its CI is neither passed nor failed. A run with `max-agent-units=0` thus closes nothing it knows nothing about. The key is a hash, so the issue doesn't say which units it concerned, and this rule looks at all of them.
+- **When this run can't tell,** the issue stays open: no work waits for the budget, but a unit or the repair is deferred for another reason, or whether the integration needs a repair isn't known: its CI is neither passed nor failed, or it failed on a check a repair may fix, yet the run recorded no repair and no search it knows the state of, as when `sdlc/trial` couldn't be read. A run with `max-agent-units=0` thus closes nothing it knows nothing about. The key is a hash, so the issue doesn't say which units it concerned, and this rule looks at all of them.
 
-**A followed run** needs nothing extra. The spending and the number of agent units count over the whole run, and no agent starts once the budget is used up. So a unit that waits in one pass is put off for the same reason in the next, and the last pass's record has it.
+**A followed run** tells the maintainer from its last pass's record. The spending and the number of agent units count over the whole run, and no agent starts once the budget is used up. So what waits in one pass is normally put off for the same reason in the next. But a later pass may not get that far, as when a unit's marker can't be read. `Records` therefore keeps `waits_for_budget` from the pass before in each later pass's record, so that the report, the status issue and the need issue say the same:
+
+- **A unit** still waits until a pass settles it: it joined, failed with a marker, or is known to be closed by the maintainer. A failure without a marker isn't remembered, and the next run tries again.
+- **The integration's repair** still waits until a pass replaces the integration or knows whether a repair is due.
 
 **The amounts** come from the record's `follow` in a followed run, since `spending` is then the last pass's own, and else from `spending`. They are shown in the issue only; the status issue lists the waiting updates without amounts.
 
@@ -262,6 +266,7 @@ What a need concerns decides what closing covers: for `stuck` the update with it
 | The run's page names a refused address, and what is wrong with a setting | `prepare/unit.py:522-527`, `prepare/records.py:47-73`, `prepare_report.py:349-360`, decision 1 |
 | The next run has a full budget and tries again | `prepare/run.py:87, 101`; a deferred unit has no marker, `prepare/unit.py:153-155` |
 | Updates can wait again when other work uses the budget first | `prepare/__init__.py:192`: units go in the selection's order, and each spends from the same budget |
+| Raising the limit doesn't help when a cost couldn't be read | `prepare/run.py`, `withheld`: an unknown cost stops the agent whatever the limit is |
 | `CAP_USD` is the limit of a run | `prepare/reasons.py:55`, `prepare/run.py:87` |
 | `#artifacts` has all files | `factory.yml`, "Publish the run directory", under the same condition as decision 1 |
 

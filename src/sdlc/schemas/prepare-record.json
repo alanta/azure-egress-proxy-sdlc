@@ -2374,7 +2374,7 @@
         },
         "waits_for_budget": {
           "const": true,
-          "description": "For a deferred unit: the run's budget kept the agent from its change or its repair, as too little was left or a cost couldn't be read. Absent when something else deferred it, such as a limit on agent units."
+          "description": "For a deferred unit: the run's budget kept the agent from its change or its repair, as too little was left or a cost couldn't be read. Absent when something else deferred it, such as a limit on agent units. A later pass of a followed run keeps it while it couldn't settle the unit: it neither joined, nor failed with a marker, nor is known to be closed by the maintainer."
         },
         "steps": {
           "type": "array",
@@ -2414,7 +2414,7 @@
       },
       "allOf": [
         {
-          "description": "Only deferred work waits for the agent's budget.",
+          "description": "Only a unit left out without a result that stands waits for the agent's budget.",
           "if": {
             "required": [
               "waits_for_budget"
@@ -2423,8 +2423,21 @@
           "then": {
             "properties": {
               "outcome": {
-                "const": "deferred"
+                "enum": [
+                  "deferred",
+                  "verify_unknown",
+                  "refusals_unknown",
+                  "apply_failed",
+                  "check_failed",
+                  "verify_failed",
+                  "closed_by_maintainer"
+                ]
               }
+            },
+            "not": {
+              "required": [
+                "marker"
+              ]
             }
           }
         },
@@ -3093,7 +3106,7 @@
         },
         "waits_for_budget": {
           "const": true,
-          "description": "For a deferred repair: the run's budget kept the agent from it, as for a unit's."
+          "description": "For a deferred repair: the run's budget kept the agent from it, as for a unit's. A later pass of a followed run keeps such a repair while it can't tell whether one is due."
         }
       },
       "allOf": [
