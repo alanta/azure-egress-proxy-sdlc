@@ -39,6 +39,7 @@ from sdlc.prepare_record import (
     DETAIL_LENGTH,
     TARGET_FIELDS,
     canonical_targets,
+    target_identity,
 )
 from sdlc.progress import Progress
 from sdlc.subject import _git, github_url
@@ -459,7 +460,7 @@ def _entry(unit: dict[str, Any]) -> dict[str, Any]:
 
 
 def _targets(unit: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{f: t[f] for f in TARGET_FIELDS} for t in unit["targets"]]
+    return [target_identity(t) for t in unit["targets"]]
 
 
 def _bounded(entry: dict[str, Any]) -> dict[str, Any]:

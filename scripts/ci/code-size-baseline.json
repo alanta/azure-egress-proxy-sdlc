@@ -16,7 +16,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/check.py": {
-    "size": 1659,
+    "size": 1684,
     "why": "existing before the budget; not yet reviewed; holds the whole check every change must pass, in one place: the inventories of both commits, the comparison and its rules for every ecosystem, the diff policy and the go.mod reading it needs"
   },
   "src/sdlc/check.py::_raised": {
@@ -28,8 +28,8 @@
     "why": "existing before the budget; not yet reviewed; grew by what a NuGet unit's change moves beyond its targets, its pins and its locked targets held above their plan, and the review that needs (transitive-nuget, decision 5)"
   },
   "src/sdlc/check.py::compare": {
-    "size": 138,
-    "why": "existing before the budget; not yet reviewed; grew by lock entries following NuGet derived targets and the packages an SDK references implicitly, a moved central version saying why it isn't a forced raise, and a locked target held to another version than its plan, a pin's declarations and why a held target's move is refused (transitive-nuget, decision 5)"
+    "size": 151,
+    "why": "existing before the budget; not yet reviewed; grew by lock entries following NuGet derived targets and the packages an SDK references implicitly, a moved central version saying why it isn't a forced raise, and a locked target held to another version than its plan, a pin's declarations and why a held target's move is refused (transitive-nuget, decision 5), and by the packages an SDK sets following an SDK target or going with it, and a pinned action's SHA (complete-batch)"
   },
   "src/sdlc/ci.py::read": {
     "size": 63,
@@ -132,8 +132,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record.py": {
-    "size": 1302,
-    "why": "the prepare record's one validator: its shared policy, with the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares, and when a unit was left without a result (without_result), which the need issues share; checks of the integration were not yet reviewed"
+    "size": 1309,
+    "why": "the prepare record's one validator: its shared policy, with what identifies a target (target_identity), which the trailers share, the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares, and when a unit was left without a result (without_result), which the need issues share; checks of the integration were not yet reviewed"
   },
   "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
@@ -208,8 +208,8 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/selection.py": {
-    "size": 902,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 904,
+    "why": "existing before the budget; not yet reviewed; grew by the commit SHA a target carries (complete-batch, decision 2)"
   },
   "src/sdlc/selection.py::_batch_units": {
     "size": 87,

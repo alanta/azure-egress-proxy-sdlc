@@ -630,6 +630,29 @@ def test_a_version_next_to_an_unchanged_digest_pin_doesnt_reach_the_target():
     assert failures == []
 
 
+@pytest.mark.parametrize(
+    ("version", "value", "digest", "reached"),
+    [
+        ("v4.1.0", "v4.1.0", "a" * 40, True),
+        ("v4.0.3", "v4.0.3", "a" * 40, True),  # a tag that moved
+        ("v4.1.0", "v4.1.0", "b" * 40, False),
+        ("v4.1.0", "v4.0.3", "a" * 40, False),
+    ],
+)
+def test_a_pinned_action_is_reached_only_at_its_version_and_sha(version, value, digest, reached):
+    before = base_entries()
+    action = dict(before)[ACTION]
+    repinned = replaced(
+        action, facts=action.facts | {"currentValue": value, "currentDigest": digest}
+    )
+    _, failures, _, _ = compare(
+        inventory(*before),
+        inventory(*changed(before, ACTION, repinned)),
+        [target(ACTION, "v4.0.3", version) | {"digest": "a" * 40}],
+    )
+    assert kinds(failures) == ([] if reached else [(TARGET_NOT_REACHED, ACTION)])
+
+
 def test_a_target_that_changes_more_than_its_version_fails():
     elsewhere = declared(PROPS, "Microsoft.Extensions.Http", "10.0.13")[1]
     elsewhere = replaced(
@@ -2766,6 +2789,150 @@ def test_a_base_git_cant_list_makes_the_sdk_raise_unknown(nuget_repo):
     moves = nuget_check.moves(path, "0" * 40, base, inventory(), inventory(), ASPIRE_TARGETS)
     assert moves.derived == []
     assert moves.undecided is not None and "can't be listed" in moves.undecided
+
+
+# The unit whose target is the Aspire SDK's declaration itself (complete-batch): Aspire 17 moves
+# one of the packages the SDK references implicitly, and drops the other two.
+
+SDK_TARGET = [target(SDK, "13.5.4", "17.0.2")]
+APPHOST_ENTRY = f"locked:{APPHOST_LOCK}:Aspire.Hosting.AppHost"
+YAML = f"locked:{APPHOST_LOCK}:YamlDotNet"
+
+
+def aspire_17(lock_text=None, *, hosting="17.0.2", gone=()):
+    """The AppHost's project and lock file, made from the base's or from `lock_text`, with the
+    SDK at 17.0.2, Aspire.Hosting.AppHost at `hosting`, and the SDK's two other packages and
+    those `gone` out of the lock file."""
+    lock = json.loads(lock_text or (ROOT / "base" / APPHOST_LOCK).read_text())
+    packages = lock["dependencies"]["net10.0"]
+    for dep_id in (ASPIRE[0], ORCHESTRATION, *gone):
+        del packages[dep_id.rpartition(":")[2]]
+    packages["Aspire.Hosting.AppHost"] |= {
+        "resolved": hosting,
+        "requested": f"[{hosting}, )",
+        "contentHash": f"{hosting}==",
+    }
+    project = (ROOT / "base" / APPHOST).read_text().replace("13.5.4", "17.0.2")
+    return {APPHOST: project, APPHOST_LOCK: json.dumps(lock)}
+
+
+def test_the_packages_an_sdk_sets_follow_an_sdk_target(nuget_repo):
+    path, base = nuget_repo
+    step_commit(path, base, APPLIER, **aspire_17())
+    result = check(path, base, SDK_TARGET, None)
+    assert result["result"] == "passed", result["failures"]
+    assert [(m["dependency"], m["from"], m["to"]) for m in result["transitive_changes"]] == [
+        (ASPIRE[0], "13.5.4", None),
+        (APPHOST_ENTRY, "13.5.4", "17.0.2"),
+        (ORCHESTRATION, "13.5.4", None),
+    ]
+    assert result["derived_targets"] == []
+    assert valid(result) == []
+    unit = {"targets": SDK_TARGET, "steps": [{"changed_files": result["changed_paths"]}]}
+    assert check_problems(unit, result, "check") == []
+
+
+@pytest.mark.parametrize("version", ["16.0.0", "13.5.4"])
+def test_a_package_an_sdk_target_sets_at_another_version_fails(nuget_repo, version):
+    """Also at the version it had, where the lock file was left behind."""
+    path, base = nuget_repo
+    files = aspire_17(hosting=version)
+    if version == "13.5.4":
+        del files[APPHOST_LOCK]
+    step_commit(path, base, APPLIER, **files)
+    result = check(path, base, SDK_TARGET, None)
+    assert {f["kind"] for f in result["failures"]} == {TARGET_NOT_REACHED}
+    detail = f"{APPHOST_LOCK} locks Aspire.Hosting.AppHost at {version}, not at 17.0.2"
+    assert detail in [f["detail"] for f in result["failures"]]
+    assert APPHOST_ENTRY not in {m["dependency"] for m in result["transitive_changes"]}
+
+
+@pytest.mark.parametrize("kind", ["Transitive", "Direct"])
+def test_a_package_written_in_another_case_isnt_gone_with_an_sdk_target(nuget_repo, kind):
+    path, base = nuget_repo
+    files = aspire_17(hosting="16.0.0")
+    lock = json.loads(files[APPHOST_LOCK])
+    packages = lock["dependencies"]["net10.0"]
+    packages["aspire.hosting.apphost"] = packages.pop("Aspire.Hosting.AppHost") | {"type": kind}
+    step_commit(path, base, AGENT, **(files | {APPHOST_LOCK: json.dumps(lock)}))
+    result = check(path, base, SDK_TARGET, None)
+    assert result["result"] == "failed"
+    assert "aspire.hosting.apphost" in result["failures"][0]["detail"]
+    assert "16.0.0" in result["failures"][0]["detail"]
+    assert APPHOST_ENTRY not in {m["dependency"] for m in result["transitive_changes"]}
+
+
+def test_a_package_the_project_references_doesnt_go_with_an_sdk_target(nuget_repo):
+    """YamlDotNet is locked at the SDK's own version, so only the reference tells it apart."""
+    path, _ = nuget_repo
+    lock = json.loads((ROOT / "base" / APPHOST_LOCK).read_text())
+    lock["dependencies"]["net10.0"]["YamlDotNet"] |= {"type": "Direct", "resolved": "13.5.4"}
+    reference = '<ItemGroup><PackageReference Include="YamlDotNet" /></ItemGroup>\n</Project>'
+
+    def referencing(files):
+        return files | {APPHOST: files[APPHOST].replace("</Project>", reference)}
+
+    project = (ROOT / "base" / APPHOST).read_text()
+    base = rebased(path, **referencing({APPHOST: project, APPHOST_LOCK: json.dumps(lock)}))
+    step_commit(path, base, APPLIER, **referencing(aspire_17(json.dumps(lock), gone=[YAML])))
+    result = check(path, base, SDK_TARGET, None)
+    assert ids(result) == [(OTHER_CHANGED, YAML)]
+    assert "YamlDotNet is gone from" in result["failures"][0]["detail"]
+
+
+def test_an_sdk_target_whose_packages_cant_be_told_is_unknown(nuget_repo):
+    path, _ = nuget_repo
+    base = rebased(path, **{"src/AppHost/Second.csproj": "<Project />\n"})
+    step_commit(path, base, APPLIER, **aspire_17())
+    result = check(path, base, SDK_TARGET, None)
+    assert result["result"] == "failed"
+    assert ids(result)[0] == (UNKNOWN, None)
+    assert "no single project file beside it" in result["failures"][0]["detail"]
+
+
+def test_an_sdk_target_without_a_lock_file_has_nothing_to_follow(nuget_repo):
+    path, _ = nuget_repo
+    (path / APPHOST_LOCK).unlink()
+    git(path, "commit", "--quiet", "--all", "-m", "no lock file")
+    base = git(path, "rev-parse", "HEAD").strip()
+    step_commit(path, base, APPLIER, **{APPHOST: aspire_17()[APPHOST]})
+    result = check(path, base, SDK_TARGET, None)
+    assert result["result"] == "passed", result["failures"]
+
+
+def test_deleting_the_lock_file_isnt_its_packages_going_with_an_sdk_target(nuget_repo):
+    path, base = nuget_repo
+    (path / APPHOST_LOCK).unlink()
+    step_commit(path, base, AGENT, **{APPHOST: aspire_17()[APPHOST]})
+    result = check(path, base, SDK_TARGET, None)
+    assert ids(result) == [(OTHER_CHANGED, d) for d in (ASPIRE[0], APPHOST_ENTRY, ORCHESTRATION)]
+
+
+def test_an_sdk_target_beside_other_nuget_targets(nuget_repo):
+    """A central version's target in the same unit, and a target in another lock file, which the
+    plan still reads: neither changes what follows the SDK."""
+    path, base = nuget_repo
+    azure = f"nuget:{PROPS}:Azure.Core"
+    before = inventory_at(path, base, None)
+    entry = before.entries[azure]
+    others = [target(azure, entry.shown, "1.99.0"), BCL_TARGETS[0]]
+    moves = nuget_check.moves(path, base, base, before, before, SDK_TARGET + others)
+    assert moves.undecided is None and moves.derived == []
+    assert [s.implicit for s in moves.sdk_targets] == [
+        tuple(d.rpartition(":")[2] for d in (ASPIRE[0], APPHOST_ENTRY, ORCHESTRATION))
+    ]
+
+
+def test_a_package_moved_in_one_framework_only_doesnt_follow_an_sdk_target():
+    old = [("net10.0", "Direct", "13.5.4"), ("net9.0", "Direct", "13.5.4")]
+    name = "Aspire.Hosting.AppHost"
+    sdk = SdkRaise(SDK, APPHOST, 1, "13.5.4", "17.0.2", (), APPHOST_LOCK, None, (name,))
+    before = inventory(locked(APPHOST_LOCK, name, *old))
+    for new in ([("net10.0", "Direct", "17.0.2"), old[1]], [("net10.0", "Direct", "17.0.2")]):
+        after = inventory(locked(APPHOST_LOCK, name, *new))
+        _, failures, moved, _ = compare(before, after, [], nuget=Moves(sdk_targets=(sdk,)))
+        assert len(failures) == 1 and name in failures[0]["detail"]
+        assert moved == []
 
 
 # The pins of Microsoft.Bcl.Cryptography, MessagePack resolved above its plan, and a lock-drift

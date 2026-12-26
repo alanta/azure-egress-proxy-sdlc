@@ -541,6 +541,11 @@ def test_a_report_needs_what_its_kind_is_about():
             "not the update type of the candidate",
         ),
         (
+            "a target with a commit SHA its candidate doesn't have",
+            lambda s: s["units"][0]["targets"][0].update(digest="a" * 40),
+            "not the commit SHA of the candidate",
+        ),
+        (
             "two units with one name",
             lambda s: s["units"][1].update(name=s["units"][0]["name"]),
             "duplicate unit name",

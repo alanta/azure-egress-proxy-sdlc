@@ -394,3 +394,41 @@ def test_go_directives_get_newer_go_releases_as_candidates(record_from):
     assert candidates_for(inventory, "gomod:b/go.mod:go") == {"patch": "1.25.14", "minor": "1.27.2"}
     assert candidates_for(inventory, "gomod:b/go.mod:go#2") == {"minor": "1.27.2"}
     assert validate_record(record_from(inventory)) == []
+
+
+@pytest.mark.parametrize(
+    ("action", "version", "sha"),
+    [
+        ("docker/setup-qemu-action", "v4.4.0", "99012661954931238ded8c8b007157a8430204e1"),
+        # The tag moved: the same version, at another commit.
+        ("actions/upload-artifact", "v7", "cf430e030ddbb5b0abf93d22962f4752f3646cd9"),
+    ],
+)
+def test_a_pinned_actions_candidate_has_the_commit_of_its_version(scanned, action, version, sha):
+    [entry] = by_name(scanned, action)
+    [candidate] = [c for c in scanned.candidates if c["dependency"] == entry["id"]]
+    assert (candidate["version"], candidate["digest"]) == (version, sha)
+
+
+SHA = "a" * 40
+
+
+@pytest.mark.parametrize(
+    ("manager", "current", "new"),
+    [
+        ("github-actions", None, SHA),  # not pinned
+        ("github-actions", SHA, None),
+        ("github-actions", SHA, "b" * 39),
+        ("github-actions", SHA, "B" * 40),
+        ("github-actions", SHA, "b" * 40 + "\n"),
+        ("dockerfile", SHA, SHA),
+    ],
+)
+def test_a_candidate_has_no_commit_unless_a_pinned_action_gets_a_whole_sha(manager, current, new):
+    update = {"updateType": "minor", "newValue": "v1.1.0", "newDigest": new}
+    dep = {"depName": "x/y", "currentValue": "v1.0.0", "currentDigest": current}
+    dep |= {"datasource": "github-tags", "updates": [update]}
+    files = {manager: [{"packageFile": "f", "deps": [dep]}]}
+    report = {"repositories": {"local": {"packageFiles": files}}}
+    [candidate] = normalize(report, looked_up_at=AT).candidates
+    assert "digest" not in candidate

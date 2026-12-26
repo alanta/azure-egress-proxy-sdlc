@@ -17,6 +17,7 @@ from test_prepare import (
 )
 from test_prepare import calls as calls  # a fixture, used by name
 from test_prepare import checked as checked  # a fixture, used by name
+from test_prepare import pinned_action as pinned_action  # a fixture, used by name
 from test_prepare import repos as repos  # a fixture, used by name
 
 from sdlc import apply, branch, closed, deliver
@@ -119,6 +120,20 @@ def test_new_targets_are_integrated(repos, checked):
     assert unit["outcome"] == "integrated" and github.prs[1]["state"] == "closed"
     tip = record["integration"]["tip"]
     assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.16")
+
+
+@pytest.mark.parametrize(
+    ("digest", "outcome"), [("a" * 40, "closed_by_maintainer"), ("b" * 40, "integrated")]
+)
+def test_a_closed_pr_counts_only_for_its_commit_of_a_tag(
+    repos, checked, pinned_action, digest, outcome
+):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    delivered_and_closed(repo, fork_path, github, pinned_action("a" * 40))
+    [unit] = run_whole(repo, fork_path, github, pinned_action(digest))["units"]
+    assert unit["outcome"] == outcome
+    assert unit["targets"][0]["digest"] == digest
 
 
 def test_a_pr_the_system_closed_is_handled_as_usual(repos, checked):

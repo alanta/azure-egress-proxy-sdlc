@@ -98,6 +98,18 @@ def test_a_marker_matches_the_same_scanned_commit_targets_and_reasons(repos):
     assert not found.matches(base, newer, ["batch", "security"])
 
 
+def test_a_marker_for_one_commit_of_a_tag_doesnt_match_another(repos):
+    repo, fork = repos
+    target = {"dependency": "ci.yml:actions/upload-artifact", "current": "v7", "version": "v7"}
+    base, _ = committed(repo, fork, targets=[target | {"digest": "a" * 40}])
+    found = read(repo, fork)
+    assert isinstance(found, marker.Marker)
+    assert found.targets == [target | {"digest": "a" * 40}]
+    assert found.matches(base, [target | {"digest": "a" * 40}], ["batch"])
+    assert not found.matches(base, [target | {"digest": "b" * 40}], ["batch"])
+    assert not found.matches(base, [target], ["batch"])
+
+
 def test_no_branch_is_no_marker(repos):
     repo, fork = repos
     assert read(repo, fork) is None

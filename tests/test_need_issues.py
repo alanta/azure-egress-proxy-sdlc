@@ -505,6 +505,16 @@ def test_other_targets_close_the_stuck_issue_of_the_earlier_ones(calm, stuck):
     assert kept_actions(other, stuck) == [("stuck", "closed", 1)]
 
 
+def test_another_commit_of_a_tag_that_fails_opens_a_new_issue(calm):
+    github = FakeIssues()
+    record = with_unit(calm, "apply_failed", PUSHED, version="v7")
+    [target] = record["units"][0]["targets"]
+    target["digest"] = "a" * 40
+    assert kept_actions(record, github) == [("stuck", "opened", 1)]
+    target["digest"] = "b" * 40
+    assert ("stuck", "opened", 2) in kept_actions(record, github)
+
+
 @pytest.mark.parametrize("marker", [None, NOT_PUSHED, NOT_PUSHED | {"state": "failed"}])
 def test_a_unit_whose_marker_wasnt_pushed_isnt_stuck(calm, marker):
     github = FakeIssues()

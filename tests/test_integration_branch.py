@@ -151,6 +151,15 @@ def test_two_units_with_a_repair_read_back_as_two_groups(repo):
     assert proxy.identities == docker.identities == {IDENTITY}
 
 
+def test_a_group_reads_back_its_targets_commit_sha(repo):
+    action = {"dependency": "ci.yml:actions/upload-artifact", "current": "v7", "version": "v7"}
+    pinned = [action | {"digest": "a" * 40}]
+    build(repo, ("actions", pinned, [None]), ("go-proxy", GO, [None]))
+    found = read_at(repo, head(repo))
+    assert isinstance(found, Integration), found
+    assert [g.targets for g in found.groups] == [pinned, GO]
+
+
 def test_a_group_reads_back_every_author_and_committer(repo):
     build(repo, ("go-proxy", GO, [None, "repair"]))
     other = {"GIT_COMMITTER_NAME": "sdlc", "GIT_COMMITTER_EMAIL": "sdlc@noreply.invalid"}

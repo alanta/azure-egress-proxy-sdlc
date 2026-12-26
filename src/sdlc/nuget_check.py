@@ -5,7 +5,8 @@ the change was built on, read with git, and never from the applier's list.
 - The raise of a project's MSBuild SDK that `nuget_transitive.plan` makes for the unit's locked
   targets: a derived target that `sets` them.
 - The packages that SDK references implicitly (`SdkRaise.implicit`): each may follow the SDK to
-  its new version in the project's lock file.
+  its new version in the project's lock file. Where the unit targets the SDK's declaration
+  itself (`Moves.sdk_targets`), each must follow it there, or be gone from the lock file.
 - The raise of a central version that the SDK raise forces, as restore's NU1109 makes the
   applier raise it. A moved `PackageVersion` of a package, with no target behind it, in the
   central file that governs an SDK raise's project, is one when the change reaches that SDK
@@ -36,11 +37,11 @@ the change was built on, read with git, and never from the applier's list.
   package to what the others need. The lock file is read as the inventory reads it
   (`nuget_lock`).
 
-What can't be read or decided is unknown: the plan, when a file it needs isn't a regular file,
-or it is Undecidable (`Moves.undecided`); whether a moved central version is forced, when the
-lock file in the change or its base version can't be read, or its move can't be traced to a
-commit; and whether a package requires a locked target above its plan, when its lock file
-can't be read. Lock files and project files are untrusted data.
+What can't be read or decided is unknown: the plan, or which packages follow a target SDK, when
+a file it needs isn't a regular file, or it is Undecidable (`Moves.undecided`); whether a moved
+central version is forced, when the lock file in the change or its base version can't be read,
+or its move can't be traced to a commit; and whether a package requires a locked target above
+its plan, when its lock file can't be read. Lock files and project files are untrusted data.
 """
 
 import json
@@ -146,9 +147,10 @@ class Raised:
 @dataclass(frozen=True)
 class Moves:
     """What the change may move beyond the unit's targets: the SDK raises and the central raises
-    they force; the pins it adds; the locked targets held to another version than their plan,
+    they force; the unit's targets that are themselves an MSBuild SDK, with the packages that
+    follow each; the pins it adds; the locked targets held to another version than their plan,
     by id; by a declaration's or a target's id, why its move isn't accepted; and why the SDK
-    raises can't be decided, if they can't."""
+    raises or what follows a target SDK can't be decided, if they can't."""
 
     sdk_raises: tuple[SdkRaise, ...] = ()
     forced: tuple[Forced, ...] = ()
@@ -156,6 +158,7 @@ class Moves:
     undecided: str | None = None
     pins: tuple[CentralPin, ...] = ()
     raised: Mapping[str, Raised] = field(default_factory=dict)
+    sdk_targets: tuple[SdkRaise, ...] = ()
 
     @property
     def added(self) -> frozenset[str]:
@@ -180,11 +183,11 @@ class Moves:
     def following(self, lock: str, package: str) -> dict[str, str]:
         """The version a lock file's entry for a package may follow an SDK raise to, with the
         SDK's id: a package the SDK references implicitly, in its project's lock file."""
-        return {
-            r.version: r.dependency
-            for r in self.sdk_raises
-            if r.lock == lock and package.casefold() in {n.casefold() for n in r.implicit}
-        }
+        return {r.version: r.dependency for r in self.sdk_raises if r.references(lock, package)}
+
+    def sdk_target(self, lock: str, package: str) -> SdkRaise | None:
+        """The target SDK that references the lock file's package implicitly, if one does."""
+        return next((r for r in self.sdk_targets if r.references(lock, package)), None)
 
 
 @dataclass(frozen=True)
@@ -208,13 +211,14 @@ def moves(
     targets: list[dict[str, Any]],
 ) -> Moves:
     """What the change from `base` to `head` may move beyond the unit's targets, from the
-    check's inventories of the two commits. Nothing, for a unit without a locked target. Raises
-    SubjectError when git can't read the commits between them."""
+    check's inventories of the two commits. Nothing, for a unit without a locked target or a
+    target SDK. Raises SubjectError when git can't read the commits between them."""
     targets = [t for t in targets if isinstance(t, dict)]
     ids = {d for t in targets if isinstance(d := t.get("dependency"), str)}
     locked = [d for d in ids if nuget_transitive.nuget_locked(d)]
     locks = {d.removeprefix(LOCKED).rpartition(":")[0] for d in locked}
-    if not locks:
+    sdks = _target_sdks(before, after, targets)
+    if not locks and not sdks:
         return Moves()
     declared = [
         Declared(dep_id, entry.file, entry.name, _value(entry) or "", entry.line)
@@ -222,7 +226,9 @@ def moves(
         if dep_id.startswith(NUGET)
     ]
     try:
-        planned = nuget_transitive.plan(targets, declared, *read_tree(checkout, base, locks))
+        tree = read_tree(checkout, base, locks | {lock for _, _, lock in sdks})
+        planned = nuget_transitive.plan(targets, declared, *tree)
+        followed = [nuget_transitive.sdk_target(*sdk, declared, *tree) for sdk in sdks]
     except (Undecidable, Unreadable) as error:
         return Moves(undecided=str(error))
     change = _Change(checkout, base, head, before, after)
@@ -237,7 +243,33 @@ def moves(
         refused | refusals,
         pins=_pins(change, planned.pins),
         raised=raised,
+        sdk_targets=tuple(sdk for sdk in followed if sdk is not None),
     )
+
+
+def _target_sdks(
+    before: "Inventory", after: "Inventory", targets: list[dict[str, Any]]
+) -> list[tuple[str, str, str]]:
+    """The targets that are an MSBuild SDK a project declares: each one's id, its version, and the
+    lock file beside its project. Only where both commits have that lock file: without one in the
+    base nothing follows the SDK, and a package isn't gone from one the change deletes."""
+    locks = {e.file for e in before.entries.values() if e.locked}
+    locks &= {e.file for e in after.entries.values() if e.locked}
+    found = []
+    for target in targets:
+        dep_id, version = target.get("dependency"), target.get("version")
+        entry = before.entries.get(dep_id) if isinstance(dep_id, str) else None
+        if (
+            entry is None
+            or not isinstance(version, str)
+            or entry.facts.get("depType") != "msbuild-sdk"
+            or not msbuild.is_project(entry.file)
+        ):
+            continue
+        lock = str(PurePosixPath(entry.file).with_name(nuget_transitive.LOCK_FILE))
+        if lock in locks:
+            found.append((dep_id, version, lock))
+    return found
 
 
 def _forced(

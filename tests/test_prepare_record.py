@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.prepare_record import STAGES, TARGET_FIELDS, UNSETTLED, validate_prepare_record
+from sdlc.prepare_record import STAGES, UNSETTLED, target_identity, validate_prepare_record
 from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -945,7 +945,7 @@ def test_a_unit_the_maintainer_is_known_to_have_closed_doesnt_wait_for_the_budge
     record, closed_by, targets_read, refused
 ):
     waiting = unit(record, "dotnet-major")
-    targets = [{k: t[k] for k in TARGET_FIELDS} for t in waiting["targets"]]
+    targets = [target_identity(t) for t in waiting["targets"]]
     waiting |= {
         "outcome": "closed_by_maintainer",
         "closed_pr": {"closed_by": closed_by, "targets": targets if targets_read else None},

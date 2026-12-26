@@ -794,6 +794,10 @@
           "type": "string",
           "minLength": 1
         },
+        "digest": {
+          "$ref": "#/$defs/commit",
+          "description": "As in the scan's selection: the commit SHA an action pinned by one goes to. Present only for such an action."
+        },
         "pseudo_version": {
           "const": true,
           "description": "As in the scan's selection: the version is a Go pseudo-version. Present only when so."
