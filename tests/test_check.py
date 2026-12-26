@@ -630,6 +630,29 @@ def test_a_version_next_to_an_unchanged_digest_pin_doesnt_reach_the_target():
     assert failures == []
 
 
+@pytest.mark.parametrize(
+    ("version", "value", "digest", "reached"),
+    [
+        ("v4.1.0", "v4.1.0", "a" * 40, True),
+        ("v4.0.3", "v4.0.3", "a" * 40, True),  # a tag that moved
+        ("v4.1.0", "v4.1.0", "b" * 40, False),
+        ("v4.1.0", "v4.0.3", "a" * 40, False),
+    ],
+)
+def test_a_pinned_action_is_reached_only_at_its_version_and_sha(version, value, digest, reached):
+    before = base_entries()
+    action = dict(before)[ACTION]
+    repinned = replaced(
+        action, facts=action.facts | {"currentValue": value, "currentDigest": digest}
+    )
+    _, failures, _, _ = compare(
+        inventory(*before),
+        inventory(*changed(before, ACTION, repinned)),
+        [target(ACTION, "v4.0.3", version) | {"digest": "a" * 40}],
+    )
+    assert kinds(failures) == ([] if reached else [(TARGET_NOT_REACHED, ACTION)])
+
+
 def test_a_target_that_changes_more_than_its_version_fails():
     elsewhere = declared(PROPS, "Microsoft.Extensions.Http", "10.0.13")[1]
     elsewhere = replaced(

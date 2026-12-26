@@ -1112,7 +1112,8 @@ def compare(
             if dep_id in nuget.refused:
                 failures.append(_refused(nuget.refused[dep_id], TARGET_NOT_REACHED))
             elif before is not None:
-                failures += _target(dep_id, version, before, after, dep_id in nuget.direct)
+                digest = by_target[dep_id].get("digest")
+                failures += _target(dep_id, version, before, after, dep_id in nuget.direct, digest)
         elif dep_id in by_derived and before is not None:
             failures += [
                 f | {"kind": DERIVED_NOT_REACHED}
@@ -1577,11 +1578,17 @@ def _pins(entry: Entry) -> str:
 
 
 def _target(
-    dep_id: str, version: str, before: Entry, after: Entry | None, direct: bool = False
+    dep_id: str,
+    version: str,
+    before: Entry,
+    after: Entry | None,
+    direct: bool = False,
+    digest: str | None = None,
 ) -> list[dict]:
     """Why the target isn't reached at the version. A lock file's entry is reached when every
     framework resolves it at the version, locked the same way, or, where a pin's reference
-    makes it `direct`, as Direct instead of Transitive or CentralTransitive."""
+    makes it `direct`, as Direct instead of Transitive or CentralTransitive. A target with a
+    `digest`, an action pinned by commit SHA, is reached only at both."""
     where = f"{before.name} in {before.file}"
     if after is None:
         return [_missed(dep_id, f"{where} is gone")]
@@ -1604,14 +1611,18 @@ def _target(
     )
     if changed:
         return [_missed(dep_id, f"{where} changed its {', '.join(changed)}, not only its version")]
-    value, digest = after.facts.get("currentValue"), after.facts.get("currentDigest")
+    value, pinned = after.facts.get("currentValue"), after.facts.get("currentDigest")
+    if digest:
+        if (value, pinned) == (version, digest):
+            return []
+        return [_missed(dep_id, f"{where} is at {after.shown}, not at {version}@{digest}")]
     old_value, old_digest = before.facts.get("currentValue"), before.facts.get("currentDigest")
-    if version not in (value, digest):
+    if version not in (value, pinned):
         return [_missed(dep_id, f"{where} is at {after.shown}, not at {version}")]
-    if version == value and old_digest and digest == old_digest:
+    if version == value and old_digest and pinned == old_digest:
         # A version written next to a digest pin, with the pin left as it was.
         return [_missed(dep_id, f"{where} names {version} but is still pinned to {old_digest}")]
-    if version == digest and version != value and value != old_value:
+    if version == pinned and version != value and value != old_value:
         return [_missed(dep_id, f"{where} moved from {old_value} to {value} with its digest")]
     return []
 

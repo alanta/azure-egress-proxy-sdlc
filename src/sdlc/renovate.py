@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc.native import go_require_line
-from sdlc.subject import SAFE, child_env, git_env
+from sdlc.subject import COMMIT, SAFE, child_env, git_env
 
 VERSION = "44.264.1"
 IMAGE = (
@@ -42,7 +42,6 @@ SKIP_REASON_TEXT = {
 # Renovate update types that are not a newer version: pinning to a digest, for instance.
 NOT_AN_UPDATE = {"pin", "pinDigest"}
 UPDATE_TYPES = {"patch", "minor", "major", "digest"}
-COMMIT_SHA = re.compile("[0-9a-f]{40}")
 
 POLICY_PATH = ".github/renovate.json5"
 # Every file Renovate reads its configuration from (config/app-strings.js), apart from
@@ -448,7 +447,7 @@ def _lookup(manager: str, dep: dict, dep_id: str, looked_up_at: str) -> tuple[di
         if manager == "github-actions" and dep.get("currentDigest"):
             # The action is pinned by commit SHA: the commit this version's tag names.
             digest = update.get("newDigest")
-            if isinstance(digest, str) and COMMIT_SHA.fullmatch(digest):
+            if isinstance(digest, str) and COMMIT.fullmatch(digest):
                 candidate["digest"] = digest
         candidates.append(candidate)
     return {"state": "outdated", **lookup}, candidates

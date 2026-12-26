@@ -162,6 +162,34 @@ def scan_of(
     }
 
 
+ACTION_DEP = "github-actions:.github/workflows/ci.yml:actions/checkout"
+
+
+@pytest.fixture
+def pinned_action(repos, checked):
+    """An action pinned by commit SHA in the subject, and the scan of it that moves the action to
+    the given commit of the same tag."""
+    repo, _ = repos
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(f"- uses: actions/checkout@{'0' * 40} # v7\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "--quiet", "-m", "pin checkout")
+    checked["needs_review"] = True  # as any change to a workflow does
+
+    def scan_to(sha):
+        scan = scan_of(repo)
+        scan["inventory"].append(
+            _declaration(ACTION_DEP, ".github/workflows/ci.yml", "actions/checkout", "v7")
+        )
+        [target] = scan["selection"]["units"][0]["targets"]
+        target |= {"dependency": ACTION_DEP, "current": "v7", "version": "v7", "digest": sha}
+        target["update_type"] = "digest"
+        return scan
+
+    return scan_to
+
+
 @pytest.fixture
 def checked(monkeypatch):
     """The fake check, and how it judges: `passes`, `failure` and `needs_review` can be
@@ -1141,16 +1169,12 @@ def test_a_changed_unit_rebuilds_everything_above_it(repos, checked, verifier):
 
 
 @pytest.mark.parametrize(("digest", "joined"), [("a" * 40, "kept"), ("b" * 40, "built")])
-def test_a_group_is_reused_only_for_its_commit_of_a_tag(repos, checked, digest, joined):
+def test_a_group_is_reused_only_for_its_commit_of_a_tag(
+    repos, checked, pinned_action, digest, joined
+):
     repo, fork_path = repos
-
-    def pinned(sha):
-        scan = scan_of(repo)
-        scan["selection"]["units"][0]["targets"][0]["digest"] = sha
-        return scan
-
-    run_whole(repo, fork_path, FakeGitHub(), pinned("a" * 40))
-    [unit] = run_whole(repo, fork_path, FakeGitHub(), pinned(digest))["units"]
+    run_whole(repo, fork_path, FakeGitHub(), pinned_action("a" * 40))
+    [unit] = run_whole(repo, fork_path, FakeGitHub(), pinned_action(digest))["units"]
     assert unit["outcome"] == "integrated" and unit["joined"] == joined
 
 

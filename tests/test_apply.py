@@ -181,6 +181,101 @@ def test_a_target_without_an_applier_stops_the_whole_unit_before_any_change(subj
     assert untouched(path, base)
 
 
+# Actions pinned by commit SHA, with their version in a comment.
+OLD_SHA, NEW_SHA = "1f40c72289eff860ee54a304f1438e3cff362e0a", "b" * 40
+WORKFLOW = ".github/workflows/ci.yml"
+QEMU = f"github-actions:{WORKFLOW}:docker/setup-qemu-action"
+SETUP_GO_ACTION = f"github-actions:{WORKFLOW}:actions/setup-go"
+CODEQL = f"github-actions:{WORKFLOW}:github/codeql-action"
+QEMU_LINE = f"        uses: docker/setup-qemu-action@{OLD_SHA} # v4.3.0"
+QEMU_RAISE = target(QEMU, "v4.3.0", "v4.4.0") | {"digest": NEW_SHA}
+
+
+def action_checkout(small, line, dep_id=QEMU):
+    """A checkout with a workflow whose second line is the action's, its commit and the
+    action's inventory."""
+    path, base = small({WORKFLOW: f"steps:\n{line}\n      # still v4.3.0 here\n".encode()})
+    return path, base, [entry(dep_id, WORKFLOW, 2, ecosystem="github-tags")]
+
+
+@pytest.mark.parametrize(
+    ("line", "update", "after"),
+    [
+        (QEMU_LINE, QEMU_RAISE, f"        uses: docker/setup-qemu-action@{NEW_SHA} # v4.4.0"),
+        # The scan names the repository, the line a path in it.
+        (
+            f"      - uses: github/codeql-action/init@{OLD_SHA} # v4.3.0",
+            QEMU_RAISE | {"dependency": CODEQL},
+            f"      - uses: github/codeql-action/init@{NEW_SHA} # v4.4.0",
+        ),
+        # A major tag that moved: only the SHA changes.
+        (
+            f"      - uses: actions/setup-go@{OLD_SHA} # v7",
+            target(SETUP_GO_ACTION, "v7", "v7", "digest") | {"digest": NEW_SHA},
+            f"      - uses: actions/setup-go@{NEW_SHA} # v7",
+        ),
+    ],
+)
+def test_a_pinned_action_changes_its_sha_and_version_and_nothing_else(small, line, update, after):
+    path, base, found = action_checkout(small, line, update["dependency"])
+    result = apply_unit(path, unit(update), found, base)
+    assert isinstance(result, Applied), result
+    assert changed_lines(path, base) == [f"-{line}", f"+{after}"]
+
+
+@pytest.mark.parametrize(
+    ("line", "update"),
+    [
+        # As when the fix version comes only from an advisory.
+        (QEMU_LINE, target(QEMU, "v4.3.0", "v4.4.0")),
+        (QEMU_LINE.removesuffix(" # v4.3.0"), QEMU_RAISE),
+        ("        uses: docker/setup-qemu-action@v4.3.0", QEMU_RAISE),
+    ],
+)
+def test_a_pinned_action_without_a_sha_or_a_version_comment_has_no_applier(small, line, update):
+    path, base, found = action_checkout(small, line)
+    result = apply_unit(path, unit(update), found, base)
+    assert isinstance(result, Stopped) and result.outcome == NO_APPLIER_YET
+    assert result.stopped["dependency"] == QEMU
+    assert result.stopped["line"] == 2
+    assert untouched(path, base)
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (QEMU_LINE.replace("v4.3.0", "v4.2.0"), "v4.3.0 isn't on line 2"),
+        (f"{QEMU_LINE}, v4.3.0", "v4.3.0 appears 2 times"),
+        (f"{QEMU_LINE} {OLD_SHA}", f"{OLD_SHA} appears 2 times"),
+    ],
+)
+def test_a_pinned_action_whose_line_isnt_as_recorded_fails(small, line, why):
+    path, base, found = action_checkout(small, line)
+    result = apply_unit(path, unit(QEMU_RAISE), found, base)
+    assert isinstance(result, Stopped) and result.outcome == APPLY_FAILED
+    assert why in result.stopped["detail"]
+    assert untouched(path, base)
+
+
+def test_a_unit_mixes_pinned_actions_and_a_tag(subject):
+    path, base = subject
+    setup_go = target(SETUP_GO_ACTION, "v7", "v7", "digest") | {"digest": "c" * 40}
+    paths_filter = target(PATHS_FILTER, "v4.0.3", "v4.1.0") | {"digest": NEW_SHA}
+    found = [*INVENTORY, entry(SETUP_GO_ACTION, WORKFLOW, 81, ecosystem="github-tags")]
+    result = apply_unit(path, unit(setup_go, DOCKERFILE_TAG, paths_filter), found, base)
+
+    assert isinstance(result, Applied), result
+    assert result.step["changed_files"] == [WORKFLOW, "proxy/Dockerfile"]
+    assert changed_lines(path, base) == [
+        "-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3",
+        f"+        uses: dorny/paths-filter@{NEW_SHA} # v4.1.0",
+        "-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7",
+        f"+        uses: actions/setup-go@{'c' * 40} # v7",
+        "-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.25-alpine AS build",
+        "+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS build",
+    ]
+
+
 def test_no_applier_wins_over_a_failure_whatever_the_order(subject):
     path, base = subject
     result = apply_unit(
