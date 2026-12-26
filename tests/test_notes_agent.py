@@ -43,7 +43,7 @@ UNIT = {"name": "aspire", "reasons": ["batch"], "targets": [target(HOST), target
 
 def collected(*notes, left_out=False, unread=()):
     found = tuple(Note(version=v, text=t, link=f"https://github.com/x/y/{v}") for v, t in notes)
-    return Collected(notes=found, left_out=left_out, unread=unread, none=None, link=None)
+    return Collected(notes=found, left_out=left_out, unread=unread, link=None)
 
 
 ASPIRE = collected(("v17.1.0", "Fixes."), ("v17.0.0", "AddProject is deprecated."))
