@@ -393,9 +393,28 @@ def render(record: dict[str, Any]) -> str:
     if "ci" in release:
         lines += ["", "Its CI on the subject:", ""]
         lines += _ci(release["ci"]) + _failed_checks(release["ci"])
+    if "comment" in release:
+        lines += ["", *_comment(release["comment"])]
     if record.get("closing", {}).get("state") == "not_done":
         lines += ["", f"Unit PRs not closed: {text(record['closing']['reason'])}"]
     return "\n".join(lines) + "\n"
+
+
+def _comment(comment: dict[str, Any]) -> list[str]:
+    """What came of the release PR's comment on its breaking updates, and the agent's steps."""
+    said = comment["state"]
+    if said == "none":
+        said = "none, it holds no breaking update"
+    if "url" in comment:
+        said = f"[{said}]({comment['url']})"
+    if "reason" in comment:
+        said += f": {text(comment['reason'])}"
+    steps = [line for step in comment.get("steps", []) for line in _step(step)]
+    return [
+        f"Its comment on what the breaking updates change: {said}",
+        *([""] if steps else []),
+        *steps,
+    ]
 
 
 def _concerns(escalation: dict[str, Any]) -> str:

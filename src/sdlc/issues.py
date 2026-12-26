@@ -1,14 +1,15 @@
 """The machine account's own issues on a repository, as the status issue and the need issues
-find and open them (factory-visibility, design decisions 7 and 8).
+find and open them (factory-visibility, design decisions 7 and 8), and its own comments on a PR,
+which GitHub keeps as an issue's.
 
-An issue counts only when the machine account opened it: anyone can copy a marker or a title,
-and labels need triage rights the account hasn't got. Every page of the account's issues is
+An issue or a comment counts only when the machine account wrote it: anyone can copy a marker or
+a title, and labels need triage rights the account hasn't got. Every page of the account's is
 read before the caller writes anything, since "none found" might not be true and would make a
 duplicate. Only GitHub's API gets the machine token; any error is redacted before it is kept.
 """
 
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ from sdlc.prepare_record import DETAIL_LENGTH
 
 PAGE = 100
 PERMISSION = "Issues: read"
+COMMENTS_PERMISSION = "Pull requests: read"
 
 Send = deliver.Send
 
@@ -28,6 +30,14 @@ class Issue:
 
     number: int
     open: bool
+    body: str
+
+
+@dataclass(frozen=True)
+class Comment:
+    """A comment the machine account wrote on a PR."""
+
+    id: int
     body: str
 
 
@@ -48,17 +58,15 @@ def listed(repository: str, account: str, token: str, send: Send) -> list[Issue]
     query = urllib.parse.urlencode({"creator": account, "state": "all", "per_page": PAGE})
     url = f"{API}/repos/{repository}/issues?{query}"
     found = []
-    for item in ci.pages(_getter(send), url, token, "issues", PERMISSION, None):
-        if not isinstance(item, dict):
-            raise Unavailable("GitHub's answer for the issues has one that isn't an object.")
-        if "pull_request" in item or not _by(item, "user", account):
+    for number, body, item in _written_by(
+        account, url, "issues", PERMISSION, "number", token, send
+    ):
+        if "pull_request" in item:
             continue
-        number, state, body = _number(item), item.get("state"), item.get("body")
-        if number is None:
-            raise Unavailable("GitHub's answer for the issues has one without its number.")
+        state = item.get("state")
         if state not in ("open", "closed"):
             raise Unavailable(f"GitHub's answer gives issue {number} no state it knows.")
-        found.append(Issue(number, state == "open", body if isinstance(body, str) else ""))
+        found.append(Issue(number, state == "open", body))
     return found
 
 
@@ -86,6 +94,29 @@ def edit(repository: str, number: int, change: dict[str, Any], token: str, send:
     deliver.call(send, "PATCH", f"{API}/repos/{repository}/issues/{number}", token, change)
 
 
+def comments(repository: str, pr: int, account: str, token: str, send: Send) -> list[Comment]:
+    """Every comment `account` wrote on a PR, oldest first, read from every page. Raises
+    Unavailable when a page can't be read or doesn't hold what a comment listing holds."""
+    url = f"{API}/repos/{repository}/issues/{pr}/comments?per_page={PAGE}"
+    own = _written_by(account, url, "comments", COMMENTS_PERMISSION, "id", token, send)
+    return [Comment(number, body) for number, body, _ in own]
+
+
+def add_comment(repository: str, pr: int, body: str, token: str, send: Send) -> int:
+    """Comment on a PR, and the comment's id. Raises DeliveryError."""
+    url = f"{API}/repos/{repository}/issues/{pr}/comments"
+    number = _number(deliver.call(send, "POST", url, token, {"body": body}, ok=(201,)), "id")
+    if number is None:
+        raise deliver.DeliveryError("GitHub's answer to posting a comment has no id.")
+    return number
+
+
+def edit_comment(repository: str, comment: int, body: str, token: str, send: Send) -> None:
+    """Replace a comment's body. Raises DeliveryError."""
+    url = f"{API}/repos/{repository}/issues/comments/{comment}"
+    deliver.call(send, "PATCH", url, token, {"body": body})
+
+
 def not_kept(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
     """The result of a part that couldn't be kept: not done when nothing was written, as
     GitHub's issues couldn't all be read or the token's account wasn't confirmed; failed when a
@@ -96,14 +127,30 @@ def not_kept(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
     return {"state": state, "reason": deliver.redact(reason, *tokens)[:DETAIL_LENGTH]}
 
 
+def _written_by(
+    account: str, url: str, what: str, permission: str, field: str, token: str, send: Send
+) -> Iterator[tuple[int, str, dict[str, Any]]]:
+    """The number (in `field`), the body and the whole of each item `account` wrote in a listing
+    of `what`, from every page. Raises Unavailable."""
+    for item in ci.pages(_getter(send), url, token, what, permission, None):
+        if not isinstance(item, dict):
+            raise Unavailable(f"GitHub's answer for the {what} has one that isn't an object.")
+        if not _by(item, "user", account):
+            continue
+        number, body = _number(item, field), item.get("body")
+        if number is None:
+            raise Unavailable(f"GitHub's answer for the {what} has one without its {field}.")
+        yield number, body if isinstance(body, str) else "", item
+
+
 def _by(item: dict[str, Any], field: str, account: str) -> bool:
     login = deliver.at(item, field, "login")
     return isinstance(login, str) and login.casefold() == account.casefold()
 
 
-def _number(answer: Any) -> int | None:
-    """An issue's number in GitHub's answer, or None when it has none."""
-    number = answer.get("number") if isinstance(answer, dict) else None
+def _number(answer: Any, field: str = "number") -> int | None:
+    """An issue's number, or a comment's `id`, in GitHub's answer, or None when it has none."""
+    number = answer.get(field) if isinstance(answer, dict) else None
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         return None
     return number

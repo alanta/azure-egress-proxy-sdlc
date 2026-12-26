@@ -432,3 +432,59 @@ def test_a_candidate_has_no_commit_unless_a_pinned_action_gets_a_whole_sha(manag
     report = {"repositories": {"local": {"packageFiles": files}}}
     [candidate] = normalize(report, looked_up_at=AT).candidates
     assert "digest" not in candidate
+
+
+def test_an_entry_names_the_github_repository_it_is_built_from():
+    inventory = normalize(load("report-with-trial-policy.json"), looked_up_at=AT)
+    (aspire,) = by_name(inventory, "Aspire.AppHost.Sdk")
+    assert aspire["source_repository"] == "microsoft/aspire"
+
+
+def sourced(url):
+    """The inventory of a Bicep resource type whose lookup gave this source."""
+    dep = {"depName": "Microsoft.Storage/storageAccounts", "currentValue": "2023-01-01"}
+    if url is not None:
+        dep["sourceUrl"] = url
+    files = {"bicep": [{"packageFile": "main.bicep", "deps": [dep]}]}
+    report = {"repositories": {"local": {"packageFiles": files}}}
+    return normalize(report, looked_up_at=AT).dependencies[0]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/dotnet/Open-API.NET",
+        "https://github.com/dotnet/Open-API.NET/",
+        "https://github.com/dotnet/Open-API.NET.git",
+        "https://github.com/dotnet/Open-API.NET/tree/main/x",
+    ],
+)
+def test_a_github_source_url_names_its_repository(url):
+    assert sourced(url)["source_repository"] == "dotnet/Open-API.NET"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        None,
+        "https://go.googlesource.com/vuln",
+        "http://github.com/o/n",
+        "https://github.com.evil.example/o/n",
+        "https://evil.example/github.com/o/n",
+        "https://evil.example/?u=https://github.com/o/n",
+        "https://user:secret@github.com/o/n",
+        "https://github.com@evil.example/o/n",
+        "https://github.com/o",
+        "https://github.com/../n",
+        "https://github.com/o/..",
+        "https://github.com/o/.",
+        "https://github.com/o/n/../../p/q",
+        "https://github.com/o/n?tab=readme",
+        "https://github.com/o/n#readme",
+        "https://github.com/o/n\n",
+        "https://github.com/o/n%2F..",
+        42,
+    ],
+)
+def test_any_other_source_names_no_repository(url):
+    assert "source_repository" not in sourced(url)

@@ -453,11 +453,12 @@ class FakeGitHub:
         self.events.setdefault(number, []).append({"event": "closed", "actor": {"login": by}})
 
     def comment_list(self, number):
+        """A PR's comments, each with an id GitHub gives no other: the PR's number, then its
+        place."""
         return [
-            {"user": {"login": ACCOUNT}, "body": each}
-            if isinstance(each, str)
-            else {"user": {"login": each[0]}, "body": each[1]}
-            for each in self.comments.get(number, [])
+            {"id": 1000 * number + place, "user": {"login": author}, "body": body}
+            for place, each in enumerate(self.comments.get(number, []))
+            for author, body in [(ACCOUNT, each) if isinstance(each, str) else each]
         ]
 
     def paged(self, parts, items):
@@ -638,12 +639,16 @@ class FakeGitHub:
                 return ok(self.view(self.prs[number]))
         if method == "GET" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
             number = int(path.split("/")[-2])
-            page = int(parse_qs(parts.query).get("page", ["1"])[0])
-            return ok(self.comment_list(number) if page == 1 else [])
+            return self.paged(parts, self.comment_list(number))
         if method == "POST" and re.fullmatch(f"/repos/{SUBJECT}/issues/[0-9]+/comments", path):
             number = int(path.split("/")[-2])
             self.comments.setdefault(number, []).append(payload["body"])
-            return Response(201, {}, b"{}")
+            return Response(201, {}, json.dumps(self.comment_list(number)[-1]).encode())
+        found = re.fullmatch(f"/repos/{SUBJECT}/issues/comments/([0-9]+)", path)
+        if found and method == "PATCH" and payload:
+            number, place = divmod(int(found.group(1)), 1000)
+            self.comments[number][place] = payload["body"]
+            return ok(self.comment_list(number)[place])
         if method == "PATCH" and path.startswith(f"/repos/{SUBJECT}/pulls/"):
             number = int(path.rsplit("/", 1)[1])
             if payload.get("state") == "closed":

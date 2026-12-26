@@ -15,12 +15,14 @@ from sdlc import (
     fork_ci,
     fork_guard,
     integration_branch,
+    release_notes,
     verify,
     verify_policy,
 )
 from sdlc.agent_log import AgentLog
 from sdlc.branch import _ok, canonical_reasons
 from sdlc.dependabot import get as http_get
+from sdlc.notes_agent import Explained
 from sdlc.prepare.reasons import (
     CAP_SPENT,
     CAP_USD,
@@ -79,6 +81,15 @@ class Withheld:
         return {"waits_for_budget": True} if self.by_budget else {}
 
 
+@dataclass(frozen=True)
+class NotesRead:
+    """What a run read about a breaking unit: the release notes of its targets, by dependency,
+    and what the agent made of them, None when there were none to give it."""
+
+    collected: dict[str, release_notes.Collected]
+    explained: Explained | None = None
+
+
 @dataclass
 class Run:
     """What a prepare run integrates with: the scan record it works from, the policy text the
@@ -107,6 +118,8 @@ class Run:
     # How the check reads a Go module's go.mod at a version (check.GoSelection); tests give a
     # fake.
     go_mod_reader: Callable[..., str] = verify.go_mod_at
+    # How a target's release notes are collected; tests give a fake.
+    collect_notes: Callable[..., release_notes.Collected] = release_notes.collect
     # Where git fetches the subject from, for the head of a PR the maintainer closed.
     subject_url: str | None = None
     # How many units this run gave the agent, and what its agent steps cost: None once a
@@ -118,6 +131,9 @@ class Run:
     # The tips this run dispatched the dry run on, in any pass: GitHub may not list the
     # dispatched run yet when the next pass reads it.
     dispatched: set[str] = field(default_factory=set)
+    # The release notes read for the release PR's comment, by breaking unit, in any pass: no
+    # later pass pays for them again (`prepare.notes_comment`).
+    notes: dict[str, NotesRead] = field(default_factory=dict)
     # The units an error nothing here expected stopped, in any pass, which makes the run fail.
     unexpected: list[str] = field(default_factory=list)
     # What the current pass has read; a followed run starts each pass with a new one.
@@ -165,9 +181,9 @@ class Run:
         return self.agent_runner(workspace, command, token, settings, log)
 
     def start_agent(self, unit: str, role: str, what: str) -> AgentLog | None:
-        """The log of the agent's run for a unit in a role (`apply`, `repair` or
-        `integration-repair`), in the run directory, reporting `what` the agent does with the
-        log's path: None without a run directory, and the stream is read for its result and
+        """The log of the agent's run for a unit in a role (`apply`, `repair`,
+        `integration-repair` or `notes`), in the run directory, reporting `what` the agent does
+        with the log's path: None without a run directory, and the stream is read for its result and
         tool calls only."""
         if self.directory is None:
             self.progress(what, unit)

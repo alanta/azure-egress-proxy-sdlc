@@ -55,7 +55,7 @@ def safe(text: str, tokens: Iterable[str]) -> str:
     token can't take the marker with it."""
     values = sorted({t for t in tokens if t}, key=len, reverse=True)
     parts = _token_pattern(tuple(values)).split(text) if values else [text]
-    text = redact(REDACTED.join(_cleaned(p) for p in parts), values)
+    text = redact(REDACTED.join(cleaned(p) for p in parts), values)
     return text if len(text) <= LINE_LENGTH else text[: LINE_LENGTH - 5] + "[cut]"
 
 
@@ -64,7 +64,9 @@ def _token_pattern(values: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile("|".join(_HIDDEN.join(re.escape(c) for c in v) for v in values))
 
 
-def _cleaned(text: str) -> str:
+def cleaned(text: str) -> str:
+    """The text without escape sequences and what is never shown, and with a space for each
+    control character and line separator (`_REMOVED`, `_SPACED`)."""
     text = _ESCAPE.sub("", text)
     return "".join(
         " " if c != "\t" and unicodedata.category(c) in _SPACED else c

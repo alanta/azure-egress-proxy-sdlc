@@ -14,7 +14,7 @@ on:
           - alanta/azure-egress-proxy-scratch
         default: alanta/azure-egress-proxy
       max-agent-units:
-        description: Most units to give the agent; 0 keeps it out
+        description: Most units to give the agent to change or repair; 0 keeps it out of the run
         type: string
         default: "20"
 

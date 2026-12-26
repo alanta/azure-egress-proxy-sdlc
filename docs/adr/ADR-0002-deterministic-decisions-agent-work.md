@@ -87,8 +87,9 @@ The decision has been made to adopt option 2: deterministic tools own the decisi
   * A diff policy decides which paths and sizes need human review whatever the checks say, such as workflows, `infra/` and authentication code.
   * The subject's CI then validates every affected output.
 * **Upstream text is contained.**
-  * Release notes and migration guides come only from the source repository that the registry metadata points to, fetched from allowed domains. The record keeps each text's source and hash.
-  * A reading step without tools turns them into structured facts, each with its source link. The acting agent gets those facts, not the raw text.
+  * Release notes come only from the registry and from the source repository that its metadata points to, fetched by the system from allowed domains.
+  * The agent that reads them isn't the one that acts. It gets the notes, and can read and search a copy of the subject (Read, Grep and Glob), because what a change means for the subject can't be told without its code. It can't run a command, write a file or open an address, so notes that mislead it can at worst make its own points wrong.
+  * It answers with structured points, each naming the version whose notes say so. The system posts them on the release PR as plain text, with links of its own to the notes. They are for the maintainer: no gate and no other agent gets them, nor the raw text.
   * The agent works in a sandbox without credentials. Whether it may ever hold the fork token is decided together with its guardrails.
   * Agent work never qualifies for automatic merge until the record shows that the category holds up.
 * **An agent may build the deterministic tooling** (appliers, custom managers) at development time, through normal review.
@@ -96,7 +97,6 @@ The decision has been made to adopt option 2: deterministic tools own the decisi
 ### Potential next steps
 * Define the selection, including the deterministic "breaking" mark (`update-selection`).
 * Define the appliers, the re-scan check, the diff policy and the delivery to the fork (`fork-mode-delivery`).
-* Design the reading step's structured facts and the agent's sandbox, in the change that brings in the agent.
 
 ## Links
 * [ADR-0001: How updates are applied](ADR-0001-how-updates-are-applied.md)
