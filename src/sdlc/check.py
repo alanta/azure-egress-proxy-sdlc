@@ -15,7 +15,9 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   declaration of the same name in a file; one that appears fails as added (below). A lock
   file's entry for a NuGet target or derived target may follow it to its version, and so may
   one an MSBuild SDK references implicitly follow the SDK's raise in its project's lock file,
-  but not change how it is locked;
+  but not change how it is locked. Where the unit targets that SDK itself, such an entry must
+  follow it to its version or be gone from the lock file, and is listed with the transitive
+  changes;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -1053,9 +1055,10 @@ def compare(
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
     make (raised_by_tooling). Each `derived` target must be at its derived version, and a lock
     file's entries follow a NuGet one as they follow a target. `nuget` lets the packages an
-    MSBuild SDK references implicitly follow its raise, and says why a moved central version
-    isn't a raise the SDK forces. For the integration's repair, which has no targets, a go.mod
-    requirement `// indirect` is a declared dependency like any other: none may change."""
+    MSBuild SDK references implicitly follow its raise, or be gone where the SDK is a target,
+    and says why a moved central version isn't a raise the SDK forces. For the integration's
+    repair, which has no targets, a go.mod requirement `// indirect` is a declared dependency
+    like any other: none may change."""
     nuget = nuget or nuget_check.Moves()
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
@@ -1115,6 +1118,14 @@ def compare(
                 f | {"kind": DERIVED_NOT_REACHED}
                 for f in _target(dep_id, by_derived[dep_id]["version"], before, after)
             ]
+        elif before is not None and (sdk := nuget.sdk_target(before.file, before.name)):
+            # Also when it didn't move: a lock file left behind its SDK fails.
+            problems = (
+                _follow(dep_id, {sdk.version: sdk.dependency}, before, after) if after else []
+            )
+            failures += problems
+            if not problems:
+                moved.append(_moved(dep_id, before, after))
         elif before is not None and after is not None and before.facts == after.facts:
             continue
         elif before is None and dep_id in nuget.added:

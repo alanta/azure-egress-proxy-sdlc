@@ -19,6 +19,10 @@ check call, each with its own reading of the commit the change was built on:
   the targets' version.
 - Anything else is left to be pinned in the project.
 
+A target that is an MSBuild SDK's declaration needs no plan, as the applier raises it on its line.
+Which packages of its project's lock file follow it is decided here too, by the same rules
+(`sdk_target`).
+
 The SDK is the one versioned SDK of the project's file, in `Project`'s attribute or an `Sdk`
 element, which the inventory declares on a line. What can't be decided is never guessed, and
 raises Undecidable naming the target that stopped it:
@@ -97,7 +101,8 @@ class SdkRaise:
     """The raise of a project's MSBuild SDK on its declaration's line, and the targets it sets;
     the project's lock file, the central file that governs the project's versions, if any, and
     the packages the SDK references implicitly, which follow it: those the lock file locks as
-    Direct in every framework, at the SDK's current version, while no declaration names them."""
+    Direct in every framework, at the SDK's current version, while no declaration names them.
+    It sets no targets when the SDK is itself a target of the unit (`sdk_target`)."""
 
     dependency: str
     file: str
@@ -118,6 +123,10 @@ class SdkRaise:
             "version": self.version,
             "sets": list(self.sets),
         }
+
+    def references(self, lock: str, package: str) -> bool:
+        """Whether the package of the lock file is one the SDK references implicitly."""
+        return lock == self.lock and package.casefold() in {n.casefold() for n in self.implicit}
 
 
 @dataclass(frozen=True)
@@ -204,6 +213,35 @@ def plan(
         drift += governed
         pins += pinned
     return Plan(tuple(raises), tuple(sorted(drift, key=lambda d: d.dependency)), tuple(pins))
+
+
+def sdk_target(
+    dependency: str,
+    version: str,
+    path: str,
+    inventory: Iterable[Declared],
+    locks: Mapping[str, Any],
+    files: Mapping[str, bytes],
+) -> SdkRaise | None:
+    """The raise to `version` of an MSBuild SDK whose declaration is itself a target of the unit,
+    with the packages it references implicitly in the lock file at `path`, beside its project.
+    None when it references none there. The rest is as for `plan`. Raises Undecidable when which
+    packages those are can't be told."""
+    nuget = [d for d in inventory if d.dependency.startswith(NUGET)]
+    base = _Base(nuget, locks, files, frozenset({dependency}))
+    lock, project, sdks = _read(path, dependency, base)
+    current = next(d.current for d in nuget if d.dependency == dependency)
+    candidates = [
+        _Target(f"{LOCKED}{path}:{name}", name, version) for name in lock.implicit(set(), current)
+    ]
+    if not candidates:
+        return None
+    central, governing = _governing(project, candidates, base)
+    implicit = lock.implicit({d.name.casefold() for d in governing}, current)
+    if not implicit:
+        return None
+    _, line = _setting_sdk(project, sdks, f"{LOCKED}{path}:{implicit[0]}", base)
+    return SdkRaise(dependency, project, line, current, version, (), path, central, implicit)
 
 
 def _plan_lock(
@@ -339,10 +377,17 @@ def _sdk_raise(
     base: _Base,
 ) -> tuple[Declared, int, str]:
     """The SDK that sets the targets, its declaration's line, and the targets' new version it is
-    raised to from the version they are locked at: they must agree, and it must be a raise."""
+    raised to from the version they are locked at: they must agree, it must be a raise, and the
+    SDK may not be a target of the unit itself."""
     first = setting[0].dependency
     declaration, line = _setting_sdk(project, sdks, first, base)
     name, current = declaration.name, declaration.current
+    if declaration.dependency in base.targets:
+        raise Undecidable(
+            f"{first} is set by {name}, whose declaration {declaration.dependency} is a target "
+            "of the unit too",
+            dependency=first,
+        )
     for target in setting:
         locked = {entry.resolved for entry in lock.entries(target.package)}
         if locked != {current}:
@@ -373,8 +418,8 @@ def _setting_sdk(
     project: str, sdks: list[msbuild.Sdk], first: str, base: _Base
 ) -> tuple[Declared, int]:
     """The SDK that sets packages of the project: its one versioned SDK, not imported, which
-    the inventory declares on one line of it, at the same version, and which isn't a target
-    of the unit itself. Its declaration and that line."""
+    the inventory declares on one line of it, at the same version. Its declaration and that
+    line."""
     if len(sdks) != 1 or sdks[0].imported:
         shown = ", ".join(
             f"{sdk.name}/{sdk.version}{' in an Import' if sdk.imported else ''}" for sdk in sdks
@@ -403,12 +448,6 @@ def _setting_sdk(
         raise Undecidable(
             f"{first} is set by {name}, which {project} declares at {current} "
             f"and the inventory at {declaration.current}",
-            dependency=first,
-        )
-    if declaration.dependency in base.targets:
-        raise Undecidable(
-            f"{first} is set by {name}, whose declaration {declaration.dependency} is a target "
-            "of the unit too",
             dependency=first,
         )
     return declaration, line
