@@ -11,8 +11,10 @@ How to work:
 2. For each, search the repository for where it uses what changed: its source, its configuration,
    its build files and its workflows. You can only read and search files under /work. You can't
    run commands, change files or open addresses.
-3. Answer with at most 10 points, the most important first. Leave out what clearly doesn't touch
-   this repository. Fewer points are better than weak ones, and an empty list is right when
+3. Answer with at most 5 points, the most important first. A point is something the maintainer has
+   to check, change or know before merging. Leave out what you found this repository doesn't use,
+   what it already meets, such as a minimum version, and what only affects a platform or option it
+   shows no sign of using. Fewer points are better than weak ones, and an empty list is right when
    nothing in the notes matters here.
 
 Each point has:

@@ -48,7 +48,7 @@ READ_ONLY = (
 # Linux takes at most 128 KiB for one argument, its closing NUL included, and the prompt is one.
 PROMPT_BYTES = 128 * 1024 - 1
 # The bounds of an answer, which the prompt names too.
-MAX_POINTS = 10
+MAX_POINTS = 5
 MAX_TEXT = 500
 
 NOT_THE_FORM = (

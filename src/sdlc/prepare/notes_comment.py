@@ -200,7 +200,9 @@ def render(
     """The comment: its marker, what it is, and a section per unit. It stays under GitHub's size
     limit whatever the notes and the points hold, and says what that leaves out."""
     head = f"{MARKER.format(key=key)}\n{HEADING}\n\n{INTRODUCTION if units else NO_UNITS}\n"
-    sections = [_section(unit, notes[unit["name"]], inventory) for unit in units]
+    # What the agent got notes of comes first: the rest only say that there is nothing to read.
+    ordered = sorted(units, key=lambda unit: notes[unit["name"]].explained is None)
+    sections = [_section(unit, notes[unit["name"]], inventory) for unit in ordered]
     room = deliver.BODY_LIMIT - len(head)
     if sum(map(len, sections)) > room:
         sections = [_cut(section, room // len(sections)) for section in sections]
