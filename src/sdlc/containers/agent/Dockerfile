@@ -53,11 +53,15 @@ COPY --from=claude /usr/local/bin/claude /usr/local/bin/claude
 # image, such as python3.
 RUN mkdir -m 1777 /home/agent /work
 
+# The two Aspire settings: building an AppHost on Aspire 17 runs the Aspire CLI, which would send
+# usage data and look for a newer version of itself. The proxy refuses both, which holds the unit.
 ENV HOME=/home/agent \
     PATH=/usr/local/go/bin:$PATH:/home/agent/go/bin \
     GOPATH=/home/agent/go \
     GOTOOLCHAIN=local \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    ASPIRE_CLI_TELEMETRY_OPTOUT=true \
+    features__updateNotificationsEnabled=false \
     DOTNET_NOLOGO=1 \
     DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
     DOTNET_GENERATE_ASPNET_CERTIFICATE=false \

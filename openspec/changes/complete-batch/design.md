@@ -21,6 +21,7 @@ Both gaps come from the rehearsal in the proposal. Two things were checked befor
 1. **The SHA comes from Renovate's lookup, as the version does.** Looking it up again when applying would add a network call and a second source that can disagree.
 2. **The SHA is its own field, `digest`, on candidates and targets, and only pinned actions have it.** Putting it in `version` would lose the version for the comment and the report. It joins the fields that identify a target, because `v7` to `v7` would otherwise match every earlier attempt at that tag.
 3. **The check reuses the existing rule for which packages an SDK sets** (`_Lock.implicit`): locked as `Direct` at the SDK's version, with no declaration naming them. Only disappearing is new, and only for an SDK that is itself a target. New packages already pass as transitive changes or fail as today; the rehearsal needed no more.
+4. **Aspire's usage data and update check are switched off in the sandbox image,** not allowed through its proxy. Aspire 17's build runs the Aspire CLI, which contacted Application Insights, `169.254.169.254` and NuGet's search service. The first rerun held the update for that, as `update-escalation` says it should. Neither is needed to build, and with Aspire's own two settings nothing is refused.
 
 ## Risks / Trade-offs
 
