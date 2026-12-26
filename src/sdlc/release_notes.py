@@ -4,7 +4,8 @@ the target.
 A NuGet package's publisher comes first: the release notes its nuspec on nuget.org gives. When
 they link a changelog file in the package's source repository, that file's sections are the
 notes; when they are text of their own, that text is the target's. Otherwise the notes are the
-source repository's GitHub releases (explain-major-updates, design decision 2).
+source repository's GitHub releases (explain-major-updates, design decision 2), or else the few
+words the publisher put beside a link.
 
 Everything read is untrusted. Only nuget.org's and GitHub's APIs are asked, at addresses built
 here from checked parts, with every answer's size bounded. Of the links in a package's notes
@@ -21,7 +22,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sdlc import ci, dependabot, msbuild, semver
@@ -32,9 +33,9 @@ GITHUB = "https://github.com"
 PERMISSION = "Contents: read"
 TIMEOUT = 30
 
-# The notes' total length, in characters. A normal major is far below it (Aspire's three 17.x
-# releases are about 13,000), and at some 15,000 tokens it leaves an agent's step most of its
-# budget for reading the subject.
+# The length of the notes with their versions and links, in characters. A normal major is far
+# below it (Aspire's three 17.x releases are about 13,000), and at some 15,000 tokens it leaves
+# an agent's step most of its budget for reading the subject.
 MAX_LENGTH = 60_000
 # One answer's size, in bytes. A page of 100 releases with their files is 2 MB for Aspire.
 MAX_ANSWER = 16 * 1024 * 1024
@@ -42,17 +43,19 @@ MAX_NUSPEC = 1024 * 1024
 # A repository with more releases than this isn't read, rather than read in part: they aren't
 # listed in the order of their versions, so any that are missing could be the ones asked for.
 MAX_RELEASES = 1000
-# With a link in it, text shorter than this only says where the notes are ("Please checkout …").
+# With a link in it, text shorter than this mostly says where the notes are ("Please checkout …"),
+# so it only counts when no other source has notes.
 MIN_PROSE = 200
+MAX_LINK = 2000
 # Longer than any real version, and short enough for Python to read its numbers.
 MAX_VERSION = 100
 
 _PACKAGE_ID = re.compile(r"\w+(?:[.-]\w+)*", re.ASCII)
-_REPOSITORY = re.compile(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+")
 _LINK = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][A-Za-z0-9._~:/?#@!$&+,;=%-]*)?")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
 _HEADING_VERSION = re.compile(r"(?:version |release )?\[?v?(\d+\.\d[0-9A-Za-z.+-]*)", re.I | re.A)
-_FENCE = re.compile(r" {0,3}(```|~~~)")
+_UNRELEASED = re.compile(r"\[?unreleased\b", re.I)
+_FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})")  # with a backtick after it, ``` is inline code
 
 GitHubGet = Callable[..., Response]  # as dependabot.get: url, token and max_bytes
 NuGetGet = Callable[[str], Response]
@@ -70,7 +73,6 @@ class Collected:
     notes: tuple[Note, ...]  # newest first
     left_out: bool  # whether notes were cut or left out to stay within MAX_LENGTH
     unread: tuple[str, ...]  # each source that couldn't be read and why, also beside notes
-    none: str | None  # why there are none, when every source was read
     link: str | None  # to show: the publisher's, or else the repository's releases page
 
 
@@ -106,36 +108,30 @@ def collect(
     nuget: NuGetGet = nuget_get,
 ) -> Collected:
     """The notes of an inventory entry's versions above `current`, up to and including
-    `target`. Pre-releases count only when the target is one."""
+    `target`. Without notes and with nothing unread, there are none.
+
+    The entry comes from a valid scan record, whose schema holds `source_repository` to a
+    plain `owner/name`."""
     name = entry.get("source_repository")
-    repository = None
-    if isinstance(name, str) and _REPOSITORY.fullmatch(name):
-        repository = _Repository(name, token, get)
+    repository = _Repository(name, token, get) if name else None
     link = f"{GITHUB}/{name}/releases" if repository else None
     span = _Span.between(current, target)
     if span is None:
-        return Collected((), False, (), "Its versions can't be put in order.", link)
+        unordered = f"The versions {current} and {target} can't be put in order."
+        return Collected((), False, (unordered,), link)
 
-    notes: list[Note] = []
-    unread: list[str] = []
-    none: list[str] = []
+    published = _Published()
     if entry["ecosystem"] == "nuget":
         published = _published(entry["name"], span, repository, nuget)
-        notes, unread, link = published.notes, published.unread, published.link or link
-        none.append(published.none)
+    notes, unread = published.notes, published.unread
     if not notes and repository:
         try:
             notes = repository.release_notes(span)
         except Unavailable as error:
-            unread.append(f"The releases of {name}: {error}")
-        else:
-            none.append(f"{name} has no release with notes for {target}.")
-    elif not notes:
-        none.append("No source repository on GitHub is known for it.")
+            unread = [*unread, f"The releases of {name}: {error}"]
 
-    kept, left_out = _bounded(notes, span)
-    why = None if kept or unread else " ".join(none)
-    return Collected(kept, left_out, tuple(unread), why, link)
+    kept, left_out = _bounded(notes or published.beside_link, span)
+    return Collected(kept, left_out, tuple(unread), published.link or link)
 
 
 @dataclass(frozen=True)
@@ -151,11 +147,19 @@ class _Span:
         above, upto = _key(current), _key(target)
         return cls(above, upto, target) if above and upto else None
 
-    def holds(self, version: str) -> bool:
-        key = _key(version)
-        if key is None or not self.above < key <= self.upto:
-            return False
-        return _released(key) or not _released(self.upto)
+    def of(self, notes: list[Note]) -> list[Note]:
+        """A source's notes of these versions, or none when it has no version that is the
+        target itself. Then it may stop before the major, or number something else:
+        dotnet/dotnet's v10.0.116 is an SDK, not a version of Microsoft.Bcl.Cryptography
+        after 10.0.16."""
+        keys = [_key(note.version) for note in notes]
+        if self.upto not in keys:
+            return []
+        return [
+            note
+            for note, key in zip(notes, keys, strict=True)
+            if key and self.above < key <= self.upto and note.text
+        ]
 
 
 def _key(version: Any) -> tuple | None:
@@ -165,18 +169,14 @@ def _key(version: Any) -> tuple | None:
     return semver.key(version)
 
 
-def _released(key: tuple) -> bool:
-    return key[1] == 1
-
-
 @dataclass(frozen=True)
 class _Published:
     """What a package's publisher gave on nuget.org."""
 
-    notes: list[Note]
-    unread: list[str]
-    none: str  # why there are no notes, when they were read
-    link: str | None  # to the changelog, or else the first one given
+    notes: list[Note] = field(default_factory=list)
+    beside_link: list[Note] = field(default_factory=list)  # for when no other source has notes
+    unread: list[str] = field(default_factory=list)
+    link: str | None = None  # to the changelog, or else the first one given
 
 
 def _published(
@@ -185,26 +185,26 @@ def _published(
     try:
         said = _nuspec_notes(name, span.target, nuget)
     except Unavailable as error:
-        return _Published([], [f"The release notes on nuget.org: {error}"], "", None)
-    if not said:
-        return _Published([], [], "It has no release notes on nuget.org.", None)
-
-    links = [found.rstrip(".,;:!?") for found in _LINK.findall(said)]
-    none = "Its release notes on nuget.org only link elsewhere."
+        return _Published(unread=[f"The release notes on nuget.org: {error}"])
+    links = [found.rstrip(".,;:!?") for found in _LINK.findall(said) if len(found) <= MAX_LINK]
     link = links[0] if links else None
     unread: list[str] = []
     if repository and (changelog := repository.linked_changelog(links)):
         link = changelog.link
-        none = "The changelog its release notes link has none for these versions."
         try:
-            if notes := _sections(repository.read(changelog), span, link):
-                return _Published(notes, [], "", link)
+            if notes := span.of(_sections(repository.read(changelog), link)):
+                return _Published(notes, link=link)
         except Unavailable as error:
             unread.append(f"The changelog {link}: {error}")
-    if links and len(_LINK.sub("", said).strip()) < MIN_PROSE:
-        return _Published([], unread, none, link)
+
     page = f"https://www.nuget.org/packages/{name}/{urllib.parse.quote(span.target)}"
-    return _Published([Note(span.target, said, page)], unread, "", link)
+    text = [Note(span.target, said, page)]
+    prose = _LINK.sub("", said).strip()
+    if not re.search(r"\w", prose):
+        return _Published(unread=unread, link=link)
+    if prose == said or len(prose) >= MIN_PROSE:
+        return _Published(text, unread=unread, link=link)
+    return _Published(beside_link=text, unread=unread, link=link)
 
 
 def _nuspec_notes(name: str, version: str, nuget: NuGetGet) -> str:
@@ -292,12 +292,7 @@ class _Repository:
             raise Unavailable("GitHub's answer doesn't hold a text file.") from error
 
     def release_notes(self, span: _Span) -> list[Note]:
-        """The notes of the releases tagged with one of the versions. Raises Unavailable.
-
-        None count unless one is tagged with the target itself. Without one the tags number
-        something else: dotnet/dotnet's v10.0.116 is an SDK, not a version of
-        Microsoft.Bcl.Cryptography after 10.0.16.
-        """
+        """The notes of the releases tagged with one of the versions. Raises Unavailable."""
         url = f"{API}/repos/{self.name}/releases?per_page=100"
         listed = ci.pages(self._get, url, self.token or "", "releases", PERMISSION, None)
         found = list(itertools.islice(listed, MAX_RELEASES + 1))
@@ -309,39 +304,38 @@ class _Repository:
             body = release.get("body") if isinstance(release, dict) else None
             if not isinstance(tag, str) or not (body is None or isinstance(body, str)):
                 raise Unavailable("GitHub's answer has a release that isn't understood.")
-            if span.holds(tag) and not release.get("draft"):
+            if _key(tag) and not release.get("draft"):
                 page = f"{GITHUB}/{self.name}/releases/tag/{urllib.parse.quote(tag, safe='')}"
                 notes.append(Note(tag, (body or "").strip(), page))
-        if not any(_key(note.version) == span.upto for note in notes):
-            return []
-        return [note for note in notes if note.text]
+        return span.of(notes)
 
 
-def _sections(changelog: str, span: _Span, link: str) -> list[Note]:
-    """The changelog's sections for the versions, each from the heading that starts with its
-    version to the next version's, or the next heading of its level or above."""
+def _sections(changelog: str, link: str) -> list[Note]:
+    """The changelog's sections, each from a heading that starts with a version to the next, or
+    to what is unreleased. The first such heading sets the level: a deeper one is part of a
+    section, such as "### 10.0.0 SDK required". Raises Unavailable when there is none."""
     sections: list[tuple[str, list[str]]] = []
-    level = 0  # of the open section's heading; 0 when none is open
+    level = 6
+    is_open = False
     fence = None
     for line in changelog.splitlines():
         if mark := _FENCE.match(line):
-            fence = None if fence == mark[1] else fence or mark[1]
+            fence = None if fence and mark[1].startswith(fence) else fence or mark[1]
         heading = None if fence else _HEADING.match(line)
-        if heading:
+        if heading and len(heading[1]) <= level:
             version = _HEADING_VERSION.match(heading[2])
             if version and _key(version[1]):
-                level = len(heading[1])
+                level = level if sections else len(heading[1])
                 sections.append((version[1], []))
+                is_open = True
                 continue
-            if len(heading[1]) <= level:
-                level = 0
-        if level:
+            if _UNRELEASED.match(heading[2]):
+                is_open = False
+        if is_open:
             sections[-1][1].append(line)
-    return [
-        Note(version, text, link)
-        for version, lines in sections
-        if span.holds(version) and (text := "\n".join(lines).strip())
-    ]
+    if not sections:
+        raise Unavailable("none of its headings is recognised as a version.")
+    return [Note(version, "\n".join(lines).strip(), link) for version, lines in sections]
 
 
 def _bounded(notes: list[Note], span: _Span) -> tuple[tuple[Note, ...], bool]:
@@ -349,8 +343,9 @@ def _bounded(notes: list[Note], span: _Span) -> tuple[tuple[Note, ...], bool]:
     kept: list[Note] = []
     room = MAX_LENGTH
     for note in sorted(notes, key=lambda n: _key(n.version) or span.above, reverse=True):
+        room -= len(note.version) + len(note.link)
         if len(note.text) > room:
-            if room:
+            if room > 0:
                 kept.append(Note(note.version, note.text[:room], note.link))
             return tuple(kept), True
         kept.append(note)

@@ -96,20 +96,24 @@ def test_only_the_releases_above_the_current_version_are_collected():
     assert [(n.version, n.text, n.link) for n in found.notes] == [
         ("v1.0.1", "New.", "https://github.com/stripe/smokescreen/releases/tag/v1.0.1")
     ]
-    assert (found.left_out, found.unread, found.none) == (False, (), None)
+    assert (found.left_out, found.unread) == (False, ())
 
 
-def test_releases_are_newest_first_without_later_ones_drafts_and_prereleases():
-    tags = ["v1.0.0", "v2.0.0", "v1.10.0", "1.9.0", "v2.0.1", "v2.0.0-rc.1", "nightly", "v9" * 99]
+def test_releases_are_newest_first_without_later_ones_and_drafts():
+    tags = [
+        "v1.0.0",
+        "v2.0.0",
+        "v1.10.0",
+        "1.9.0",
+        "v2.0.1",
+        "v2.0.0-rc.1",
+        "nightly",
+        "\ud800",
+        "v9" * 99,
+    ]
     web = Web({SMOKESCREEN_RELEASES: [*map(release, tags), release("v1.11.0", draft=True)]})
     found = web.collect(SMOKESCREEN, "v1.0.0", "v2.0.0")
-    assert versions(found) == ["v2.0.0", "v1.10.0", "1.9.0"]
-
-
-def test_prereleases_count_when_the_target_is_one():
-    web = Web({SMOKESCREEN_RELEASES: [release("v2.0.0-rc.2"), release("v2.0.0-rc.1")]})
-    found = web.collect(SMOKESCREEN, "v1.0.0", "v2.0.0-rc.2")
-    assert versions(found) == ["v2.0.0-rc.2", "v2.0.0-rc.1"]
+    assert versions(found) == ["v2.0.0", "v2.0.0-rc.1", "v1.10.0", "1.9.0"]
 
 
 def test_every_page_of_releases_is_read():
@@ -135,6 +139,7 @@ def test_a_changelog_the_nuspec_links_gives_the_sections_between():
     assert [(n.version, n.text) for n in found.notes] == [
         ("3.6.0", "### Minor Changes\n\n- Six."),
         ("3.0.0", "```sh\n# 1.0.0 is a comment\n```\n\n- Three."),
+        ("3.0.0-beta.1", "- Beta."),
         ("2.18.0", "- Two."),
     ]
     assert {n.link for n in found.notes} == {CHANGELOG}
@@ -144,17 +149,6 @@ def test_a_changelog_the_nuspec_links_gives_the_sections_between():
 def test_of_several_linked_files_the_changelog_is_read():
     text = f"Highlights: https://github.com/scalar/scalar/blob/main/NEWS.md. Changes: {CHANGELOG}."
     web = Web({SCALAR_NUSPEC: nuspec(text), CHANGELOG_API: content("## 3.6.0\n- Six.\n")})
-    assert versions(web.collect(SCALAR, "2.17.9", "3.6.0")) == ["3.6.0"]
-
-
-def test_a_changelog_without_the_versions_leaves_it_to_the_releases():
-    web = Web(
-        {
-            SCALAR_NUSPEC: nuspec(CHANGELOG),
-            CHANGELOG_API: content("## 2.0.0\n- Two.\n"),
-            SCALAR_RELEASES: [release("3.6.0")],
-        }
-    )
     assert versions(web.collect(SCALAR, "2.17.9", "3.6.0")) == ["3.6.0"]
 
 
@@ -174,10 +168,6 @@ def test_notes_that_are_only_a_link_to_another_site_are_none_found_with_that_lin
     found = web.collect(CRYPTOGRAPHY, "10.0.16", "11.0.1")
     assert found.notes == ()
     assert found.unread == ()
-    assert found.none == (
-        "Its release notes on nuget.org only link elsewhere. "
-        "dotnet/dotnet has no release with notes for 11.0.1."
-    )
     assert found.link == link
 
 
@@ -226,35 +216,101 @@ def test_notes_that_are_text_are_the_targets(text):
 def test_a_package_without_notes_or_repository_has_none():
     entry = {"ecosystem": "nuget", "name": "Scalar.AspNetCore"}
     found = Web({SCALAR_NUSPEC: nuspec(None)}).collect(entry, "2.17.9", "3.6.0")
-    assert found.none == (
-        "It has no release notes on nuget.org. No source repository on GitHub is known for it."
-    )
     assert (found.notes, found.unread, found.link) == ((), (), None)
 
 
-def test_versions_that_cant_be_ordered_ask_nothing():
+def test_versions_that_cant_be_ordered_are_unread_and_ask_nothing():
     web = Web({})
     found = web.collect(SMOKESCREEN, "latest", "v2.0.0")
-    assert found.none == "Its versions can't be put in order."
+    assert found.unread == ("The versions latest and v2.0.0 can't be put in order.",)
     assert found.link == "https://github.com/stripe/smokescreen/releases"
     assert web.asked == []
 
 
+def size(note) -> int:
+    return len(note.version) + len(note.text) + len(note.link)
+
+
 def test_the_length_is_bounded_newest_first():
-    bodies = {"v3.0.0": "c" * (MAX_LENGTH - 10), "v2.0.0": "b" * 11, "v1.1.0": "a"}
+    bodies = {"v3.0.0": "c" * (MAX_LENGTH - 200), "v2.0.0": "b" * 200, "v1.1.0": "a"}
     web = Web({SMOKESCREEN_RELEASES: [release(t, b) for t, b in reversed(bodies.items())]})
     found = web.collect(SMOKESCREEN, "v1.0.0", "v3.0.0")
-    assert [(n.version, len(n.text)) for n in found.notes] == [
-        ("v3.0.0", MAX_LENGTH - 10),
-        ("v2.0.0", 10),
-    ]
+    assert versions(found) == ["v3.0.0", "v2.0.0"]
+    assert found.notes[1].text.strip("b") == ""
+    assert sum(map(size, found.notes)) == MAX_LENGTH
     assert found.left_out
 
 
 def test_notes_that_just_fit_are_whole():
-    web = Web({SMOKESCREEN_RELEASES: [release("v2.0.0", "b" * MAX_LENGTH)]})
+    link = "https://github.com/stripe/smokescreen/releases/tag/v2.0.0"
+    text = "b" * (MAX_LENGTH - len(link) - len("v2.0.0"))
+    web = Web({SMOKESCREEN_RELEASES: [release("v2.0.0", text)]})
     found = web.collect(SMOKESCREEN, "v1.0.0", "v2.0.0")
-    assert (len(found.notes[0].text), found.left_out) == (MAX_LENGTH, False)
+    assert (found.notes[0].text, found.left_out) == (text, False)
+
+
+def scalar_with(changelog: str, *releases: dict) -> Web:
+    return Web(
+        {
+            SCALAR_NUSPEC: nuspec(CHANGELOG),
+            CHANGELOG_API: content(changelog),
+            SCALAR_RELEASES: list(releases),
+        }
+    )
+
+
+def test_many_tiny_sections_stay_within_the_length():
+    tiny = "".join(f"## 3.0.{n}\n-\n" for n in range(5000))
+    found = scalar_with(f"## 3.6.0\n-\n{tiny}").collect(SCALAR, "2.17.9", "3.6.0")
+    assert found.left_out
+    assert sum(map(size, found.notes)) <= MAX_LENGTH
+
+
+def test_a_link_too_long_to_show_is_ignored():
+    link = "https://example.com/" + "x" * 900_000
+    web = Web({SCALAR_NUSPEC: nuspec(link), SCALAR_RELEASES: []})
+    found = web.collect(SCALAR, "2.17.9", "3.6.0")
+    assert (found.notes, found.link) == ((), "https://github.com/scalar/scalar/releases")
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "- intro\n### 10.0.0 SDK required\n- BREAKING\n### Removed\n- Foo gone",
+        "### 1.1 Removed APIs\n- x",
+        "## Features Added\n- Same level as the version.",
+        "```foo``` is gone",
+        "````md\n```\n## 1.0.0\n```\n````",
+    ],
+)
+def test_a_section_goes_on_to_the_next_version(section):
+    web = scalar_with(f"## 3.6.0\n{section}\n\n## 2.17.9\n- OLD")
+    found = web.collect(SCALAR, "2.17.9", "3.6.0")
+    assert [(n.version, n.text) for n in found.notes] == [("3.6.0", section)]
+
+
+@pytest.mark.parametrize("changelog", ["3.6.0\n-----\n- Six.", "## Scalar 3.6.0\n- Six."])
+def test_a_changelog_whose_form_isnt_recognised_is_unread(changelog):
+    found = scalar_with(changelog).collect(SCALAR, "2.17.9", "3.6.0")
+    assert found.notes == ()
+    assert found.unread == (
+        f"The changelog {CHANGELOG}: none of its headings is recognised as a version.",
+    )
+
+
+def test_a_changelog_without_the_target_leaves_it_to_the_releases():
+    web = scalar_with("## 2.18.0\n- Two.\n", release("3.6.0", "Six."))
+    found = web.collect(SCALAR, "2.17.9", "3.6.0")
+    assert [(n.version, n.text) for n in found.notes] == [("3.6.0", "Six.")]
+    assert found.unread == ()
+
+
+@pytest.mark.parametrize("releases", [[], [release("3.6.0", "Six.")]])
+def test_short_text_beside_a_link_counts_when_no_release_has_notes(releases):
+    text = "BREAKING: dropped netstandard2.0, Foo.Bar is removed. https://example.com/x"
+    web = Web({SCALAR_NUSPEC: nuspec(text), SCALAR_RELEASES: releases})
+    found = web.collect(SCALAR, "2.17.9", "3.6.0")
+    assert [n.text for n in found.notes] == ["Six." if releases else text]
 
 
 @pytest.mark.parametrize(
@@ -273,7 +329,7 @@ def test_notes_that_just_fit_are_whole():
 def test_a_nuspec_that_cant_be_read_is_unread(body, why):
     web = Web({SCALAR_NUSPEC: body, SCALAR_RELEASES: []})
     found = web.collect(SCALAR, "2.17.9", "3.6.0")
-    assert (found.notes, found.none) == ((), None)
+    assert found.notes == ()
     assert len(found.unread) == 1
     assert "nuget.org" in found.unread[0]
     assert why in found.unread[0]
@@ -299,7 +355,7 @@ def test_a_name_that_isnt_a_package_id_asks_nothing():
 def test_a_changelog_that_cant_be_read_is_unread(answer):
     web = Web({SCALAR_NUSPEC: nuspec(CHANGELOG), CHANGELOG_API: answer, SCALAR_RELEASES: []})
     found = web.collect(SCALAR, "2.17.9", "3.6.0")
-    assert (found.notes, found.none, found.link) == ((), None, CHANGELOG)
+    assert (found.notes, found.link) == ((), CHANGELOG)
     assert [u.startswith(f"The changelog {CHANGELOG}: ") for u in found.unread] == [True]
 
 
@@ -309,7 +365,7 @@ def test_a_changelog_that_cant_be_read_is_unread(answer):
 )
 def test_releases_that_cant_be_read_are_unread(answer):
     found = Web({SMOKESCREEN_RELEASES: answer}).collect(SMOKESCREEN, "v0.1.0", "v1.0.1")
-    assert (found.notes, found.none) == ((), None)
+    assert found.notes == ()
     assert [u.startswith("The releases of stripe/smokescreen: ") for u in found.unread] == [True]
 
 
