@@ -280,7 +280,7 @@
         },
         "source_repository": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "pattern": "^[A-Za-z0-9-]+/(?!\\.$|.*\\.\\.)[A-Za-z0-9_.-]+$(?!\\n)",
           "description": "The GitHub repository the dependency is built from, when the lookup names one."
         },
         "lookup": {

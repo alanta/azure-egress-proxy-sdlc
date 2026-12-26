@@ -938,3 +938,22 @@ def test_a_central_package_file_the_scan_couldnt_read_still_scopes_its_packages(
         }
     )
     assert validate_record(record) == []
+
+
+@pytest.mark.parametrize(
+    ("repository", "valid"),
+    [
+        ("dotnet/Open-API.NET", True),
+        ("o/.github", True),
+        ("../..", False),
+        ("o/..", False),
+        ("o/.", False),
+        ("o/a..b", False),
+        ("o.x/n", False),
+        ("o/n/p", False),
+        ("o/n\n", False),
+    ],
+)
+def test_a_source_repository_is_a_plain_owner_and_name(record, repository, valid):
+    record["inventory"][0]["source_repository"] = repository
+    assert (validate_record(record) == []) == valid
