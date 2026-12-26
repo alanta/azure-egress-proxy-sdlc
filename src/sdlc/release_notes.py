@@ -51,8 +51,7 @@ MAX_LINK = 2000
 MAX_VERSION = 100
 
 _PACKAGE_ID = re.compile(r"\w+(?:[.-]\w+)*", re.ASCII)
-# An address; none of its characters can end a Markdown link.
-LINK = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][A-Za-z0-9._~:/?#@!$&+,;=%-]*)?")
+_LINK = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][A-Za-z0-9._~:/?#@!$&+,;=%-]*)?")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*)")
 _HEADING_VERSION = re.compile(r"(?:version |release )?\[?v?(\d+\.\d[0-9A-Za-z.+-]*)", re.I | re.A)
 _UNRELEASED = re.compile(r"\[?unreleased\b", re.I)
@@ -187,7 +186,7 @@ def _published(
         said = _nuspec_notes(name, span.target, nuget)
     except Unavailable as error:
         return _Published(unread=[f"The release notes on nuget.org: {error}"])
-    links = [found.rstrip(".,;:!?") for found in LINK.findall(said) if len(found) <= MAX_LINK]
+    links = [found.rstrip(".,;:!?") for found in _LINK.findall(said) if len(found) <= MAX_LINK]
     link = links[0] if links else None
     unread: list[str] = []
     if repository and (changelog := repository.linked_changelog(links)):
@@ -200,7 +199,7 @@ def _published(
 
     page = f"https://www.nuget.org/packages/{name}/{urllib.parse.quote(span.target)}"
     text = [Note(span.target, said, page)]
-    prose = LINK.sub("", said).strip()
+    prose = _LINK.sub("", said).strip()
     if not re.search(r"\w", prose):
         return _Published(unread=unread, link=link)
     if prose == said or len(prose) >= MIN_PROSE:

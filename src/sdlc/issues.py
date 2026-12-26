@@ -9,7 +9,7 @@ duplicate. Only GitHub's API gets the machine token; any error is redacted befor
 """
 
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,17 +58,15 @@ def listed(repository: str, account: str, token: str, send: Send) -> list[Issue]
     query = urllib.parse.urlencode({"creator": account, "state": "all", "per_page": PAGE})
     url = f"{API}/repos/{repository}/issues?{query}"
     found = []
-    for item in ci.pages(_getter(send), url, token, "issues", PERMISSION, None):
-        if not isinstance(item, dict):
-            raise Unavailable("GitHub's answer for the issues has one that isn't an object.")
-        if "pull_request" in item or not _by(item, "user", account):
+    for number, body, item in _written_by(
+        account, url, "issues", PERMISSION, "number", token, send
+    ):
+        if "pull_request" in item:
             continue
-        number, state, body = _number(item), item.get("state"), item.get("body")
-        if number is None:
-            raise Unavailable("GitHub's answer for the issues has one without its number.")
+        state = item.get("state")
         if state not in ("open", "closed"):
             raise Unavailable(f"GitHub's answer gives issue {number} no state it knows.")
-        found.append(Issue(number, state == "open", body if isinstance(body, str) else ""))
+        found.append(Issue(number, state == "open", body))
     return found
 
 
@@ -100,17 +98,8 @@ def comments(repository: str, pr: int, account: str, token: str, send: Send) -> 
     """Every comment `account` wrote on a PR, oldest first, read from every page. Raises
     Unavailable when a page can't be read or doesn't hold what a comment listing holds."""
     url = f"{API}/repos/{repository}/issues/{pr}/comments?per_page={PAGE}"
-    found = []
-    for item in ci.pages(_getter(send), url, token, "comments", COMMENTS_PERMISSION, None):
-        if not isinstance(item, dict):
-            raise Unavailable("GitHub's answer for the comments has one that isn't an object.")
-        if not _by(item, "user", account):
-            continue
-        number, body = _number(item, "id"), item.get("body")
-        if number is None:
-            raise Unavailable("GitHub's answer for the comments has one without its id.")
-        found.append(Comment(number, body if isinstance(body, str) else ""))
-    return found
+    own = _written_by(account, url, "comments", COMMENTS_PERMISSION, "id", token, send)
+    return [Comment(number, body) for number, body, _ in own]
 
 
 def add_comment(repository: str, pr: int, body: str, token: str, send: Send) -> int:
@@ -136,6 +125,22 @@ def not_kept(error: Exception, tokens: tuple[str, ...]) -> dict[str, Any]:
     known = isinstance(error, Unavailable | deliver.DeliveryError)
     reason = str(error) if known else f"unexpected: {error!r}"
     return {"state": state, "reason": deliver.redact(reason, *tokens)[:DETAIL_LENGTH]}
+
+
+def _written_by(
+    account: str, url: str, what: str, permission: str, field: str, token: str, send: Send
+) -> Iterator[tuple[int, str, dict[str, Any]]]:
+    """The number (in `field`), the body and the whole of each item `account` wrote in a listing
+    of `what`, from every page. Raises Unavailable."""
+    for item in ci.pages(_getter(send), url, token, what, permission, None):
+        if not isinstance(item, dict):
+            raise Unavailable(f"GitHub's answer for the {what} has one that isn't an object.")
+        if not _by(item, "user", account):
+            continue
+        number, body = _number(item, field), item.get("body")
+        if number is None:
+            raise Unavailable(f"GitHub's answer for the {what} has one without its {field}.")
+        yield number, body if isinstance(body, str) else "", item
 
 
 def _by(item: dict[str, Any], field: str, account: str) -> bool:

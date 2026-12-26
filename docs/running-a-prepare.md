@@ -175,7 +175,7 @@ The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`;
 |---|---|
 | `--fork-account` | The machine account that owns the fork (default `$SDLC_FORK_ACCOUNT`, else `alanta-factory`). |
 | `--trial-verify FILE` | The verification policy to use instead of the subject's `.github/update-verify.json5` at the scanned commit. See [the verification policy](#verification). |
-| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order (default 2). `0` gives it none; it still reads the release notes for [the comment on breaking updates](#the-stages-of-a-release). See [the agent and its cap](#the-agent-and-its-cap). |
+| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order (default 2). `0` keeps the agent out of the run, also for [the comment on breaking updates](#the-stages-of-a-release). See [the agent and its cap](#the-agent-and-its-cap). |
 | `--agent-unit NAME` | Give the agent only this unit; repeat for more. |
 | `--date YYYY-MM-DD` | Select as on this date instead of the scan's. The record names the date used. See [the scratch repository](#trying-it-on-the-scratch-repository). |
 | `--follow` | Wait on each stage GitHub runs and carry on, until the release PR's CI on the subject is known. See [the stages of a release](#the-stages-of-a-release). |
@@ -194,7 +194,7 @@ SDLC_CONTAINER_RUNTIME=podman scripts/with-github-token.py --with machine,claude
   --fork-account alanta-factory --max-agent-units 0 --out runs
 ```
 
-The scratch repository is a copy of the subject, so the subject's trial policies apply to it as they are. `--max-agent-units 0` gives the agent no units: those that need it are recorded as `deferred`, and the run costs nothing beyond the machine until its release PR holds a breaking update, whose release notes the agent then reads. Drop it to try the agent too.
+The scratch repository is a copy of the subject, so the subject's trial policies apply to it as they are. `--max-agent-units 0` keeps the agent out: units that need it are recorded as `deferred`, the comment on breaking updates only links the release notes, and the run costs nothing beyond the machine. Drop it to try the agent too.
 
 `--date` is for the scratch repository: batch units (the policy's groups of routine updates) are selected only in days 1 to 7 of a month, so add `--date YYYY-MM-DD` with a date inside that window to see them selected. Release ages are still measured against the earlier of the two dates, so the option never makes a release old enough sooner. On the subject, don't pass it.
 
@@ -208,7 +208,7 @@ The workflow [`.github/workflows/factory.yml`](../.github/workflows/factory.yml)
 
 Daily at 04:23 UTC, on `alanta/azure-egress-proxy`. It runs daily because neither the trial policy nor the subject states an update window. Selection picks security and lifecycle work on every run and batch work only on days 1 to 7 of the month, so a daily prepare prepares a security fix within a day and gives the batch window seven tries. The minute is off the hour because GitHub delays schedules at the top of the hour.
 
-Start one by hand with the inputs `repository` (the subject or the scratch repository) and `max-agent-units` (`0` gives the agent no units; the default is 20):
+Start one by hand with the inputs `repository` (the subject or the scratch repository) and `max-agent-units` (`0` keeps the agent out; the default is 20):
 
 ```bash
 gh workflow run factory.yml --repo alanta/azure-egress-proxy-sdlc \
@@ -314,10 +314,10 @@ Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, a
 **The comment on breaking updates.** When the release PR holds breaking updates, the run keeps one comment on it that says what they change. For each, it collects the release notes from nuget.org and GitHub, and an agent that can only read files says what matters to the subject and what to test. Each section links the notes, and says when there are none, when they couldn't be read or when some were left out.
 
 - The agent wrote the points, so they may be incomplete or wrong. They change nothing else: the update still needs your review.
-- The comment is written once for the same updates and targets, and replaced when those change. A section without points, because a read failed or the budget was spent, isn't tried again either. **Delete the comment to get a new one** from the next run.
+- The comment is written once for the same updates and targets, and replaced when those change. A section without points, because a read failed, the budget was spent or the run kept the agent out, isn't tried again either. **Delete the comment to get a new one** from the next run.
 - It is written last, from what the repairs left of [the agent's budget](#the-agent-and-its-cap), and a run reads the notes of an update at most once.
 - Posting it takes the same permission as opening the PR ("Pull requests: write" for a fine-grained token), which the machine token's `repo` scope includes.
-- When it can't be written, the release PR stays as it is and the run doesn't fail. "Release PR" in the report says why, and the next run tries again.
+- When it can't be written, the release PR stays as it is and the run doesn't fail. "Release PR" in the report says why. The next run tries again: it reads the notes and pays for the agent again.
 
 **Declining.** Close the release PR without merging to decline its units for their targets: while the releasable tip holds the same units for the same targets, no new release PR is opened. Reopen it to take it back. The run closes a release PR itself, with a comment, only when the integration isn't releasable and none of its units is still selected (for instance because their updates reached `main` another way).
 
@@ -325,7 +325,7 @@ Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, a
 
 ### The agent and its cap
 
-The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, repairs the integration, and reads the release notes for [the comment on breaking updates](#the-stages-of-a-release); each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker), as is a repair of the integration, and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. You are told in [one issue](#the-need-issues). `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. They don't bound the reading of release notes, one step per breaking update in the release PR: only the budget does. The report's "Agent spending" shows what was spent.
+The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, repairs the integration, and reads the release notes for [the comment on breaking updates](#the-stages-of-a-release); each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker), as is a repair of the integration, and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. You are told in [one issue](#the-need-issues). `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. Above 0 they don't bound the reading of release notes, one step per breaking update in the release PR: only the budget does. `--max-agent-units 0` starts no agent for that either. The report's "Agent spending" shows what was spent.
 
 ### Following the agent
 
