@@ -9,4 +9,4 @@
 
 ## 2. End to end
 
-- [ ] 2.1 Run the January batch on scratch with the agent. Verify: the release PR has one comment; smokescreen's, Aspire's and Scalar's sections name something their notes say; every link works; a second run starts no agent. Report the cost per update, and ask the maintainer whether the comment helps them decide. **sonnet medium**.
+- [x] 2.1 Run the January batch on scratch with the agent. Verify: the release PR has one comment; smokescreen's, Aspire's and Scalar's sections name something their notes say; every link works; a second run starts no agent. Report the cost per update, and ask the maintainer whether the comment helps them decide. **sonnet medium**.
