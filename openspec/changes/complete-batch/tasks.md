@@ -9,4 +9,4 @@
 
 ## 2. End to end
 
-- [ ] 2.1 Run the January batch on scratch again, with `--date 2027-01-01` and the hosted run's options, on a new scratch commit so that the Aspire unit is tried again. Verify: the release PR holds `nuget-aspire.apphost.sdk` and `actions-minor-patch`; each action's SHA is the commit its tag names on GitHub; CI and the dry run pass. **sonnet medium**.
+- [x] 2.1 Run the January batch on scratch again, with `--date 2027-01-01` and the hosted run's options, on a new scratch commit so that the Aspire unit is tried again. Verify: the release PR holds `nuget-aspire.apphost.sdk` and `actions-minor-patch`; each action's SHA is the commit its tag names on GitHub; CI and the dry run pass. **sonnet medium**.
