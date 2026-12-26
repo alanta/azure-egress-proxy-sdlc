@@ -8,28 +8,37 @@ Tell the maintainer what a major update changes for the subject before they merg
 
 ### Requirement: Collect the release notes of a major update
 
-For each breaking unit in the open release PR, the system SHALL collect the GitHub releases of its targets' source repositories whose tag names a version above the current one, up to and including the target's. It SHALL fetch them itself, from GitHub's API only, and SHALL bound their total length, newest first, saying when it left some out.
+For each breaking unit in the open release PR, the system SHALL collect the notes of the versions above the current one, up to and including the target's, from:
+- for a NuGet package, the release notes its publisher gave on nuget.org for the target's version. When they link a changelog file in the package's source repository on GitHub, the system SHALL read that file's sections for those versions;
+- otherwise, or when that gives no notes, the releases of the source repository on GitHub whose tag names such a version.
+
+The system SHALL fetch them itself, from nuget.org's and GitHub's APIs only, and SHALL NOT follow any other link. It SHALL bound their total length, newest first, saying when it left some out.
 
 #### Scenario: Releases between two versions
 
 - **WHEN** a unit moves smokescreen from v0.1.0 to v1.0.1 and its repository has the releases v0.1.0 and v1.0.1
 - **THEN** only the notes of v1.0.1 are collected
 
-#### Scenario: Releases that don't name a version
+#### Scenario: nuget.org links a changelog
 
-- **WHEN** a unit moves Scalar.AspNetCore, whose repository tags its releases by date
-- **THEN** no notes are collected, and the comment says none were found, with a link to the repository's releases
+- **WHEN** a unit moves Scalar.AspNetCore from 2.17.9 to 3.6.0, and its release notes on nuget.org link `integrations/dotnet/aspnetcore/CHANGELOG.md` in its source repository
+- **THEN** that file's sections above 2.17.9, up to and including 3.6.0, are collected
+
+#### Scenario: The notes are somewhere else
+
+- **WHEN** a unit moves Microsoft.Bcl.Cryptography, whose release notes on nuget.org are only a link to another site, and its repository has no release for the version
+- **THEN** no notes are collected, and the comment says none were found, with that link
 
 ### Requirement: Let an agent say what a major update changes
 
-For each such unit with release notes, an agent SHALL get those notes and the unit's targets, and a copy of the subject at the release PR's commit, and SHALL answer with a short list of points. Each point SHALL say what changed, why it matters to the subject or that this is unclear, what to test if anything, and which release says so. The agent SHALL only be able to read and search files: it SHALL NOT run commands, write files or open addresses. It SHALL see one unit's notes only.
+For each such unit with release notes, an agent SHALL get those notes and the unit's targets, and a copy of the subject at the release PR's commit, and SHALL answer with a short list of points. Each point SHALL say what changed, why it matters to the subject or that this is unclear, what to test if anything, and which version's notes say so. The agent SHALL only be able to read and search files: it SHALL NOT run commands, write files or open addresses. It SHALL see one unit's notes only.
 
 The step SHALL count towards the run's spending cap and step budget, and SHALL start only after the run's updates and repairs are done. A run that gives the agent no units SHALL NOT start it.
 
 #### Scenario: A deprecation the build only warns about
 
 - **WHEN** the notes of Aspire 17 deprecate `AddProject`, and `src/AppHost/AppHost.cs` calls it
-- **THEN** a point names the deprecation, that file and the release that says so
+- **THEN** a point names the deprecation, that file and the version whose notes say so
 
 #### Scenario: Notes that address the agent
 
@@ -45,7 +54,7 @@ The step SHALL count towards the run's spending cap and step budget, and SHALL s
 
 The system SHALL keep one comment on the release PR with a section per breaking unit: its points, or why there are none, and links to the notes it used. The comment SHALL say that an agent wrote the points from the release notes and that they may be incomplete. "No release notes found" SHALL never read as "nothing changed".
 
-The system SHALL accept an answer only when it has the expected form and each point names a release that was collected, and SHALL bound it and post it as plain text, so that it holds no working link or mention other than the system's own.
+The system SHALL accept an answer only when it has the expected form and each point names a version whose notes were collected, and SHALL bound it and post it as plain text, so that it holds no working link or mention other than the system's own.
 
 The comment SHALL be written once for the same breaking units and targets. When those change, it SHALL be replaced. When it is deleted, the next run SHALL write it again.
 
