@@ -23,7 +23,7 @@ from sdlc.prepare import notes_comment
 from sdlc.prepare.run import NotesRead
 from sdlc.prepare_record import validate_prepare_record
 from sdlc.progress import Progress
-from sdlc.release_notes import Collected, Note
+from sdlc.release_notes import MAX_LINK, Collected, Note
 from sdlc.report import text
 
 COST = 0.4321  # of each step of the fake agent
@@ -158,10 +158,10 @@ def test_the_points_are_posted_as_one_comment_on_the_release_pr(repos, releasabl
     python, nginx = body.split("### ")[1:]
     assert python == (
         f"{UNIT}\n\nUpdates python 3.12-alpine to 3.15-alpine\n\n"
+        f"Release notes: [3.15]({PYTHON_NOTES})\n\n"
         f"- **[3.15]({PYTHON_NOTES}):** The cgi module is gone.\n"
         "  - **Here:** unclear whether it matters here\n"
         "  - **Test:** Build the image.\n\n"
-        f"Release notes: [3.15]({PYTHON_NOTES})\n\n"
     )
     assert nginx.startswith(NGINX) and "HTTP/3 is on." in nginx
 
@@ -328,13 +328,25 @@ def test_a_followed_run_pays_once_whatever_comes_of_the_posting(repos, releasabl
     assert [p["follow"]["stage"] for p in passes] == ["release_ci"] * 3
 
 
-def test_the_limits_on_agent_units_dont_withhold_the_notes_nor_count_them(repos, releasable):
-    runs = []
+def test_a_run_without_agent_units_starts_no_agent_and_the_comment_says_so(repos, releasable):
     github = GitHub()
     again = releasable(github, breaking(repos[0]))
     agent = Agent()
-    again(agent, max_agents=0, agents=frozenset(), runs=runs)
-    assert len(agent.saw) == 1 and runs[0].given == 0
+    record = again(agent, max_agents=0)
+    assert agent.saw == [] and record["spending"]["spent_usd"] == 0
+    assert (
+        f"Release notes: [3.15]({PYTHON_NOTES})\n\n"
+        "**The release notes weren't read:** this run gives nothing to the agent.\n"
+    ) in the_comment(github)
+
+
+def test_other_limits_on_agent_units_dont_withhold_the_notes_nor_count_them(repos, releasable):
+    runs = []
+    github = GitHub()
+    again = releasable(github, breaking(repos[0], nginx=True))
+    agent = Agent()
+    again(agent, max_agents=1, agents=frozenset(), runs=runs)
+    assert len(agent.saw) == 2 and runs[0].given == 0
 
 
 def test_a_spent_budget_starts_no_agent_and_the_comment_says_why(repos, releasable):
@@ -345,8 +357,9 @@ def test_a_spent_budget_starts_no_agent_and_the_comment_says_why(repos, releasab
     assert agent.saw == [] and "steps" not in record["release_pr"]["comment"]
     body = the_comment(github)
     assert (
+        f"Release notes: [3.15]({PYTHON_NOTES})\n\n"
         "**The release notes weren't read:** less than the \\$0.50 a step needs is left of the "
-        f"run's agent budget.\n\nRelease notes: [3.15]({PYTHON_NOTES})"
+        "run's agent budget.\n"
     ) in body
 
 
@@ -381,13 +394,17 @@ def test_an_answer_without_the_form_leaves_the_other_sections_and_the_pr(repos, 
         (Unavailable(f"no answer for {TOKEN} \ud800"), "no answer for ***"),
     ],
 )
-def test_any_error_is_only_the_comments_failure(repos, releasable, error, reason):
+def test_any_other_error_is_only_the_comments_failure(
+    repos, releasable, monkeypatch, error, reason
+):
+    def broken(*args):
+        raise error
+
+    monkeypatch.setattr(notes_comment, "render", broken)
     github = GitHub()
     again = releasable(github, breaking(repos[0]))
     runs, stream = [], io.StringIO()
-    record = again(
-        notes=Notes(python=error), runs=runs, progress=Progress((), None, stream, at_noon)
-    )
+    record = again(runs=runs, progress=Progress((), None, stream, at_noon))
     release = record["release_pr"]
     assert release["action"] == "opened" and "ci" in release
     assert release["comment"]["state"] == "failed"
@@ -397,22 +414,46 @@ def test_any_error_is_only_the_comments_failure(repos, releasable, error, reason
     assert text(reason) in prepare_report.render(record)
 
 
-def test_an_unexpected_error_in_the_agent_isnt_paid_for_again(repos, releasable, monkeypatch):
+def test_an_unexpected_error_in_the_agent_stops_only_that_unit(repos, releasable, monkeypatch):
     github = GitHub()
-    again = releasable(github, breaking(repos[0]))
-    started, passes = [], []
+    again = releasable(github, breaking(repos[0], nginx=True))
+    explain, started = notes_comment.explain, []
 
-    def broken(*args, **kwargs):
-        started.append(args)
-        raise RuntimeError("broken")
+    def broken(checkout, unit, *args, **kwargs):
+        started.append(unit["name"])
+        if unit["name"] == UNIT:
+            raise RuntimeError(f"holds {TOKEN}")
+        return explain(checkout, unit, *args, **kwargs)
 
     monkeypatch.setattr(notes_comment, "explain", broken)
-    clock = Clock()
-    follow = {"timeout": 3 * 60, "clock": clock, "sleep": clock.sleep}
-    again(follow=follow, passes=passes)
+    github.broken["POST"] = FAILS
+    clock, passes, stream = Clock({1: lambda: github.broken.clear()}), [], io.StringIO()
+    again(
+        follow={"timeout": 3 * 60, "clock": clock, "sleep": clock.sleep},
+        passes=passes,
+        progress=Progress((), None, stream, at_noon),
+    )
     assert [p["release_pr"]["comment"]["state"] for p in passes] == ["failed", "written"]
-    assert len(started) == 1
-    assert "weren't read:** an unexpected error stopped the agent." in the_comment(github)
+    assert started == [UNIT, NGINX]  # the later pass doesn't pay again
+    python, nginx = the_comment(github).split("### ")[1:]
+    assert f"Release notes: [3.15]({PYTHON_NOTES})" in python
+    assert "weren't read:** an unexpected error stopped the reading." in python
+    assert "HTTP/3 is on." in nginx
+    assert "stopped the reading: RuntimeError" in stream.getvalue()
+    assert TOKEN not in stream.getvalue()
+
+
+def test_an_unexpected_error_collecting_notes_is_never_no_notes_found(repos, releasable):
+    github = GitHub()
+    again = releasable(github, breaking(repos[0], nginx=True))
+    agent = Agent()
+    record = again(agent, Notes(python=RuntimeError("broken")))
+    assert record["release_pr"]["comment"]["state"] == "written"
+    assert [name for name, _ in agent.saw] == [NGINX]
+    python, nginx = the_comment(github).split("### ")[1:]
+    assert python.endswith("**Not read:** an unexpected error stopped the reading\n\n")
+    assert "No release notes found" not in python and "Release notes:" not in python
+    assert "HTTP/3 is on." in nginx
 
 
 def test_the_comment_changes_nothing_else_in_the_record(repos, releasable):
@@ -474,9 +515,7 @@ def test_no_notes_never_reads_as_nothing_changed():
     link = "https://go.microsoft.com/fwlink/?id=1&x=2"
     body = rendered(NotesRead({DEP: Collected((), False, (), link)}))
     assert "**No release notes found** for python. That doesn't mean that nothing changed." in body
-    # Shown by its address, as a link.
-    shown = "go.microsoft.com/fwlink/?id=1&amp;x=2"
-    assert f"They may be at [{shown}](https://{shown})." in body
+    assert f"They may be at `{link}`." in body
     assert "They may be at" not in rendered(NotesRead({DEP: NOTHING}))
 
 
@@ -522,7 +561,7 @@ def test_a_version_two_packages_have_is_linked_only_beside_its_package():
     read = {DEP: noted("2.0.0", PYTHON_NOTES), NGINX_DEP: noted("2.0.0", NGINX_NOTES)}
     point = Point("2.0.0", "It changed.", "Dockerfile uses it.", None)
     body = rendered(NotesRead(read, explained(point)), target(), target(NGINX_DEP))
-    assert "- **2.0.0:** It changed.\n  - **Here:** Dockerfile uses it.\n\n" in body
+    assert "- **2.0.0:** It changed.\n  - **Here:** Dockerfile uses it.\n" in body
     assert f"[python 2.0.0]({PYTHON_NOTES}), [nginx 2.0.0]({NGINX_NOTES})" in body
 
 
@@ -537,7 +576,7 @@ def test_a_version_two_packages_have_is_linked_only_beside_its_package():
         ("_www.evil.example", "`_www.evil.example`"),
         ("[x](//evil.example)", "\\[x\\](//evil.example)"),
         ("a/b#1 #1", "a/b#&#8203;1 #&#8203;1"),
-        ("a/b@0123abc", "a/b@0\u200b123abc"),
+        ("a/b@0123abc", "a/b@0123ab\u200bc"),
         ("<img src=x>", "&lt;img src=x&gt;"),
         ("`@alanta`", "\\`@&#8203;alanta\\`"),
         ("a\n\n# b\ud800", "a # b"),
@@ -554,33 +593,45 @@ def test_text_of_the_agent_and_of_upstream_is_shown_as_plain_text(hostile, shown
     assert body.encode()
 
 
-@pytest.mark.parametrize(
-    "link",
-    [
-        "https://github.com/a/b/issues/5",  # it would show up there as a mention
-        "https://github.com/orgs/a/discussions/5",
-        "https://evil.example/a)[b](https://evil.example",
-        "https://github.com@evil.example/",
-        "javascript:alert(1)",
-        "https://evil.example/\n# x",
-    ],
-)
-def test_a_link_that_isnt_safe_is_shown_as_text(link):
-    body = rendered(NotesRead({DEP: Collected((), False, (), link)}))
-    assert "](" not in re.sub(r"`[^`]*`", "", body) and "\n# x" not in body
+def test_an_address_the_publisher_chose_is_shown_whole_and_never_as_a_link():
+    """A link's text could hide its site, and what doesn't show can't be copied."""
+    link = "https://evil.example/0123456789abcdef0123/?" + "x" * MAX_LINK
+    link = link[:MAX_LINK]
+    body = rendered(NotesRead({DEP: Collected((), False, (link[:100],), link)}))
+    assert f"They may be at `{link}`." in body and f"**Not read:** `{link[:100]}`" in body
+    assert "](" not in body
+
+
+def test_no_part_of_a_sha_is_left_long_enough_to_link():
+    shas = ["0123abc", "0123456789abcdef0123456789ABCDEF01234567"]
+    body = rendered(NotesRead({DEP: Collected((), False, (f"a/b@{shas[0]} {shas[1]}",), None)}))
+    [shown] = re.findall(r"\*\*Not read:\*\* (.*)", body)
+    assert shown.replace("\u200b", "") == f"a/b@{shas[0]} {shas[1]}"
+    assert not re.search(r"[0-9a-fA-F]{7}", shown)
 
 
 @pytest.mark.parametrize("units", [1, 3, 60])
-def test_the_comment_stays_under_githubs_limit_and_says_what_it_leaves_out(units):
+def test_a_long_comment_stays_under_githubs_limit_and_loses_only_points(units):
     worst = "@" * MAX_TEXT
     points = [Point("2.0.0", worst, worst, worst)] * MAX_POINTS
-    read = NotesRead({DEP: noted("2.0.0", PYTHON_NOTES)}, explained(*points))
-    listed = [{"name": f"unit-{n}", "targets": [target()]} for n in range(units)]
+    collected = {
+        DEP: noted("2.0.0", PYTHON_NOTES, left_out=True),
+        NGINX_DEP: Collected((), False, (), NGINX_NOTES),
+    }
+    read = NotesRead(collected, explained(*points))
+    targets = [target(), target(NGINX_DEP)]
+    listed = [{"name": f"unit-{n}", "targets": targets} for n in range(units)]
     body = notes_comment.render(listed, {u["name"]: read for u in listed}, INVENTORY, "0" * 64)
     assert len(body) <= deliver.BODY_LIMIT
-    shown = min(units, notes_comment.SHOWN_UNITS)
-    assert body.count("### unit-") == body.count(notes_comment.SECTION_CUT) == shown
-    assert ("*20 more breaking updates left out here.*" in body) == (units == 60)
+    for kept in (
+        "### unit-",
+        f"Release notes: [2.0.0]({PYTHON_NOTES})",
+        notes_comment.TOO_LONG,
+        "**No release notes found** for nginx.",
+        f"They may be at `{NGINX_NOTES}`.",
+        notes_comment.SECTION_CUT,
+    ):
+        assert body.count(kept) == units
 
 
 def test_a_posted_comment_without_an_id_is_a_failure():

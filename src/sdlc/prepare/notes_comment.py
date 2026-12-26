@@ -10,15 +10,15 @@ comment was read.
 A unit's notes are read once per run (`Run.notes`), whatever comes of the comment: a later pass
 of a followed run posts what an earlier one paid for.
 
-Nothing here decides anything: whatever goes wrong is recorded as the comment's failure, and the
-release PR stays as it is. The agent's points and all that upstream wrote are untrusted, and are
-shown through `_plain`; an address is a link only through `_link`.
+Nothing here decides anything: what goes wrong with a unit's notes is said in its section, whatever
+else goes wrong is recorded as the comment's failure, and the release PR stays as it is. The
+agent's points and all that upstream wrote are untrusted, and are shown through `_plain`. Only the
+notes' own pages, whose addresses `release_notes` builds, are links.
 """
 
 import hashlib
 import json
 import re
-import urllib.parse
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -30,8 +30,8 @@ from sdlc.prepare.reasons import MINIMUM_USD
 from sdlc.prepare.run import NotesRead, Run, _detail, _start
 from sdlc.prepare_record import canonical_targets
 from sdlc.progress import cleaned
-from sdlc.release_notes import LINK, Collected
-from sdlc.report import count, package, text
+from sdlc.release_notes import MAX_LINK, Collected
+from sdlc.report import package, text
 
 MARKER = "<!-- sdlc-notes: {key} -->"
 MARKED = re.compile(r"<!-- sdlc-notes: ([0-9a-f]{64}) -->")
@@ -51,20 +51,16 @@ COST_UNKNOWN = (
     "the cost of an earlier agent step couldn't be read, so what is left of the run's agent "
     "budget isn't known"
 )
-UNEXPECTED = "an unexpected error stopped the agent"
+NOT_GIVEN = "this run gives nothing to the agent"
+UNEXPECTED = "an unexpected error stopped the reading"
 
 # How much of one value is shown, and how many names or links of one kind.
 VALUE_LENGTH = 500
 NAME_LENGTH = 100
 SHOWN = 5
-# How many units have a section. A comment that would be too long gives each an equal share.
-SHOWN_UNITS = 40
 SECTION_CUT = "*The rest of this section was left out to stay under GitHub's size limit.*"
-# GitHub links a commit's SHA, also after `owner/repo@`; a zero-width space in it stops that.
-_SHA = re.compile(r"(?<![0-9A-Za-z])([0-9a-f])([0-9a-f]{6,39})(?![0-9A-Za-z])", re.IGNORECASE)
-# The pages of a repository a link may go to. A link to an issue or a pull request would show up
-# there as a mention.
-_QUIET_PAGES = ("", "blob", "releases", "tree")
+# GitHub links a commit's SHA of seven digits or more, also after `owner/repo@`.
+_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])", re.IGNORECASE)
 
 
 def keep(
@@ -110,7 +106,7 @@ def _kept(
 
     for unit in units:
         if unit["name"] not in run.notes:
-            _read(checkout, run, unit, tip, steps)
+            run.notes[unit["name"]] = _read(checkout, run, unit, tip, steps)
     body = render(units, run.notes, {e["id"]: e for e in run.scan["inventory"]}, key)
     run.progress("writing the comment on the breaking updates")
     if ours:
@@ -133,30 +129,49 @@ def _key(units: list[dict[str, Any]]) -> str:
 
 def _read(
     checkout: Path, run: Run, unit: dict[str, Any], tip: str, steps: list[dict[str, Any]]
-) -> None:
-    """Collect a unit's release notes, and let the agent read them within what is left of the
-    run's budget, on a copy of the release PR's commit. The limits on agent units don't count
-    here: they are for the units an agent has to change."""
+) -> NotesRead:
+    """A unit's release notes, and what the agent made of them. An unexpected error stops only
+    this unit's reading, and its section says so."""
     name = unit["name"]
     run.progress("collecting its release notes", name)
-    inventory = {entry["id"]: entry for entry in run.scan["inventory"]}
-    collected = {
-        t["dependency"]: run.collect_notes(
-            inventory[t["dependency"]], t["current"] or "unknown", t["version"], run.read_token
-        )
-        for t in unit["targets"]
-    }
-    if not any(found.notes for found in collected.values()):
-        run.notes[name] = NotesRead(collected)
-        return
+    stopped = Collected((), False, (UNEXPECTED,), None)
+    collected = {t["dependency"]: stopped for t in unit["targets"]}
+    explained = None
+    try:
+        inventory = {entry["id"]: entry for entry in run.scan["inventory"]}
+        collected = {
+            t["dependency"]: run.collect_notes(
+                inventory[t["dependency"]], t["current"] or "unknown", t["version"], run.read_token
+            )
+            for t in unit["targets"]
+        }
+        if any(found.notes for found in collected.values()):
+            explained = Explained((), UNEXPECTED, False, None)
+            explained = _explained(checkout, run, unit, collected, tip, steps)
+    except Exception as error:
+        # Only its type: its text may quote anything.
+        run.progress(f"{UNEXPECTED}: {type(error).__name__}", name)
+    return NotesRead(collected, explained)
+
+
+def _explained(
+    checkout: Path,
+    run: Run,
+    unit: dict[str, Any],
+    collected: dict[str, Collected],
+    tip: str,
+    steps: list[dict[str, Any]],
+) -> Explained:
+    """Let the agent read a unit's notes within what is left of the run's budget, on a copy of
+    the release PR's commit. A run that may give the agent no units doesn't start it here either;
+    otherwise the limits on agent units don't count: they are for the units it has to change."""
+    if run.max_agent_units == 0:
+        return Explained((), NOT_GIVEN, False, None)
     budget = run.budget()
     if budget is None:
         why = COST_UNKNOWN if run.spent is None else BUDGET_SPENT.format(minimum=MINIMUM_USD)
-        run.notes[name] = NotesRead(collected, Explained((), why, False, None))
-        return
+        return Explained((), why, False, None)
     _start(checkout, tip)
-    # Before the agent starts, so that an error in it can't make a later pass pay again.
-    run.notes[name] = NotesRead(collected, Explained((), UNEXPECTED, False, None))
     explained = explain(
         checkout,
         unit,
@@ -165,12 +180,12 @@ def _read(
         known_tokens=run.tokens(),
         runner=run.agent_runner,
         budget_usd=budget,
-        log=run.start_agent(name, NOTES, "agent reading its release notes"),
+        log=run.start_agent(unit["name"], NOTES, "agent reading its release notes"),
     )
     if explained.step is not None:
         steps.append(explained.step | {"this_run": True, "changed_files": []})
         run.spend(explained.step)
-    run.notes[name] = NotesRead(collected, explained)
+    return explained
 
 
 # The comment's text.
@@ -185,13 +200,11 @@ def render(
     """The comment: its marker, what it is, and a section per unit. It stays under GitHub's size
     limit whatever the notes and the points hold, and says what that leaves out."""
     head = f"{MARKER.format(key=key)}\n{HEADING}\n\n{INTRODUCTION if units else NO_UNITS}\n"
-    sections = [_section(unit, notes[unit["name"]], inventory) for unit in units[:SHOWN_UNITS]]
-    more = len(units) - SHOWN_UNITS
-    tail = f"\n*{count(more, 'more breaking update')} left out here.*\n" if more > 0 else ""
-    room = deliver.BODY_LIMIT - len(head) - len(tail)
+    sections = [_section(unit, notes[unit["name"]], inventory) for unit in units]
+    room = deliver.BODY_LIMIT - len(head)
     if sum(map(len, sections)) > room:
         sections = [_cut(section, room // len(sections)) for section in sections]
-    return head + "".join(sections) + tail
+    return head + "".join(sections)
 
 
 def _cut(section: str, room: int) -> str:
@@ -203,8 +216,8 @@ def _cut(section: str, room: int) -> str:
 
 
 def _section(unit: dict[str, Any], read: NotesRead, inventory: dict[str, dict[str, Any]]) -> str:
-    """A unit's part: what moves, the points or why there are none, what is incomplete, and the
-    notes."""
+    """A unit's part: what moves, the notes, what is incomplete, and the points or why there are
+    none. The points are last, as `_cut` takes from the end."""
     names = {t["dependency"]: package(t["dependency"], inventory) for t in unit["targets"]}
     moves: dict[str, list[str]] = {}
     for t in unit["targets"]:
@@ -216,12 +229,12 @@ def _section(unit: dict[str, Any], read: NotesRead, inventory: dict[str, dict[st
     ]
     explained = read.explained
     if explained is not None:
-        paragraphs.append(_points(explained, read.collected))
+        paragraphs.append(f"Release notes: {_sources(read.collected, names)}")
     if any(found.left_out for found in read.collected.values()) or (explained and explained.cut):
         paragraphs.append(TOO_LONG)
     paragraphs += _without_notes(read.collected, names)
     if explained is not None:
-        paragraphs.append(f"Release notes: {_sources(read.collected, names)}")
+        paragraphs.append(_points(explained, read.collected))
     return "\n" + "\n\n".join(paragraphs) + "\n"
 
 
@@ -241,7 +254,7 @@ def _point(point: Point, collected: Mapping[str, Collected]) -> list[str]:
     have a version of the same name."""
     said_in = {n.link for c in collected.values() for n in c.notes if n.version == point.version}
     shown = _plain(point.version, NAME_LENGTH)
-    source = _link(shown, said_in.pop()) if len(said_in) == 1 else shown
+    source = f"[{shown}]({said_in.pop()})" if len(said_in) == 1 else shown
     why = "unclear whether it matters here" if point.why is None else _plain(point.why)
     lines = [f"- **{source}:** {_plain(point.change)}", f"  - **Here:** {why}"]
     return lines + ([f"  - **Test:** {_plain(point.test)}"] if point.test is not None else [])
@@ -259,9 +272,9 @@ def _without_notes(collected: Mapping[str, Collected], names: dict[str, str]) ->
         paragraphs.append(f"**Not read:** {_some([_plain(why) for why in unread], ' ')}")
     links = dict.fromkeys(found.link for found in nothing.values() if found.link)
     if links:
-        # Shown by its address, so that its site can be seen before it is opened.
-        shown = [_link(_plain(a.partition("://")[2], NAME_LENGTH), a) for a in links]
-        paragraphs.append(f"They may be at {_some(shown)}.")
+        # The publisher may have chosen it, so it is whole and no link: its site can be seen.
+        shown = _some([_plain(link, MAX_LINK) for link in links])
+        paragraphs.append(f"They may be at {shown}.")
     return paragraphs
 
 
@@ -279,7 +292,7 @@ def _sources(collected: Mapping[str, Collected], names: dict[str, str]) -> str:
         newest_first = [_plain(v, NAME_LENGTH) for v in versions]
         said = newest_first[0] if len(versions) == 1 else f"{newest_first[-1]} to {newest_first[0]}"
         whose = "" if set(packages) == everyone else f"{_names(packages)} "
-        shown.append(_link(whose + said, link))
+        shown.append(f"[{whose}{said}]({link})")
     return _some(shown)
 
 
@@ -295,20 +308,14 @@ def _some(items: list[str], between: str = ", ") -> str:
 
 def _plain(value: str, limit: int = VALUE_LENGTH) -> str:
     """Untrusted text as plain Markdown on one line, without a working link, mention or
-    reference, and cut."""
+    reference, and cut. `text` puts an address in a code span, where GitHub links nothing; a SHA
+    elsewhere gets a zero-width space after every six digits."""
     value = " ".join(cleaned(value).split())
     if len(value) > limit:
         value = value[:limit] + "\u2026"
-    return text(_SHA.sub("\\1\u200b\\2", value))
+    words = [text(word) for word in value.split()]
+    return " ".join(word if word.startswith("`") else _SHA.sub(_broken, word) for word in words)
 
 
-def _link(shown: str, address: str) -> str:
-    """`shown`, already plain, as a link; or only the address, as text, when `LINK` doesn't take
-    it whole, whose characters can't end a Markdown link, or when it is a page of GitHub that a
-    link leaves a mention on."""
-    if LINK.fullmatch(address):
-        url = urllib.parse.urlsplit(address)
-        page = "/".join(url.path.split("/")[3:4])
-        if url.hostname not in ("github.com", "www.github.com") or page in _QUIET_PAGES:
-            return f"[{shown}]({address.replace('&', '&amp;')})"
-    return _plain(address)
+def _broken(sha: re.Match[str]) -> str:
+    return "\u200b".join(re.findall(".{1,6}", sha[0]))
