@@ -278,6 +278,11 @@
         "location": {
           "$ref": "#/$defs/location"
         },
+        "source_repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "The GitHub repository the dependency is built from, when the lookup names one."
+        },
         "lookup": {
           "type": "object",
           "additionalProperties": false,
