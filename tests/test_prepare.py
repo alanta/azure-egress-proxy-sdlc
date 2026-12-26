@@ -1140,6 +1140,20 @@ def test_a_changed_unit_rebuilds_everything_above_it(repos, checked, verifier):
     assert git(fork_path, "show", f"{tip}:Dockerfile").startswith("FROM python:3.16-alpine")
 
 
+@pytest.mark.parametrize(("digest", "joined"), [("a" * 40, "kept"), ("b" * 40, "built")])
+def test_a_group_is_reused_only_for_its_commit_of_a_tag(repos, checked, digest, joined):
+    repo, fork_path = repos
+
+    def pinned(sha):
+        scan = scan_of(repo)
+        scan["selection"]["units"][0]["targets"][0]["digest"] = sha
+        return scan
+
+    run_whole(repo, fork_path, FakeGitHub(), pinned("a" * 40))
+    [unit] = run_whole(repo, fork_path, FakeGitHub(), pinned(digest))["units"]
+    assert unit["outcome"] == "integrated" and unit["joined"] == joined
+
+
 @pytest.mark.usefixtures("wide_footprint")
 def test_a_moved_main_carries_a_repaired_unit_without_starting_the_agent(
     repos, checked, verifier, tmp_path

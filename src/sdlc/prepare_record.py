@@ -74,7 +74,8 @@ AWAITING = ("action_required",)
 ACTIONS_APP = "github-actions"
 
 
-TARGET_FIELDS = ("dependency", "current", "version")
+# What identifies a target. Only an action pinned by commit SHA has a `digest`.
+TARGET_FIELDS = ("dependency", "current", "version", "digest")
 
 # How long a unit's `stopped.detail` and a delivery's error may be.
 DETAIL_LENGTH = 1000
@@ -94,11 +95,17 @@ FAILED_ATTEMPTS = {
 CHANGED_NOTHING = "the agent changed nothing"
 
 
+def target_identity(target: dict[str, Any]) -> dict[str, Any]:
+    """The fields that say which target it is, without those it lacks. A target is written in a
+    trailer as exactly these."""
+    return {field: target[field] for field in TARGET_FIELDS if field in target}
+
+
 def canonical_targets(targets: list[dict[str, Any]]) -> str:
     """Targets as one line of ASCII JSON, the same for the same targets whatever their order
     or extra fields, so that comparing two of them is exact. The branch's Sdlc-Targets
     trailer holds this line."""
-    kept = [{field: t[field] for field in TARGET_FIELDS} for t in targets]
+    kept = [target_identity(t) for t in targets]
     kept.sort(key=lambda t: (t["dependency"], t["current"] or "", t["version"]))
     return json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 

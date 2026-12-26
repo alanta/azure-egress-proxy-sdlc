@@ -401,6 +401,10 @@
           "type": "string",
           "minLength": 1
         },
+        "digest": {
+          "$ref": "#/$defs/commit",
+          "description": "For a GitHub action pinned by commit SHA: the commit the lookup gives for this version. Absent for anything else, and when the lookup gives none."
+        },
         "classification": {
           "enum": [
             "in_scope",
@@ -1142,6 +1146,10 @@
           "type": "string",
           "minLength": 1,
           "description": "The version of an in-scope candidate of the dependency."
+        },
+        "digest": {
+          "$ref": "#/$defs/commit",
+          "description": "The candidate's commit SHA, when it has one."
         },
         "update_type": {
           "enum": [

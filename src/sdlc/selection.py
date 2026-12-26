@@ -841,6 +841,8 @@ def _target(candidate: dict[str, Any], entry: dict[str, Any], today: date) -> di
     }
     if pseudo.of_go_module(entry, candidate["version"]):
         target["pseudo_version"] = True
+    if "digest" in candidate:
+        target["digest"] = candidate["digest"]
     age = _age(candidate, today)
     if age is not None:
         target["released_at"] = candidate["released_at"]

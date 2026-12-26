@@ -210,7 +210,7 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
     problems = []
     entries = {d["id"]: d for d in record["inventory"]}
     in_scope = {
-        (c["dependency"], c["version"]): c["update_type"]
+        (c["dependency"], c["version"]): c
         for c in record["candidates"]
         if c["classification"] == "in_scope"
     }
@@ -257,14 +257,17 @@ def _selection_problems(record: dict[str, Any]) -> list[str]:
                 continue
             if target["current"] != entries[dep_id]["current"]:
                 problems.append(f"{where}.current: not the current version of {dep_id!r}")
-            update_type = in_scope.get((dep_id, target["version"]))
-            if update_type is None:
+            candidate = in_scope.get((dep_id, target["version"]))
+            if candidate is None:
                 problems.append(
                     f"{where}.version: {target['version']!r} isn't an in-scope candidate of "
                     f"{dep_id!r}"
                 )
-            elif update_type != target["update_type"]:
+                continue
+            if candidate["update_type"] != target["update_type"]:
                 problems.append(f"{where}.update_type: not the update type of the candidate")
+            if candidate.get("digest") != target.get("digest"):
+                problems.append(f"{where}.digest: not the commit SHA of the candidate")
         problems += _open_report_problems(unit, path, selection["not_prepared"])
         for j, advisory in enumerate(unit["evidence"].get("advisories", [])):
             where = f"{path}.evidence.advisories[{j}]"

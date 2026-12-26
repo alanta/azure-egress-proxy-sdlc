@@ -48,7 +48,7 @@ from jsonschema import Draft202012Validator
 
 from sdlc import branch
 from sdlc.branch import _changed, _json, _line, _message, _ok
-from sdlc.prepare_record import TARGET_FIELDS, canonical_targets, schema, step_problems
+from sdlc.prepare_record import canonical_targets, schema, step_problems, target_identity
 from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
 NAME = "integration"
@@ -218,7 +218,7 @@ def message(
     else:
         if "\n" in unit or not _valid(unit, "unit_name"):
             raise ValueError(f"not a unit name: {unit!r}")
-        kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
+        kept = [target_identity(t) for t in targets]
         if not kept or not _valid(kept, "targets"):
             raise ValueError("not a unit's targets")
         listed_reasons = _line(branch.canonical_reasons(reasons))
@@ -274,7 +274,7 @@ def parse(text: str) -> dict[str, Any]:
         raise ValueError(f"{branch.REPAIR} is neither true nor false")
     targets = _json(values[branch.TARGETS], branch.TARGETS)
     if not isinstance(targets, list) or not all(
-        isinstance(t, dict) and set(t) == set(TARGET_FIELDS) for t in targets
+        isinstance(t, dict) and t == target_identity(t) for t in targets
     ):
         raise ValueError(f"{branch.TARGETS} doesn't hold targets")
     if (targets and not _valid(targets, "targets")) or canonical_targets(targets) != values[
