@@ -450,8 +450,8 @@ def test_an_unexpected_error_collecting_notes_is_never_no_notes_found(repos, rel
     record = again(agent, Notes(python=RuntimeError("broken")))
     assert record["release_pr"]["comment"]["state"] == "written"
     assert [name for name, _ in agent.saw] == [NGINX]
-    python, nginx = the_comment(github).split("### ")[1:]
-    assert python.endswith("**Not read:** an unexpected error stopped the reading\n\n")
+    nginx, python = the_comment(github).split("### ")[1:]
+    assert python.endswith("**Not read:** an unexpected error stopped the reading\n")
     assert "No release notes found" not in python and "Release notes:" not in python
     assert "HTTP/3 is on." in nginx
 
@@ -517,6 +517,16 @@ def test_no_notes_never_reads_as_nothing_changed():
     assert "**No release notes found** for python. That doesn't mean that nothing changed." in body
     assert f"They may be at `{link}`." in body
     assert "They may be at" not in rendered(NotesRead({DEP: NOTHING}))
+
+
+def test_updates_with_notes_come_before_those_without():
+    units = [{"name": n, "targets": [target()]} for n in ("a-none", "b-noted")]
+    found = {
+        "a-none": NotesRead({DEP: Collected((), False, (), None)}),
+        "b-noted": NotesRead({DEP: noted("2.0.0", "https://x.y/2")}, explained(none="x")),
+    }
+    body = notes_comment.render(units, found, {}, "0" * 64)
+    assert body.index("### b-noted") < body.index("### a-none")
 
 
 def test_a_source_that_couldnt_be_read_is_never_no_notes():
