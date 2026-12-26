@@ -53,7 +53,7 @@ A routine unit with a target the applier can't change, such as an image pinned b
 - **WHEN** a routine unit contains an image pinned by digest
 - **THEN** the unit is reported as "no applier yet", naming that image, and no branch is changed
 
-#### Scenario: An action whose commit isn't known
+#### Scenario: An action pinned by SHA
 
 - **WHEN** a routine unit contains an action pinned by commit SHA, and its target has no SHA or its line has no version comment
 - **THEN** the unit is reported as "no applier yet", naming that action, and no branch is changed
