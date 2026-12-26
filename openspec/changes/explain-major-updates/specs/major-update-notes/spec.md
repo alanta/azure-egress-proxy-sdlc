@@ -10,7 +10,9 @@ Tell the maintainer what a major update changes for the subject before they merg
 
 For each breaking unit in the open release PR, the system SHALL collect the notes of the versions above the current one, up to and including the target's, from:
 - for a NuGet package, the release notes its publisher gave on nuget.org for the target's version. When they link a changelog file in the package's source repository on GitHub, the system SHALL read that file's sections for those versions;
-- otherwise, or when that gives no notes, the releases of the source repository on GitHub whose tag names such a version. They count only when one of them is tagged with the target itself, because a repository's tags may number something other than the package.
+- otherwise, or when that gives no notes, the releases of the source repository on GitHub whose tag names such a version.
+
+A changelog's sections, or a repository's releases, count only when one of them is the target's own: without it, they may stop before the major version, or number something other than the package. A source that couldn't be read, or whose form isn't recognised, SHALL be reported as unread, never as having no notes.
 
 The system SHALL fetch them itself, from nuget.org's and GitHub's APIs only, and SHALL NOT follow any other link. It SHALL bound their total length, newest first, saying when it left some out.
 
