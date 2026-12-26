@@ -60,7 +60,8 @@ _REFERENCE = re.compile(r"((?<![A-Za-z0-9_])@|#(?=\d)|\bGH(?=-\d))", re.IGNORECA
 NOT_A_REFERENCE = "&#8203;"
 # What GitHub links without any markup: a scheme's `://` or `mailto:`, `www.`, an address.
 _LINKABLE = re.compile(
-    r"[a-z][a-z0-9+.-]*://|\b(?:mailto|xmpp):|\bwww\.|[\w.+-]@[\w-]+\.[\w-]", re.IGNORECASE
+    r"[a-z][a-z0-9+.-]*://|\b(?:mailto|xmpp):|(?<![A-Za-z0-9])www\.|[\w.+-]@[\w-]+\.[\w-]",
+    re.IGNORECASE,
 )
 _TICKS = re.compile(r"`+")
 # The scan names a declaration `<manager>:<file>:<name>`; a second one of a name in a file is

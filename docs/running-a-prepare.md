@@ -17,7 +17,7 @@ Everything in "Before you start" of [running-a-scan.md](running-a-scan.md) appli
 | Token | Variable | What it is |
 |---|---|---|
 | Scan token | `SDLC_GITHUB_TOKEN` | The read-only fine-grained token of the scan; permissions in [running-a-scan.md](running-a-scan.md#the-token). A prepare also uses it to list PRs and read CI results (the check runs and check suites of each PR's change), and, for a repair, to read the failed jobs' logs. Reading those logs needs the repository permission **Actions: read**. GitHub's REST page for "Download job logs for a workflow run" names no fine-grained permission, so this is to be confirmed; without it the repair is given the failed checks' names and conclusions only, and the record says so (`unavailable`). |
-| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork, opens, updates and closes the PRs, keeps [the status issue](#the-status-issue) on the subject, and opens and closes [the need issues](#the-need-issues) on the fork. |
+| Machine account token | `SDLC_MACHINE_TOKEN` | A classic personal access token of `alanta-factory` with the scopes `repo` and `workflow`. `workflow` is needed to push changes under `.github/workflows/`; GitHub makes `repo` come with it. It pushes to the fork, opens, updates and closes the PRs, comments on the release PR, keeps [the status issue](#the-status-issue) on the subject, and opens and closes [the need issues](#the-need-issues) on the fork. |
 | Claude token | `SDLC_CLAUDE_TOKEN` | A Claude Code OAuth token, which goes to the agent's sandbox as its only credential. |
 
 The tokens are only ever in the environment of the process, never on disk or in a command line.
@@ -175,7 +175,7 @@ The options are those of the scan (`--repo`, `--ref`, `--trial-policy`, `--out`;
 |---|---|
 | `--fork-account` | The machine account that owns the fork (default `$SDLC_FORK_ACCOUNT`, else `alanta-factory`). |
 | `--trial-verify FILE` | The verification policy to use instead of the subject's `.github/update-verify.json5` at the scanned commit. See [the verification policy](#verification). |
-| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order (default 2). `0` keeps the agent out. See [the agent and its cap](#the-agent-and-its-cap). |
+| `--max-agent-units N` | Give the agent at most N units this run, in the selection's order (default 2). `0` gives it none; it still reads the release notes for [the comment on breaking updates](#the-stages-of-a-release). See [the agent and its cap](#the-agent-and-its-cap). |
 | `--agent-unit NAME` | Give the agent only this unit; repeat for more. |
 | `--date YYYY-MM-DD` | Select as on this date instead of the scan's. The record names the date used. See [the scratch repository](#trying-it-on-the-scratch-repository). |
 | `--follow` | Wait on each stage GitHub runs and carry on, until the release PR's CI on the subject is known. See [the stages of a release](#the-stages-of-a-release). |
@@ -194,7 +194,7 @@ SDLC_CONTAINER_RUNTIME=podman scripts/with-github-token.py --with machine,claude
   --fork-account alanta-factory --max-agent-units 0 --out runs
 ```
 
-The scratch repository is a copy of the subject, so the subject's trial policies apply to it as they are. `--max-agent-units 0` keeps the agent out: units that need it are recorded as `deferred`, and the run costs nothing beyond the machine. Drop it to try the agent too.
+The scratch repository is a copy of the subject, so the subject's trial policies apply to it as they are. `--max-agent-units 0` gives the agent no units: those that need it are recorded as `deferred`, and the run costs nothing beyond the machine until its release PR holds a breaking update, whose release notes the agent then reads. Drop it to try the agent too.
 
 `--date` is for the scratch repository: batch units (the policy's groups of routine updates) are selected only in days 1 to 7 of a month, so add `--date YYYY-MM-DD` with a date inside that window to see them selected. Release ages are still measured against the earlier of the two dates, so the option never makes a release old enough sooner. On the subject, don't pass it.
 
@@ -208,7 +208,7 @@ The workflow [`.github/workflows/factory.yml`](../.github/workflows/factory.yml)
 
 Daily at 04:23 UTC, on `alanta/azure-egress-proxy`. It runs daily because neither the trial policy nor the subject states an update window. Selection picks security and lifecycle work on every run and batch work only on days 1 to 7 of the month, so a daily prepare prepares a security fix within a day and gives the batch window seven tries. The minute is off the hour because GitHub delays schedules at the top of the hour.
 
-Start one by hand with the inputs `repository` (the subject or the scratch repository) and `max-agent-units` (`0` keeps the agent out; the default is 20):
+Start one by hand with the inputs `repository` (the subject or the scratch repository) and `max-agent-units` (`0` gives the agent no units; the default is 20):
 
 ```bash
 gh workflow run factory.yml --repo alanta/azure-egress-proxy-sdlc \
@@ -299,7 +299,7 @@ Everything below runs on the fork, under [the guard](#the-fork-guard).
 5. **Releasable.** The branch is releasable when it has at least one unit, every check on its tip is complete and none failed, the dry run succeeded, and no unit in it is held or closed by the maintainer. "Releasable" in the report lists what it waits for when it isn't.
 6. **The release PR.** A releasable tip is pushed to `sdlc/release`, and one PR is opened (ready for review, not a draft) or updated from it into the subject's `main`. The run never approves or merges it. It is titled `⬆️ Update <package> to <version>`, with `and <n> more`; its body opens with "Needs review" reasons (breaking changes, the agent's changes, Go directive raises, pseudo-version targets and paths the diff policy flags), then each unit with its evidence, "Review: supply chain" for modules added transitively, the validation, what was left out and what is held. While the branch isn't releasable the open release PR stays as it was, at the last releasable commit. The run reads the PR's own CI on the subject and records it, with failed checks compared against `main`'s CI.
 
-Each stage waits for GitHub. Without `--follow` that takes several runs: the first builds the branch and opens the PR inside the fork; a later one reads CI and dispatches the dry run; a later one opens the release PR; the next ones keep it. A run that finds nothing to change pushes nothing and spends nothing.
+Each stage waits for GitHub. Without `--follow` that takes several runs: the first builds the branch and opens the PR inside the fork; a later one reads CI and dispatches the dry run; a later one opens the release PR; the next ones keep it. A run that finds nothing to change pushes nothing and, once the release PR has its comment, spends nothing.
 
 **One followed run replaces those runs.** With `--follow`, the run makes its pass again every 2 minutes, on the same checkout and scan, while a stage waits: a pass that finds the integration on the fork keeps its groups, so waiting builds nothing again and spends nothing. Each pass confirms the fork's guard again; the agent's cap and `--max-agent-units` count over the whole run. It stops when:
 
@@ -311,17 +311,25 @@ Each stage waits for GitHub. Without `--follow` that takes several runs: the fir
 
 Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, as a run without `--follow` writes its one: that pass's units, agent steps and spending. The last is also `prepare.json` and `prepare.md`, whose report names the earlier passes' records. Each record's `follow` says which pass it is, what the next pass waits for or why the run stopped and on which stage, how long the run had taken, and what it had spent on the agent so far against its cap.
 
+**The comment on breaking updates.** When the release PR holds breaking updates, the run keeps one comment on it that says what they change. For each, it collects the release notes from nuget.org and GitHub, and an agent that can only read files says what matters to the subject and what to test. Each section links the notes, and says when there are none, when they couldn't be read or when some were left out.
+
+- The agent wrote the points, so they may be incomplete or wrong. They change nothing else: the update still needs your review.
+- The comment is written once for the same updates and targets, and replaced when those change. A section without points, because a read failed or the budget was spent, isn't tried again either. **Delete the comment to get a new one** from the next run.
+- It is written last, from what the repairs left of [the agent's budget](#the-agent-and-its-cap), and a run reads the notes of an update at most once.
+- Posting it takes the same permission as opening the PR ("Pull requests: write" for a fine-grained token), which the machine token's `repo` scope includes.
+- When it can't be written, the release PR stays as it is and the run doesn't fail. "Release PR" in the report says why, and the next run tries again.
+
 **Declining.** Close the release PR without merging to decline its units for their targets: while the releasable tip holds the same units for the same targets, no new release PR is opened. Reopen it to take it back. The run closes a release PR itself, with a comment, only when the integration isn't releasable and none of its units is still selected (for instance because their updates reached `main` another way).
 
 **GitHub may hold the subject's CI of a first-time contributor** until the owner approves it ([the first-run approval](#the-first-run-approval)).
 
 ### The agent and its cap
 
-The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, and repairs the integration; each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker), as is a repair of the integration, and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. You are told in [one issue](#the-need-issues). `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. The report's "Agent spending" shows what was spent.
+The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, repairs the integration, and reads the release notes for [the comment on breaking updates](#the-stages-of-a-release); each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker), as is a repair of the integration, and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. You are told in [one issue](#the-need-issues). `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. They don't bound the reading of release notes, one step per breaking update in the release PR: only the budget does. The report's "Agent spending" shows what was spent.
 
 ### Following the agent
 
-Each agent run writes a readable log in the run directory, `logs/<unit>-<role>.log` (`apply`, `repair`, or `integration-repair` for the integration's repair; a numeric suffix when one exists already). The progress line that starts the agent names it:
+Each agent run writes a readable log in the run directory, `logs/<unit>-<role>.log` (`apply`, `repair`, `integration-repair` for the integration's repair, or `notes` for reading release notes; a numeric suffix when one exists already). The progress line that starts the agent names it:
 
 ```
 12:04:34Z lifecycle-go-1.25: agent applying golang 1.25-alpine to 1.27-alpine; log logs/lifecycle-go-1.25-apply.log
@@ -459,7 +467,7 @@ Nothing is written when an error stops the run before the first unit is reached;
 
 ## Reading `prepare.md`
 
-- **Summary:** how many units were selected, and a count per outcome, in the words of the table under "What to do with each outcome" (for example "left out, verification failed" is `verify_failed`, "left out, CI failed" is `ci_failed`). The header names the verification policy used (the trial file or the subject's) and the date used; a spent agent budget shows that the agent was given units, so `--max-agent-units 0` can be told from the report.
+- **Summary:** how many units were selected, and a count per outcome, in the words of the table under "What to do with each outcome" (for example "left out, verification failed" is `verify_failed`, "left out, CI failed" is `ci_failed`). The header names the verification policy used (the trial file or the subject's) and the date used; the agent's steps under the units show whether it was given any, so `--max-agent-units 0` can be told from the report.
 - **Integration:** where the run stands. Read it first.
   - *Branch*, *Tip* and the scanned commit; how the branch was found (`built on an earlier scanned commit` means `main` moved and the branch was rebuilt);
   - *Guard*: passed, or the settings that differ;
@@ -472,7 +480,7 @@ Nothing is written when an error stops the run before the first unit is reached;
 - **Units**, in order, one section each, with its name, whether it is breaking, and its outcome:
   - *Joined* (kept, carried or built), *Built on* (the commit below it) and its *Target* lines;
   - *Stopped* with the reason, *Marker*, *Needs review*, *Repair*, *Steps* (the agent's role, model, cost, session and refused hosts), *Check* with its derived targets, and *Verification* with each command.
-- **Agent spending**, **Tools** (each with its version and image digest) and **Release PR**: what the run did (opened, updated, kept, closed or none, with the reason), and its CI on the subject.
+- **Agent spending**, **Tools** (each with its version and image digest) and **Release PR**: what the run did (opened, updated, kept, closed or none, with the reason), its CI on the subject, and what came of its comment on breaking updates, with the agent's steps for it.
 
 An unknown is reported as unknown: a CI state, a PR list or a proxy log that couldn't be read says so, and is never read as success or as "nothing found".
 
@@ -510,4 +518,4 @@ A report of a large run is long: find the sections with `grep -n '^## \|^### ' p
 - The system never pushes to the subject. It pushes only to the machine account's fork, and only after confirming the fork's guard.
 - The release PR is opened ready for review, because everything the factory can run has passed on it. The system never approves or merges it.
 - Tokens are never written to disk or put in a command line, and the agent's sandbox holds only the Claude token, with no route out except an allowlisting proxy. Verification holds no token at all.
-- This repository is public: nothing non-public may be logged, and the agent's output is recorded only in the system's own words.
+- This repository is public: nothing non-public may be logged, and the agent's output is recorded only in the system's own words. Its points about release notes go only into the release PR's comment, as plain text without a working link or mention.

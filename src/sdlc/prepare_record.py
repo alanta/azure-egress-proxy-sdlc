@@ -287,14 +287,23 @@ def added_modules(check: dict[str, Any]) -> list[str]:
 
 def agent_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
     """This run's agent steps, in the order the run took them: the units' by position, then
-    the integration's repair."""
+    the integration's repair, then the release PR's comment's."""
     steps = [
         s for u in record["units"] for s in u["steps"] if s["this_run"] and s["kind"] == "agent"
     ]
     step = record["integration"].get("repair", {}).get("step")
     if step is not None and step["this_run"]:
         steps.append(step)
-    return steps
+    return steps + record["release_pr"].get("comment", {}).get("steps", [])
+
+
+def holds_tip(release_pr: dict[str, Any], tip: str) -> bool:
+    """Whether an open release PR holds the integration's tip: opened or updated this pass, or
+    kept with its head at it."""
+    action = release_pr["action"]
+    return action in ("opened", "updated") or (
+        action == "kept" and release_pr.get("ci", {}).get("head") == tip
+    )
 
 
 # A verification excerpt's bound in all, per change (design decision 6).
@@ -1215,6 +1224,12 @@ def _release_problems(record: dict[str, Any]) -> list[str]:
             problems.append("$.release_pr.ci.head: not the release PR's head")
         problems += _ci_problems(release["ci"], "$.release_pr.ci")
         problems += failed_check_problems(release["ci"], "$.release_pr.ci")
+    if "comment" in release:
+        url = release["comment"].get("url")
+        if not holds_tip(release, integration["tip"]):
+            problems.append("$.release_pr.comment: the release PR doesn't hold the tip")
+        elif url is not None and url.partition("#")[0] != release["pr"]["url"]:
+            problems.append("$.release_pr.comment.url: not on the release PR")
     return problems
 
 

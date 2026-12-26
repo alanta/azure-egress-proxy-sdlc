@@ -864,8 +864,10 @@
             "role": {
               "enum": [
                 "apply",
-                "repair"
-              ]
+                "repair",
+                "notes"
+              ],
+              "description": "notes: the agent read the release notes for the release PR's comment; it can't change a file, and no unit has such a step."
             },
             "model": {
               "type": "string",
@@ -3691,6 +3693,106 @@
         }
       }
     },
+    "notes_comment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state"
+      ],
+      "description": "The release PR's comment that says what its breaking updates change. Absent when the release PR doesn't hold the integration's tip, as nothing is done about it then.",
+      "properties": {
+        "state": {
+          "enum": [
+            "written",
+            "updated",
+            "kept",
+            "none",
+            "failed"
+          ],
+          "description": "written: posted. updated: replaced, as the breaking units or their targets changed. kept: it is about the same ones. none: there is no comment, and no breaking unit to write one about. failed: the reason says why."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "In the system's own words, or GitHub's."
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The agent steps this run (or this pass) took to read the release notes, one per unit.",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/step"
+              },
+              {
+                "required": [
+                  "role"
+                ],
+                "properties": {
+                  "role": {
+                    "const": "notes"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "written",
+                  "updated",
+                  "kept"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "url"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "url"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "release_pr": {
       "type": "object",
       "additionalProperties": false,
@@ -3729,6 +3831,9 @@
         "ci": {
           "$ref": "#/$defs/ci",
           "description": "The open release PR's CI on the subject, on its head, read with the read-only token, each failed check classified against the scanned commit's CI. Absent when the PR was closed or none is open."
+        },
+        "comment": {
+          "$ref": "#/$defs/notes_comment"
         }
       },
       "allOf": [

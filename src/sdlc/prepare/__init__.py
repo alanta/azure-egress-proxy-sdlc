@@ -58,6 +58,8 @@ the top of the first failing prefix: a unit is then left out as `ci_failed`, wit
 naming the checks, and the branch is built without it; the integration repair is dropped. No
 repair is made while a search is under way, which `sdlc/trial` at one of the branch's prefixes
 says.
+Once the release PR holds the tip, a comment on it says what its breaking updates change
+(`notes_comment`); nothing it does or fails to do changes the rest.
 Nothing is pushed until the fork's guard is met (`Run.guard`). Every unit ends with an outcome,
 and an error nothing here expected is recorded for its unit, by its type only, and the run goes
 on with the next unit, on the state without it.
@@ -66,9 +68,9 @@ on with the next unit, on the state without it.
 `openspec/changes/archive/2026-12-18-integrated-release/design.md`, and "the maintainer's
 decision N" item N of its "Decisions the maintainer took". The stages live in their own
 modules: `unit` (one unit), `carry` (keep or carry a found group), `fork` (push, CI, dry run,
-releasable), `integration_repair`, `sdlc.search` (the search) and `records` (the record);
-`run` holds what a run works with, `reasons` its outcomes and reasons, and `relocate` where an
-inventory line moved to. docs/code-map.md maps the rest.
+releasable), `integration_repair`, `sdlc.search` (the search), `notes_comment` (the release PR's
+comment) and `records` (the record); `run` holds what a run works with, `reasons` its outcomes and
+reasons, and `relocate` where an inventory line moved to. docs/code-map.md maps the rest.
 """
 
 from pathlib import Path
@@ -88,6 +90,7 @@ from sdlc import (
 )
 from sdlc.apply import Stopped, apply_unit
 from sdlc.nuget_transitive import nuget_locked
+from sdlc.prepare import notes_comment
 from sdlc.prepare.carry import _carry, _keep
 from sdlc.prepare.fork import (
     _found,
@@ -137,6 +140,7 @@ from sdlc.prepare.unit import (
     review,
     stopped_by,
 )
+from sdlc.prepare_record import holds_tip
 
 # What the CLI and the tests use from here.
 __all__ = [
@@ -255,6 +259,13 @@ def prepare_units(checkout: Path, run: Run, entries: list[dict] | None = None) -
             run.this_pass.release_pr = _with_release_ci(run, delivered, pr_head, read)
         except Exception:  # what was delivered stays recorded, and the run fails
             run.unexpected.append(release.NAME)
+        delivered = run.this_pass.release_pr
+        if holds_tip(delivered, integration["tip"]):
+            # Last, once the updates and repairs are done: it gets what they left of the budget.
+            comment = notes_comment.keep(
+                checkout, run, entries, delivered["pr"], integration["tip"]
+            )
+            run.this_pass.release_pr = delivered | {"comment": comment}
     return integration
 
 

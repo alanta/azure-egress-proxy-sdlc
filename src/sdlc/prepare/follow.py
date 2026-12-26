@@ -21,6 +21,7 @@ from typing import Any
 from sdlc.prepare import prepare_units
 from sdlc.prepare.fork import ci_stage
 from sdlc.prepare.run import Pass, Run
+from sdlc.prepare_record import holds_tip
 
 # Seconds between passes; a pass reads what one run reads, so 30 passes an hour stay
 # well inside the read token's rate limit.
@@ -60,10 +61,7 @@ def decide(integration: dict[str, Any], release_pr: dict[str, Any], unexpected: 
     if action == "failed":
         return Decision("failed", "release_ci")
     found = release_pr.get("ci")
-    holds_tip = action in ("opened", "updated") or (
-        action == "kept" and found is not None and found["head"] == integration["tip"]
-    )
-    if holds_tip:
+    if holds_tip(release_pr, integration["tip"]):
         if found is not None:
             state = ci_stage(found)
             if state["state"] in WAITING and not state.get("awaiting_approval"):
