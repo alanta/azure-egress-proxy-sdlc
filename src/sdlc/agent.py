@@ -294,11 +294,10 @@ def target_data(target: dict[str, Any]) -> dict[str, Any]:
 
 
 def as_data(value: Any) -> str:
-    """The value as JSON that no string in it can end: ASCII, with `<`, `>` and `&` escaped."""
+    """The value as JSON that no string in it can end: ASCII, with `<`, `>` and `&` escaped, and
+    `@`, with which Claude Code would put a file's content in the prompt."""
     text = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True)
-    for raw, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
-        text = text.replace(raw, escaped)
-    return text
+    return re.sub("[&<>@]", lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 def _bounded(value: Any) -> Any:

@@ -15,7 +15,6 @@ update (ADR-0002).
 
 import json
 import uuid
-from bisect import bisect_right
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +26,7 @@ from sdlc import agent, sandbox
 from sdlc.agent_log import AgentLog
 from sdlc.prepare_record import DETAIL_LENGTH
 from sdlc.progress import cleaned
-from sdlc.release_notes import Collected, Note
+from sdlc.release_notes import Collected
 
 NOTES = "notes"
 # Claude Code's flags for an agent that only reads (https://code.claude.com/docs/en/cli-reference
@@ -48,8 +47,6 @@ READ_ONLY = (
 )
 # Linux takes at most 128 KiB for one argument, its closing NUL included, and the prompt is one.
 PROMPT_BYTES = 128 * 1024 - 1
-# What a note takes in the prompt beyond its own JSON: its indentation, commas and brackets.
-NOTE_LAYOUT = 64
 # The bounds of an answer, which the prompt names too.
 MAX_POINTS = 10
 MAX_TEXT = 500
@@ -125,6 +122,8 @@ def explain(
     except sandbox.SandboxError as error:
         why = sandbox.redact(f"the agent's sandbox failed: {error}", tokens)[:DETAIL_LENGTH]
         return Explained((), why, prompt.cut, None)
+    except OSError:  # its text holds the host's paths
+        return Explained((), "the subject couldn't be copied for the agent", prompt.cut, None)
     step, _ = agent.step_of(ran, NOTES, prompt.text, session, budget_usd, log)
     step["refused_hosts"] = agent.listed(ran.refused)
     if ran.result is None or "error" in step["result"]:
@@ -140,62 +139,45 @@ def explain(
 
 def _prompt(unit: dict[str, Any], collected: Mapping[str, Collected]) -> _Prompt:
     """The prompt for a unit: the template, with the unit's targets and their notes as data.
-    Targets of one repository have the same notes, which are given once. When the notes don't
-    fit PROMPT_BYTES, each set of notes gets an equal share, and what a smaller one leaves goes to
-    the larger ones. Raises PromptError when a target can't be given, or no note fits."""
-    sections: dict[tuple[Note, ...], dict[str, Any]] = {}
+    Targets with the same notes, as those of one repository have, get them once. While it is
+    longer than PROMPT_BYTES, the longest set of notes loses its older half. Raises PromptError
+    when a target can't be given, or there are no notes to give."""
+    sections: dict[tuple[tuple[str, str], ...], dict[str, Any]] = {}
     for target in unit["targets"]:
         found = collected.get(target["dependency"])
         if found is None or not found.notes:
             continue
-        section = sections.setdefault(found.notes, {"of": [], "incomplete": False, "notes": []})
+        given = [{"version": note.version, "text": note.text} for note in found.notes]
+        same = tuple((note.version, note.text) for note in found.notes)
+        section = sections.setdefault(same, {"of": [], "incomplete": False, "notes": given})
         section["of"].append(target["dependency"])
         section["incomplete"] |= found.left_out or bool(found.unread)
+    if not sections:
+        raise agent.PromptError("it has no release notes")
     update = {
         "name": unit["name"],
         "targets": [agent.target_data(target) for target in unit["targets"]],
         "release_notes": list(sections.values()),
     }
-
-    def rendered() -> str:
-        return agent.template(NOTES).replace("{update}", agent.as_data(update))
-
-    room = PROMPT_BYTES - len(rendered().encode())
     cut = False
-    smallest_first = sorted(sections, key=lambda notes: sum(_size(_given(n)) for n in notes))
-    for done, notes in enumerate(smallest_first):
-        kept = _newest(notes, room // (len(sections) - done))
-        room -= sum(_size(note) for note in kept)
-        sections[notes]["notes"] = kept
-        if kept != [_given(note) for note in notes]:
-            sections[notes]["incomplete"] = cut = True
+    while len(text := agent.template(NOTES).replace("{update}", agent.as_data(update))) > (
+        PROMPT_BYTES
+    ):
+        longest = max(sections.values(), key=lambda section: len(agent.as_data(section["notes"])))
+        _halve(longest["notes"])
+        longest["incomplete"] = cut = True
     versions = {note["version"] for section in sections.values() for note in section["notes"]}
-    if not versions:
+    return _Prompt(text, tuple(sorted(versions)), cut)
+
+
+def _halve(notes: list[dict[str, str]]) -> None:
+    """Drop the older half of the notes, or of the text when one is left."""
+    if len(notes) > 1:
+        del notes[(len(notes) + 1) // 2 :]
+    elif len(text := notes[0]["text"]) > 1:
+        notes[0]["text"] = text[: len(text) // 2]
+    else:
         raise agent.PromptError("no release notes fit in its prompt")
-    return _Prompt(rendered(), tuple(sorted(versions)), cut)
-
-
-def _newest(notes: tuple[Note, ...], room: int) -> list[dict[str, str]]:
-    """The notes, newest first, as far as they fit in `room` bytes of the prompt. The one that
-    passes it is cut."""
-    kept = []
-    for note in notes:
-        given = _given(note)
-        if _size(given) > room:
-            fits = range(1, len(note.text) + 1)
-            length = bisect_right(fits, room, key=lambda n: _size(_given(note, n)))
-            return [*kept, _given(note, length)] if length else kept
-        kept.append(given)
-        room -= _size(given)
-    return kept
-
-
-def _given(note: Note, length: int | None = None) -> dict[str, str]:
-    return {"version": note.version, "text": note.text[:length]}
-
-
-def _size(note: dict[str, str]) -> int:
-    return len(agent.as_data(note)) + NOTE_LAYOUT
 
 
 def _answer_schema(versions: tuple[str, ...]) -> dict[str, Any]:
@@ -230,7 +212,7 @@ def _answer_schema(versions: tuple[str, ...]) -> dict[str, Any]:
 def _points(answer: Any, schema: dict[str, Any], tokens: tuple[str, ...]) -> tuple[Point, ...]:
     """The answer's points, each text on one line. Raises _Unusable for an answer without the
     expected form, and for one that holds a token: also one the sandbox already redacted, or
-    with white space or invisible characters in it."""
+    with white space or control characters in it."""
     if not Draft202012Validator(schema).is_valid(answer):
         raise _Unusable(NOT_THE_FORM)
     points = []
@@ -241,7 +223,7 @@ def _points(answer: Any, schema: dict[str, Any], tokens: tuple[str, ...]) -> tup
                 continue
             texts[field] = " ".join(cleaned(text).split())
             bare = "".join(texts[field].split())
-            if not bare:  # it was only invisible characters
+            if not any(c.isalnum() and c.isascii() for c in bare):  # it would look empty
                 raise _Unusable(NOT_THE_FORM)
             if any(held in bare for held in (*tokens, sandbox.REDACTED)):
                 raise _Unusable(HOLDS_A_TOKEN)
