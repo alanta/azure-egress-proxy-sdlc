@@ -39,6 +39,11 @@ SKIP_REASON_TEXT = {
     "unspecified-version": "No version is pinned, so there is nothing to compare.",
 }
 
+# A github.com URL of a repository, or of something inside one.
+GITHUB_SOURCE = re.compile(
+    r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?(?:/[A-Za-z0-9_./-]*)?"
+)
+
 # Renovate update types that are not a newer version: pinning to a digest, for instance.
 NOT_AN_UPDATE = {"pin", "pinDigest"}
 UPDATE_TYPES = {"patch", "minor", "major", "digest"}
@@ -286,20 +291,30 @@ def normalize(report: dict, *, looked_up_at: str, checkout: Path | None = None) 
             location["line"] = line
 
         lookup, dep_candidates = _lookup(manager, dep, dep_id, looked_up_at)
-        dependencies.append(
-            {
-                "id": dep_id,
-                "ecosystem": dep.get("datasource") or manager,
-                "name": name,
-                "current": dep.get("currentValue") or dep.get("currentDigest"),
-                "origin": "declared",
-                "location": location,
-                "lookup": lookup,
-            }
-        )
+        entry = {
+            "id": dep_id,
+            "ecosystem": dep.get("datasource") or manager,
+            "name": name,
+            "current": dep.get("currentValue") or dep.get("currentDigest"),
+            "origin": "declared",
+            "location": location,
+            "lookup": lookup,
+        }
+        if source := _source_repository(dep.get("sourceUrl")):
+            entry["source_repository"] = source
+        dependencies.append(entry)
         candidates += dep_candidates
 
     return Inventory(dependencies, candidates)
+
+
+def _source_repository(url: Any) -> str | None:
+    """The GitHub repository, as `owner/name`, that the lookup says a dependency is built
+    from. The URL is upstream data, so anything but a plain github.com address gives None."""
+    if not isinstance(url, str) or ".." in url:
+        return None
+    match = GITHUB_SOURCE.fullmatch(url)
+    return match[1] if match and not match[1].endswith("/.") else None
 
 
 def declaration_line(manager: str, dep: dict) -> str | None:
