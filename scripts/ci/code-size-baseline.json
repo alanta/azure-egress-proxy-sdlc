@@ -116,8 +116,8 @@
     "why": "reads top to bottom as the ways a unit is settled before its change is made, then the applier's attempt and what follows when it doesn't make the change"
   },
   "src/sdlc/prepare/__init__.py::prepare_units": {
-    "size": 84,
-    "why": "existing before the budget; not yet reviewed"
+    "size": 91,
+    "why": "existing before the budget; not yet reviewed; grew by its last step, the release PR's comment (explain-major-updates)"
   },
   "src/sdlc/prepare/carry.py::_carry": {
     "size": 91,
@@ -132,8 +132,8 @@
     "why": "existing before the budget; not yet reviewed; grew by its progress line and the agent's log (factory-visibility)"
   },
   "src/sdlc/prepare_record.py": {
-    "size": 1309,
-    "why": "the prepare record's one validator: its shared policy, with what identifies a target (target_identity), which the trailers share, the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares, and when a unit was left without a result (without_result), which the need issues share; checks of the integration were not yet reviewed"
+    "size": 1324,
+    "why": "the prepare record's one validator: its shared policy, with what identifies a target (target_identity), which the trailers share, the words an attempt's outcome is known by and the checks that hold the record to what the design says follows from what, including each cause of a derived or raised target, each pin, and the review reasons they give (move_reasons), which the report shares, and when a unit was left without a result (without_result), which the need issues share, and when the release PR holds the tip (holds_tip), which following and the release PR's comment share; checks of the integration were not yet reviewed"
   },
   "src/sdlc/prepare_record.py::_integration_problems": {
     "size": 65,
@@ -148,12 +148,12 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/prepare_report.py": {
-    "size": 607,
-    "why": "the prepare report's one renderer, a function per part of the record, the stuck units and what waits for the agent's budget among them, and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body and the escalation's evidence share, so all say them alike"
+    "size": 626,
+    "why": "the prepare report's one renderer, a function per part of the record, the release PR's comment, the stuck units and what waits for the agent's budget among them, and the wording of a check's causes (raise_text, derived_text, move_text) that the release PR body and the escalation's evidence share, so all say them alike"
   },
   "src/sdlc/prepare_report.py::render": {
-    "size": 78,
-    "why": "reads top to bottom as the report's sections; grew by the followed-pass line and the stuck units and what waits for the agent's budget under what needs the maintainer"
+    "size": 80,
+    "why": "reads top to bottom as the report's sections; grew by the followed-pass line, the release PR's comment, and the stuck units and what waits for the agent's budget under what needs the maintainer"
   },
   "src/sdlc/record.py::_consistency_problems": {
     "size": 89,
@@ -176,7 +176,7 @@
     "why": "existing before the budget; not yet reviewed"
   },
   "src/sdlc/report.py": {
-    "size": 1020,
+    "size": 1021,
     "why": "existing before the budget; not yet reviewed; grew by a package's name, which the release PR's title and the need issues share (actionable-needs, decision 4)"
   },
   "src/sdlc/report.py::_inventory": {
