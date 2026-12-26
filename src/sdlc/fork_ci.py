@@ -15,7 +15,7 @@ import re
 import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
 
 from sdlc import ci
 from sdlc.dependabot import API, Unavailable
@@ -33,7 +33,8 @@ IMAGE_JOBS = ("snapshot-images / ", "images / ")
 BASE_FAILED = ("failure", "timed_out")
 PENDING = ("queued", "in_progress", "waiting", "requested", "pending")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_RUN_URL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$")
+# A workflow run's page.
+RUN_URL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$")
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ def workflow_runs(repository: str, head: str, token: str, *, get: ci.Get) -> lis
             and (conclusion is None or isinstance(conclusion, str))
             and (suite is None or _id(suite))
             and isinstance(link, str)
-            and _RUN_URL.match(link)
+            and RUN_URL.match(link)
         ):
             raise Unavailable("GitHub's answer has a workflow run that isn't understood.")
         ids.append(number)
@@ -89,7 +90,7 @@ def workflow_runs(repository: str, head: str, token: str, *, get: ci.Get) -> lis
     return runs
 
 
-def _id(value: Any) -> bool:
+def _id(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 

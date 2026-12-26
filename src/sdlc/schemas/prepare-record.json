@@ -2023,10 +2023,9 @@
             "failed",
             "not_remembered",
             "deferred",
-            "held",
             "not_run"
           ],
-          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, or the sandbox's proxy refused a host during it or its verification and the unit is held; the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is unknown. deferred: the run gave the agent no more units (--max-agent-units). held: too little was left of the spending cap. not_run: it couldn't be made before the agent ran."
+          "description": "passed: the repaired change passed its check and verification, and joined. failed: it definitely failed, or the sandbox's proxy refused a host during it or its verification and the unit is held; the unit's marker remembers it. not_remembered: it failed in a way that may be transient, the repaired change's verification is unknown, or what the sandbox's proxy refused the repair is unknown. deferred: the run doesn't give it to the agent, for a limit on agent units or its budget. not_run: it couldn't be made before the agent ran."
         },
         "trigger": {
           "enum": [
@@ -2373,6 +2372,10 @@
         "stopped": {
           "$ref": "#/$defs/stopped"
         },
+        "waits_for_budget": {
+          "const": true,
+          "description": "For a unit left out without a result: the run's budget kept the agent from its change or its repair, as too little was left or a cost couldn't be read. Absent when something else deferred it, such as a limit on agent units. A later pass of a followed run keeps it for a unit it left out without a result."
+        },
         "steps": {
           "type": "array",
           "description": "Every step that built the unit's change, in order: earlier steps from the branch's trailers (this_run false), then this run's.",
@@ -2410,6 +2413,26 @@
         }
       },
       "allOf": [
+        {
+          "description": "Only a unit left out without a result waits for the agent's budget. The validator allows closed_by_maintainer only when who closed the PR, or its targets, couldn't be read.",
+          "if": {
+            "required": [
+              "waits_for_budget"
+            ]
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "deferred",
+                  "verify_unknown",
+                  "refusals_unknown",
+                  "closed_by_maintainer"
+                ]
+              }
+            }
+          }
+        },
         {
           "description": "Only a kept unit takes its derived targets from its trailers; any other unit's are its check's.",
           "if": {
@@ -3038,10 +3061,9 @@
             "failed",
             "not_remembered",
             "deferred",
-            "held",
             "not_run"
           ],
-          "description": "passed: its checked and verified result is on the branch. failed: it failed and left nothing on the branch. not_remembered: it may have failed for a transient reason. deferred, held, not_run: no repair ran, as for a unit's."
+          "description": "passed: its checked and verified result is on the branch. failed: it failed and left nothing on the branch. not_remembered: it may have failed for a transient reason. deferred, not_run: no repair ran, as for a unit's."
         },
         "failed_checks": {
           "type": "array",
@@ -3073,9 +3095,28 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1000
+        },
+        "waits_for_budget": {
+          "const": true,
+          "description": "For a deferred repair: the run's budget kept the agent from it, as for a unit's."
         }
       },
       "allOf": [
+        {
+          "description": "Only deferred work waits for the agent's budget.",
+          "if": {
+            "required": [
+              "waits_for_budget"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "deferred"
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -3825,8 +3866,7 @@
           "enum": [
             "supply_chain",
             "permissions",
-            "review",
-            "spending"
+            "review"
           ]
         },
         "concerns": {
@@ -3839,15 +3879,7 @@
               ],
               "properties": {
                 "unit": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/unit_name"
-                    },
-                    {
-                      "const": "integration"
-                    }
-                  ],
-                  "description": "A unit, or `integration` for the integration's repair held for spending."
+                  "$ref": "#/$defs/unit_name"
                 }
               }
             },
@@ -3895,10 +3927,7 @@
           "if": {
             "properties": {
               "category": {
-                "enum": [
-                  "supply_chain",
-                  "spending"
-                ]
+                "const": "supply_chain"
               }
             }
           },
@@ -3928,39 +3957,10 @@
               "concerns": {
                 "required": [
                   "unit"
-                ],
-                "properties": {
-                  "unit": {
-                    "not": {
-                      "const": "integration"
-                    }
-                  }
-                }
+                ]
               },
               "holds": {
                 "const": "nothing"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "category": {
-                "const": "supply_chain"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "concerns": {
-                "properties": {
-                  "unit": {
-                    "not": {
-                      "const": "integration"
-                    }
-                  }
-                }
               }
             }
           }
@@ -4198,7 +4198,7 @@
             "approval",
             "stuck"
           ],
-          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval, or stuck: a unit's attempt failed, and its marker stops later runs from repeating it."
+          "description": "An escalation's category, or approval: the release PR's CI awaits the maintainer's approval, stuck: a unit's attempt failed, and its marker stops later runs from repeating it, or spending: work waits for the agent's budget."
         },
         "issue": {
           "type": "integer",

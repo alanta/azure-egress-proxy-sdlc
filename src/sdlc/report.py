@@ -63,6 +63,11 @@ _LINKABLE = re.compile(
     r"[a-z][a-z0-9+.-]*://|\b(?:mailto|xmpp):|\bwww\.|[\w.+-]@[\w-]+\.[\w-]", re.IGNORECASE
 )
 _TICKS = re.compile(r"`+")
+# The scan names a declaration `<manager>:<file>:<name>`; a second one of a name in a file is
+# `<name>#<n>`.
+_REPEAT = re.compile(r"#[0-9]+$")
+# A go.mod's `go` directive.
+_GO_DIRECTIVE = re.compile(r"^gomod:[^:]+:go$")
 
 
 def text(value: Any) -> str:
@@ -129,6 +134,16 @@ class _View:
 
     def where(self, dep_id: str) -> str:
         return location(self.entries[dep_id]["location"])
+
+
+def package(dependency: str, entries: dict[str, dict[str, Any]]) -> str:
+    """A target's package as the release PR's title and the need issues name it, not escaped:
+    its scan name without the file, the Go directive as `Go`."""
+    if _GO_DIRECTIVE.match(dependency):
+        return "Go"
+    entry = entries.get(dependency)
+    name = entry["name"] if entry else dependency.split(":", 2)[-1]
+    return _REPEAT.sub("", name)
 
 
 def version(value: str | None) -> str:

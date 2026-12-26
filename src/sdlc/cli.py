@@ -10,7 +10,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from functools import partial
 from pathlib import Path
 
 from sdlc import (
@@ -30,6 +29,7 @@ from sdlc import (
     verify_policy,
 )
 from sdlc import prepare as preparing
+from sdlc.need_issue_text import Background, run_url
 from sdlc.prepare import MAX_AGENT_UNITS
 from sdlc.prepare.follow import FOLLOW_TIMEOUT, follow
 from sdlc.prepare.records import Records
@@ -273,12 +273,14 @@ def prepare(
         kept = "; the earlier passes' records are kept" if records.last is not None else ""
         print(f"error: {message}; no prepare record written{kept}", file=sys.stderr)
         return 1
-    keep = None
-    if not no_status_issue:
-        keep = partial(
-            status_issue.keep, token=run.machine_token, tokens=run.tokens(), send=run.send
+
+    def keep(prepared: dict, attempts: dict[str, dict]) -> dict:
+        background = Background(record, attempts, run_url(os.environ))
+        return status_issue.keep(
+            prepared, background, run.machine_token, tokens=run.tokens(), send=run.send
         )
-    if not records.finish(keep):
+
+    if not records.finish(None if no_status_issue else keep):
         return 1
     if run.unexpected:
         print(f"error: an unexpected error stopped {', '.join(run.unexpected)}", file=sys.stderr)

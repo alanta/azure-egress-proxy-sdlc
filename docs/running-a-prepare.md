@@ -256,14 +256,17 @@ gh secret list --env factory --repo alanta/azure-egress-proxy-sdlc
 
 ```bash
 gh run list -w factory.yml --repo alanta/azure-egress-proxy-sdlc
+gh run view <id> --web --repo alanta/azure-egress-proxy-sdlc
 gh run download <id> --repo alanta/azure-egress-proxy-sdlc
 ```
+
+The run's page shows the last `prepare.md`, and folded below it the report of each earlier pass and each agent log, also when the prepare failed. It is filled in when the run ends. GitHub allows 1 MiB there, so a long report can lose its end and a long log its start; the page says so, and the artifact has all of it. A run that stopped before it wrote a report or an agent log shows nothing.
 
 The artifact is the run directory, named `<owner>-<repository>-<run id>-<attempt>`, and is kept for 90 days. Its files are those of [What a run writes](#what-a-run-writes). The job's log shows the progress lines of [What the terminal shows](#what-the-terminal-shows).
 
 ### A failed search for token values
 
-Before anything is published, the step "Search the run directory for token values" runs `scripts/ci/check-no-secrets.py` over `runs/` with the three secrets. It fails when a file held the value of a token, and also when something could not be searched. Either way **nothing was uploaded**, and the job's log names the file and the token, never the value.
+Before anything is uploaded or shown on the run's page, the step "Search the run directory for token values" runs `scripts/ci/check-no-secrets.py` over `runs/` with the three secrets. It fails when a file held the value of a token, and also when something could not be searched. Either way **nothing was uploaded or shown on the run's page**, and the job's log names the file and the token, never the value.
 
 If a file held a token value, revoke the token it names and replace it as in [Setting it up](#setting-it-up). The runner is gone after the run, so the file can't be looked at afterwards. To find out how the value got there, run the same prepare locally, against the scratch repository where that is enough. If something could not be searched, the log says what; fix that and run again.
 
@@ -314,7 +317,7 @@ Each pass writes its own record as it ends, `prepare.pass-<n>.json` and `.md`, a
 
 ### The agent and its cap
 
-The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, and repairs the integration; each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker) and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. The report's "Agent spending" shows what was spent.
+The agent applies breaking units that the applier didn't make, repairs a unit whose change fails its check or verification, and repairs the integration; each costs money. Agent spending is capped at **$5 per run**, with at most **$1.50 per agent step** within it. A step starts only when at least $0.50 is left, and its budget is the smaller of $1.50 and what is left. Once no step can start, units that need the agent are `deferred` (without a marker), as is a repair of the integration, and the run goes on with the rest; a step whose cost can't be read makes spending unknown and stops further steps. You are told in [one issue](#the-need-issues). `--max-agent-units` and `--agent-unit` bound it by units, and count only when the agent starts, so a unit the applier makes uses none; the agent's apply and repair of a unit count as two. The report's "Agent spending" shows what was spent.
 
 ### Following the agent
 
@@ -332,20 +335,19 @@ tail -f runs/alanta/azure-egress-proxy/<commit>/<UTC time>/logs/lifecycle-go-1.2
 
 It shows the session's start and model, the agent's text, each tool call with a short form of its input (the command for `Bash`, the path for `Read`, `Edit` and `Write`), the first 2,000 characters of each tool result and how many were left out (and every line cut at 300 characters), thinking as its length only, the container's standard error, and the result's subtype, turns and cost. Each token's value is `[redacted]` and escapes and invisible characters are removed; the file stops at 20 MB with a `[cut at 20 MB]` line. The record names the log with the agent's step (`log`) and counts its tool calls by name (`tool_calls`); the count decides nothing.
 
-**Publish an agent log only through the hosted run.** The log holds the agent's own text and the subject's files and CI output. The hosted run publishes it in its artifact, which is public like this repository, by the maintainer's decision ([ADR-0005](adr/ADR-0005-host-the-factory-on-github-actions.md)), and only after [the search for token values](#a-failed-search-for-token-values). That search finds a token value written out in full; it can't catch an encoded or split token. So don't put a log from a local run in an issue, a PR, a gist or a chat. Nothing of the factory reads it back.
+**Publish an agent log only through the hosted run.** The log holds the agent's own text and the subject's files and CI output. The hosted run publishes it in its artifact and on [the run's page](#finding-a-run-and-its-output), which are public like this repository, by the maintainer's decision ([ADR-0005](adr/ADR-0005-host-the-factory-on-github-actions.md)), and only after [the search for token values](#a-failed-search-for-token-values). That search finds a token value written out in full; it can't catch an encoded or split token. So don't put a log from a local run in an issue, a PR, a gist or a chat. Nothing of the factory reads it back.
 
 ### Escalations
 
-Only four things need the maintainer ([ADR-0003](adr/ADR-0003-escalation-policy.md)); the factory decides the rest and records why. Deterministic code raises them from facts, never from agent or upstream text, and the report lists them under "Needs the maintainer":
+Four things need the maintainer ([ADR-0003](adr/ADR-0003-escalation-policy.md)): three escalations, and the agent's budget, which is only [a notice](#the-need-issues). The factory decides the rest and records why. Deterministic code raises escalations from facts, never from agent or upstream text, and the report lists them under "Needs the maintainer":
 
-| Category | Raised when | What happens |
-|---|---|---|
-| `supply_chain` | the sandbox's proxy refused a host during a unit's agent step or verification | The unit is held out of the release, with a marker. |
-| `permissions` | the fork's guard isn't met, or a setting or the token's scopes can't be read | Nothing more is pushed this run. |
-| `review` | a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, the diff policy flags a path, or modules were added transitively | The unit stays in the release; the release PR's body opens with the reasons. |
-| `spending` | not raised yet: a unit deferred for spending is only recorded as `deferred` | |
+| Category | Raised when | What happens | To resolve |
+|---|---|---|---|
+| `supply_chain` | the sandbox's proxy refused a host during a unit's agent step or verification | The unit is held out of the release, with a marker. | To allow the host, add it to [the allowlist](../src/sdlc/containers/proxy/allowlist) in this repository through a PR. Then retry as for [a stuck unit](#the-need-issues): the marker doesn't see the allowlist. |
+| `permissions` | the fork's guard isn't met, or a setting or the token's scopes can't be read | Nothing more is pushed this run. | Fix the fork's setting or the token's scopes. |
+| `review` | a unit is breaking, the agent changed code, a Go directive was raised, a target is a pseudo-version, the diff policy flags a path, or modules were added transitively | The unit stays in the release; the release PR's body opens with the reasons. | Review the release PR, then merge or close it. |
 
-Resolve an item outside the factory: change the subject or its policy, this repository's configuration, or the fork's settings. The next run sees it.
+You resolve an item outside the factory, and the next run sees it.
 
 ### What the terminal shows
 
@@ -405,18 +407,36 @@ At the end of each run, once, after the last pass of a followed run, the machine
 - **The account.** A run writes the issue only once it has confirmed that the machine token is the fork account's (`fork.commit_identity` in the record), as an issue opened by another account wouldn't be found again; otherwise it is `not_done`.
 - **Which issue.** The issue on the subject that the machine account opened and whose body starts with the hidden marker `<!-- sdlc-status-issue -->`. An issue by anyone else, or a PR, never counts, whatever it holds. Every page of the account's issues is read first; when one can't be, nothing is written (`not_done`), as "none found" might not be true and would make a duplicate. With several, the highest number decides.
 - **What a run does.** None found: it opens one (`opened`). Open: it replaces the body when it differs (`updated`), else `unchanged`. Closed: it leaves it closed and opens none (`left_closed`); reopen it to resume the updates.
-- **What it shows.** What needs the maintainer lists the escalations, the release PR's CI awaiting approval and each stuck unit; each links its [need issue](#the-need-issues) on the fork when it has one. Only enumerated fields of the prepare record, each as fixed text, with names neutralised as in a PR body, so that no name mentions anyone or references anything; the release PR is linked. A guard setting is named when its name is only words, and a workflow's as "a workflow on the fork", since its name is a path. No detail, reason, evidence or error, no cost, host or path. Past GitHub's size limit, unit rows are cut from the end, and the body says how many; the needs stay whole.
+- **What it shows.** What needs the maintainer lists the escalations, the release PR's CI awaiting approval, each stuck unit and the updates waiting for the agent's budget; each links its [need issue](#the-need-issues) on the fork when it has one. Only enumerated fields of the prepare record, each as fixed text, with names neutralised as in a PR body, so that no name mentions anyone or references anything; the release PR is linked. A guard setting is named only when the guard uses that name, and a workflow's as "a workflow on the fork", since its name is a path. No detail, reason, evidence or error, no cost, host or path. Past GitHub's size limit, unit rows are cut from the end, and the body says how many; the needs stay whole.
 - **The record and the terminal.** `status_issue` in `prepare.json` says what was done, with the issue's number, and why for `not_done` and `failed`; standard output prints it. A failure changes no unit's outcome and not the exit code. A record that fails its schema writes no issue. `--no-status-issue` reads and writes none (`skipped`).
 
 ### The need issues
 
-Editing the status issue notifies no one. So each need that blocks until the maintainer acts gets an issue on the machine account's fork (`alanta-factory/azure-egress-proxy`, or the scratch fork for the scratch repository) that mentions the maintainer, `@alanta`, and GitHub notifies them. A need is an [escalation](#escalations), the release PR's CI [awaiting approval](#the-first-run-approval), or a stuck unit: one left out by a failure whose marker, pushed by this run or found, stops later runs from trying it again. It blocks when it is a unit held for supply chain or spending, a guard setting that stops every push, CI awaiting approval, or a stuck unit. A held unit isn't also stuck: its escalation is its need. A review escalation blocks nothing and gets no issue: the release PR lists it under "Needs review", and the status issue lists it. Issues must be enabled on the fork ([the fork guard](#the-fork-guard), fourth step).
+Editing the status issue notifies no one. So an issue on the machine account's fork (`alanta-factory/azure-egress-proxy`, or the scratch fork for the scratch repository) mentions the maintainer, `@alanta`, and GitHub notifies them: one for each need that blocks until you act, and one for updates waiting for the agent's budget. A held unit isn't also stuck: its escalation is its need. A review escalation gets no issue: the release PR lists it under "Needs review", and the status issue lists it. Issues must be enabled on the fork ([the fork guard](#the-fork-guard), fourth step).
 
-- **Which need.** An issue's body starts with the hidden marker `<!-- sdlc-need: <category> <key> -->`, where the key is a hash of the need's category and what it concerns (a unit, a guard setting, the release PR's number, or a stuck unit with its targets, so that a failure with other targets is a new need). Only the machine account's issues count.
-- **What a run does.** For each need, by the last issue with its key: none, or one the factory closed, opens one (`opened`); an open one is left as it is, with nothing written (`open`); one closed by someone else, as the maintainer does, stays closed and none is opened again for that need (`closed_by_maintainer`), while the status issue still lists the need. An open need issue whose need is gone or doesn't block, as one an earlier run opened for a review escalation, is closed by the factory (`closed`), but not one whose need this run couldn't establish: of a unit left out without a result (`deferred`, `verify_unknown`, `refusals_unknown`), of a stuck unit that failed again for the same targets without its marker being pushed, of a stuck unit left alone for a closed PR when who closed it or its targets couldn't be read, or of approval when the release PR's CI wasn't read. Those stay open (`open`). Of two open issues with one key, the older is closed.
-- **Closing one yourself.** On the fork, only the machine account and its collaborators can close an issue. The maintainer is a collaborator with write access on both forks, `alanta-factory/azure-egress-proxy` and `alanta-factory/azure-egress-proxy-scratch`, and closes need issues there; a personal account can't grant triage access, so write it is. To grant it, the machine account invites the maintainer as a collaborator with write access on the fork (the fork's Settings, Collaborators, "Add people"), and the maintainer accepts the invitation.
-- **What it says.** The title is `Needs you: <category>, <what it concerns>`, the body the mention, the need in fixed text, what happens until it is met, and a link to the status issue. Like the status issue, nothing else of the record reaches it: no reason, evidence or upstream text, and names are neutralised so that they mention no one else.
-- **A stuck unit.** The attempt isn't repeated until `main` or the unit's targets change. The prepare record of the run that made it says why it failed. To have the next run try again, delete the branch `sdlc/<unit>` on the fork. The factory closes the issue when the unit joins, is no longer selected, has other targets, or is left alone because the maintainer closed its PR.
+| Category | Opened for | Closing it yourself silences |
+|---|---|---|
+| `stuck` | a unit left out by a failure whose marker, pushed by this run or found, stops later runs from trying it again | that unit with those versions |
+| `supply_chain` | a unit held for a refused host | the unit's name, also for later refused hosts |
+| `permissions` | a guard setting that stops every push | that setting, also if it breaks again after a fix |
+| `approval` | the release PR's CI [awaiting approval](#the-first-run-approval) | that PR |
+| `spending` | the updates, and the integration's repair, that wait because [the agent's budget](#the-agent-and-its-cap) kept the agent from them: too little left, or a cost that couldn't be read. One issue per run for all of them; `--agent-unit` and `--max-agent-units` don't raise it. It isn't an escalation and holds nothing: the next run tries again. | exactly that set of updates with their targets |
+
+- **Which need.** An issue's body starts with the hidden marker `<!-- sdlc-need: <category> <key> -->`. The key is a hash of the category and what the need concerns: a unit, a guard setting, the release PR's number, a stuck unit with its targets, or the waiting updates with their targets. So a failure with other targets is a new need. Only the machine account's issues count.
+- **What a run does**, going by the last issue with a need's key:
+  - Opens one when there is none, or the factory closed it (`opened`).
+  - Leaves an open one as it is (`open`).
+  - Respects a close by anyone else: none is opened again, though the status issue still lists the need (`closed_by_maintainer`).
+  - Closes an open one whose need is gone or is only a review (`closed`), and the older of two with one key.
+  - Leaves an issue `open` when it can't tell whether the need is gone:
+    - a held unit that is now `deferred`, `verify_unknown` or `refusals_unknown`;
+    - a stuck unit with one of those outcomes, that failed again for the same targets without its marker being pushed, or that was left alone for a closed PR whose closer or targets couldn't be read;
+    - approval, when the release PR's CI wasn't read;
+    - the budget, when no work waits for it, but a unit has one of those three outcomes or was left alone for such a closed PR, or the integration's repair is deferred for another reason, or whether the integration needs a repair isn't known: its CI is neither passed nor failed, or it failed, no repair was tried, and whether a search is under way couldn't be read.
+- **Closing one yourself.** On the fork, only the machine account and its collaborators can close an issue. The maintainer has write access on both forks (a personal account can't grant triage). To grant it, the machine account invites them in the fork's Settings, Collaborators, "Add people", and they accept.
+- **What it says.** What is at stake, why and what you can do, with links to [the run's page](#finding-a-run-and-its-output), the run's files and where to act. Only fixed text and a few values of the run's records reach it, neutralised: names, versions, advisory ids, guard settings, PR numbers, amounts and addresses. No evidence, and no text of the agent, a tool or upstream.
+- **What it can't tell.** It doesn't name a refused host (the run's page does), or say whether a setting is wrong or couldn't be read. For an earlier run's attempt it has no link to that run, and outside GitHub Actions there is no page to link. An open issue isn't updated, so it keeps its first reason and link; the status issue and the latest run are current.
+- **A stuck unit.** To retry before `main` changes, delete the branch `sdlc/<unit>` on the fork, then [start a run](#when-it-runs). The factory closes the issue when the unit joins, is no longer selected, has other targets, or is left alone because the maintainer closed its PR.
 - **When it can't.** Every page of the fork's issues, and who closed a need's last issue, are read before anything is written. When one can't be read, such as with issues off on the fork, nothing is opened or closed (`not_done`). A write that fails stops the rest (`failed`), and the needs done so far are recorded. `needs` in `prepare.json` lists each need's key, category, issue and action.
 
 ## The first-run approval
@@ -448,7 +468,7 @@ Nothing is written when an error stops the run before the first unit is reached;
   - *CI* of the tip with each check run, *Failed checks* grouped against the scanned commit's CI, the *Integration repair* and the *Search* (each tested prefix and its result, the culprit);
   - *Dry run*: its state and the outputs it built;
   - *Releasable*: yes or no, and what it *waits for*.
-- **Needs the maintainer:** the escalations, each with its category, what it concerns and its evidence, the [stuck units](#the-need-issues), and failures of `main` that block the release. "Nothing." when none.
+- **Needs the maintainer:** the escalations, each with its category, what it concerns and its evidence, the [stuck units](#the-need-issues), the updates waiting for the agent's budget, and failures of `main` that block the release. "Nothing." when none.
 - **Units**, in order, one section each, with its name, whether it is breaking, and its outcome:
   - *Joined* (kept, carried or built), *Built on* (the commit below it) and its *Target* lines;
   - *Stopped* with the reason, *Marker*, *Needs review*, *Repair*, *Steps* (the agent's role, model, cost, session and refused hosts), *Check* with its derived targets, and *Verification* with each command.
@@ -469,8 +489,8 @@ An unknown is reported as unknown: a CI state, a PR list or a proxy log that cou
 | `ci_failed` | The search found this unit to be the first whose addition fails the new checks. A marker names them. | Read the checks. It is tried again when `main` moves; fix it by hand if it doesn't pass. |
 | `no_applier_yet` | The unit has a target the generic applier doesn't handle: a digest pin; a package only in a lock file that has no declaration line, such as a `go.sum` entry; or a package only in a `packages.lock.json` where what governs it can't be told (its MSBuild SDK, its project, a declaration in another `.props` or `.targets` file, or a lock file that can't be read or has a runtime section). Or it can't be pinned: the project isn't under central package management or sets `ManagePackageVersionsCentrally` itself, the central file already versions the package, the project may already reference it, or the unit's pins ask for different versions. *Stopped* names it and says why. A breaking unit goes to the agent instead. | Update it by hand: add a `PackageVersion` to `Directory.Packages.props` and a `PackageReference` without a version to the project, or update the package that pulls it in, regenerate the lock file with the ecosystem's tool, and open the PR yourself. For a digest pin, change the pin and its comment together. |
 | `already_attempted` | A marker from an earlier attempt for the same scanned commit, targets and reasons is on the fork. | Wait for a new scanned commit or new targets. To retry sooner, delete the fork's branch `sdlc/<unit>`. |
-| `deferred` | The unit needs the agent, to apply a breaking change the applier didn't make or to repair one, and the cap, `--max-agent-units` or `--agent-unit` kept it out. | Run again with room for it. |
-| `held` | An escalation holds it out of the release (see [Escalations](#escalations)). | Resolve the escalation outside the factory. |
+| `deferred` | The unit needs the agent, to apply a breaking change the applier didn't make or to repair one, and the cap, `--max-agent-units` or `--agent-unit` kept it out. | Run again with room for it. When the budget kept it out, [an issue](#the-need-issues) tells you. |
+| `held` | An escalation holds it out of the release (see [Escalations](#escalations)). | Resolve the escalation outside the factory. Then, unless `main` gets a new commit, delete the fork's branch `sdlc/<unit>`. |
 | `closed_by_maintainer` | The release PR was closed without merging for the same units and targets. | Nothing: the system respects it. Reopen the PR to take it back. |
 
 A unit with *Needs review* reasons stays in the release. The reasons: `agent` (the agent made part of the change), breaking, a Go directive raise, a pseudo-version target (no tagged release reaches the fix), a path the diff policy flags (such as workflows or scripts), and modules added transitively ("review: supply chain"). Read such a unit as you would a change from a stranger.

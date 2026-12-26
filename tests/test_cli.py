@@ -897,7 +897,7 @@ def prepare_tokens(offline_scan, monkeypatch):
     monkeypatch.setattr(fork_guard, "check", lambda fork, token, send, workflows=None: [])
     monkeypatch.setattr(fork_guard, "pushed", lambda checkout, commit, workflows: [])
     # The status issue isn't kept: GitHub isn't reached in these tests.
-    monkeypatch.setattr(status_issue, "keep", lambda record, token, tokens, send: NOT_KEPT)
+    monkeypatch.setattr(status_issue, "keep", lambda *args, **kwargs: NOT_KEPT)
     for name in TOKENS:
         monkeypatch.setenv(name, "secret-" + name)
 
@@ -1266,26 +1266,37 @@ def test_prepare_keeps_its_standard_output_and_reports_progress_on_standard_erro
 def test_prepare_keeps_the_status_issue_from_its_valid_record(
     prepare_tokens, monkeypatch, tmp_path, capsys
 ):
-    from sdlc import status_issue
+    from sdlc import cli, status_issue
+    from sdlc.prepare.records import Records
     from sdlc.prepare_record import validate_prepare_record
 
     given = []
+    attempts = {"nuget-root": {"name": "nuget-root", "outcome": "apply_failed"}}
+    monkeypatch.setattr(cli, "Records", lambda *args: Records(*args, attempts=attempts))
 
-    def keep(record, token, tokens, send):
+    def keep(record, background, token, tokens, send):
         # The record given passed validation, and says the issue isn't kept yet.
         assert validate_prepare_record(record) == []
-        given.append((record["status_issue"]["state"], token, tokens))
+        given.append((record["status_issue"]["state"], background, token, tokens))
         failed = {"state": "failed", "reason": "GitHub answered 403."}
         return {"status_issue": failed, "needs": {"state": "done", "needs": []}}
 
     monkeypatch.setattr(status_issue, "keep", keep)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "alanta/factory")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
     assert main(["prepare", "--repo", "alanta/demo", *DEFER_AGENT]) == 0
-    [(state, token, tokens)] = given
+    [(state, background, token, tokens)] = given
     assert state == "not_done"
     assert token == "secret-SDLC_MACHINE_TOKEN"  # noqa: S105 - a fake
     assert set(tokens) == {"secret-" + name for name in TOKENS}
     [directory] = (tmp_path / "runs").glob("*/*/*/*")
     prepared = json.loads((directory / "prepare.json").read_text())
+    # What the need issues say beyond the record: the scan's record, the run's attempts
+    # and the run's page.
+    assert background.scan == json.loads((directory / "record.json").read_text())
+    assert background.attempts == attempts != {}
+    assert background.run_url == "https://github.com/alanta/factory/actions/runs/42"
     # A failure is recorded, and changes no outcome and not the exit code.
     assert prepared["status_issue"] == {"state": "failed", "reason": "GitHub answered 403."}
     assert [u["outcome"] for u in prepared["units"]] == ["deferred"]

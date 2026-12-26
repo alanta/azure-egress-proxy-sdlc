@@ -218,9 +218,10 @@ def _repair_integration(
         return {}
     shown = {r["name"] for r in given}
     repair["failed_checks"] = [r["name"] for r in given]
-    deferred = run.withheld(integration_branch.NAME, INTEGRATION_NOT_GIVEN, INTEGRATION_UNITS_SPENT)
-    if deferred is not None:
-        return {"repair": repair | {"state": "deferred", "detail": deferred}}
+    withheld = run.withheld(integration_branch.NAME, INTEGRATION_NOT_GIVEN, INTEGRATION_UNITS_SPENT)
+    if withheld is not None:
+        deferred = {"state": "deferred", "detail": withheld.why}
+        return {"repair": repair | deferred | withheld.recorded()}
     tip, scanned = integration["tip"], integration["scanned"]
     joined = [e for e in entries if e["outcome"] == INTEGRATED]
     inventory, _ = relocated(checkout, scanned, tip, run.scan["inventory"])

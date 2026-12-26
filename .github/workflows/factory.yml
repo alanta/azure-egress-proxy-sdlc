@@ -81,3 +81,7 @@ jobs:
           name: ${{ steps.artifact.outputs.name }}
           path: runs/
           if-no-files-found: ignore
+      - name: Show the reports and agent logs on the run's page
+        # The upload's condition: the page is as public as the artifact.
+        if: always() && steps.search.outcome == 'success'
+        run: python3 scripts/ci/write-run-summary.py runs

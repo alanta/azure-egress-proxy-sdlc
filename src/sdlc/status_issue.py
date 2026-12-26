@@ -17,17 +17,18 @@ the number. No free text of the record (a detail, reason, evidence or error), no
 path, and nothing of the scan record beyond the scanned commit reaches it.
 
 Each need in it links its issue on the fork (`need_issues`). The status issue is found, or
-opened, first, so that a need issue can link it; then the need issues are kept, and the status
-issue's body is written with their links.
+opened, first; then the need issues are kept, and the status issue's body is written with their
+links.
 """
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sdlc import deliver, issues, need_issues
+from sdlc import deliver, issues, need_issue_text, need_issues
 from sdlc.dependabot import Unavailable
-from sdlc.need_issues import awaits_approval, need_text, needs_of
+from sdlc.need_issue_text import need_text
+from sdlc.need_issues import awaits_approval, needs_of
 from sdlc.report import count, text
 
 MARKER = "<!-- sdlc-status-issue -->"
@@ -102,6 +103,7 @@ Send = issues.Send
 
 def keep(
     record: dict[str, Any],
+    background: need_issue_text.Background,
     token: str,
     *,
     tokens: tuple[str, ...] = (),
@@ -109,7 +111,8 @@ def keep(
 ) -> dict[str, Any]:
     """The record's `status_issue` and `needs`, after keeping the status issue on the subject
     and the need issues on the fork current for `record`, a prepare record that passed
-    validation. Never raises: a failure is recorded, with `token` and `tokens` redacted."""
+    validation, the need issues with the run's `background`. Never raises: a failure is recorded,
+    with `token` and `tokens` redacted."""
     hide = (token, *tokens)
     try:
         issues.confirm(record)
@@ -121,8 +124,7 @@ def keep(
         status = _find(record, token, send)
     except Exception as error:
         status = issues.not_kept(error, hide)
-    number = status.number if isinstance(status, _Status) else None
-    needs = need_issues.keep(record, number, token, send, hide)
+    needs = need_issues.keep(record, background, token, send, hide)
     if isinstance(status, _Status):
         try:
             status = _write(record, status, needs["needs"], token, send)

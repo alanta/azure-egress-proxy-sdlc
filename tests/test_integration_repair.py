@@ -7,13 +7,27 @@ import re
 import pytest
 from test_deliver import FORK, SUBJECT, FakeGitHub, git
 from test_fork_ci import check_run
-from test_prepare import NGINX, UNIT, moved, on_fork, repair_fix, run_whole, scan_of
+from test_prepare import (
+    NGINX,
+    UNIT,
+    breaking_images,
+    moved,
+    on_fork,
+    repair_fix,
+    run_whole,
+    scan_of,
+    waiting_for_budget,
+)
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
+from test_status_issue import BACKGROUND, FakeIssues
+from test_status_issue import TOKEN as ISSUES_TOKEN
 
-from sdlc import check, deliver, prepare
+from sdlc import branch, check, deliver, need_issues, prepare
+from sdlc.prepare.reasons import TRIAL
+from sdlc.subject import SubjectError
 
 BUILD = "Build proxy image"
 LOG = "2026-12-05T10:00:00.0000000Z go build\n##[error] undefined: proxy.Dial\n"
@@ -200,6 +214,81 @@ def test_a_repair_the_run_cant_give_the_agent_is_deferred(repos, checked, verifi
         "detail": prepare.INTEGRATION_NOT_GIVEN,
     }
     assert record["integration"]["tip"] == tip
+
+
+def test_a_repair_with_too_little_left_waits_for_the_budget(repos, checked, verifier):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    tip = failed_tip(repo, fork_path, github, verifier)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, cap=0.4)
+    assert record["integration"]["repair"] == {
+        "state": "deferred",
+        "failed_checks": [BUILD],
+        "detail": prepare.CAP_SPENT.format(left="$0.40", minimum="$0.50"),
+        "waits_for_budget": True,
+    }
+    assert record["integration"]["tip"] == tip and record["escalations"] == []
+
+
+def test_a_repair_after_a_cost_that_cant_be_read_waits_for_the_budget(repos, checked, verifier):
+    from test_agent import Fake
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = breaking_images(repo, "redis")
+    scan["selection"]["units"][0]["breaking"] = False
+    first = run_whole(repo, fork_path, github, scan, verifier=verifier, max_agents=0)
+    failing_ci(github, repo, first["integration"]["tip"], BUILD)
+    fake = Fake(lambda workspace: None, stdout="not JSON")
+    record = run_whole(repo, fork_path, github, scan, verifier=verifier, runner=fake)
+    repair = record["integration"]["repair"]
+    assert repair["detail"] == prepare.COST_UNKNOWN and repair["waits_for_budget"] is True
+    assert waiting_for_budget(record) == [] and len(fake.calls) == 1  # redis got its step
+
+
+def test_a_run_that_cant_tell_whether_a_repair_is_due_leaves_its_issue_open(
+    repos, checked, verifier, monkeypatch
+):
+    """The repair waits for the budget. The next run can't read sdlc/trial, so it doesn't know
+    whether a search is under way, and tries no repair, though CI failed."""
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    failed_tip(repo, fork_path, github, verifier)
+
+    def needs(record):
+        kept = need_issues.keep(record, BACKGROUND, ISSUES_TOKEN, issues, ())
+        assert kept["state"] == "done"
+        return [(n["category"], n["action"]) for n in kept["needs"]]
+
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier, cap=0.4)
+    assert needs(record) == [("spending", "opened")]
+
+    head = branch.fork_head
+
+    def unread(checkout, url, name):
+        if name == TRIAL:
+            raise SubjectError("no answer")
+        return head(checkout, url, name)
+
+    monkeypatch.setattr(branch, "fork_head", unread)
+    record = run_whole(repo, fork_path, github, scan_of(repo), verifier=verifier)
+    integration = record["integration"]
+    assert integration["ci"]["state"] == "failed" and integration["search"]["state"] == "unknown"
+    assert "repair" not in integration
+    assert needs(record) == [("spending", "open")]
+
+
+@pytest.mark.parametrize("limit", [{"max_agents": 0}, {"agents": frozenset()}])
+def test_a_repair_a_limit_on_agent_units_puts_off_doesnt_wait_for_the_budget(
+    repos, checked, verifier, limit
+):
+    repo, fork_path = repos
+    github = FakeGitHub()
+    failed_tip(repo, fork_path, github, verifier)
+    scan = scan_of(repo)
+    record = run_whole(repo, fork_path, github, scan, verifier=verifier, cap=0.4, **limit)
+    repair = record["integration"]["repair"]
+    assert repair["state"] == "deferred" and "waits_for_budget" not in repair
 
 
 @pytest.mark.usefixtures("wide_footprint")

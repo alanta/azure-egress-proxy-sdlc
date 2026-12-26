@@ -4,7 +4,7 @@ writing it, validated, with its report."""
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,12 @@ from typing import Any
 from sdlc import status_issue, verify_policy
 from sdlc.prepare.reasons import HELD, MINIMUM_USD, MODULES_SHOWN, RECORD_VERSION
 from sdlc.prepare.run import Run, tools
-from sdlc.prepare_record import DETAIL_LENGTH, MOVE_KINDS, validate_prepare_record
+from sdlc.prepare_record import (
+    DETAIL_LENGTH,
+    MOVE_KINDS,
+    validate_prepare_record,
+    without_result,
+)
 from sdlc.prepare_report import move_text, pass_name, render
 from sdlc.report import count as counted
 
@@ -191,6 +196,17 @@ def write(
     return True
 
 
+def _still_waiting(units: list[dict[str, Any]], earlier: dict[str, Any]) -> list[dict[str, Any]]:
+    """A later pass's units, in which one that waited for the agent's budget in the `earlier`
+    pass's record still does when this pass left it out without a result. Any other outcome is
+    this pass's answer (actionable-needs, design decision 7)."""
+    waited = {u["name"] for u in earlier["units"] if "waits_for_budget" in u}
+    return [
+        u | {"waits_for_budget": True} if u["name"] in waited and without_result(u) else u
+        for u in units
+    ]
+
+
 class NotWritten(Exception):
     """A pass's record couldn't be written; `write` said why."""
 
@@ -207,14 +223,24 @@ class Records:
     date_source: str
     # The last pass's record, once it was written.
     last: dict[str, Any] | None = None
+    # This run's latest attempt at each unit, as its entry by name, for the later passes that
+    # only find its marker: any entry with a marker that wasn't found, as a push that failed may
+    # still have reached the fork. Every pass has the same scan, so an entry stays true until
+    # the run ends.
+    attempts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __call__(
         self, run: Run, integration: dict[str, Any], follow: dict[str, Any] | None = None
     ) -> None:
-        """Build a pass's record, and write it when the run follows. Raises NotWritten."""
+        """Build a pass's record, and write it when the run follows, and remember the attempts
+        the pass made. A unit that waited for the agent's budget in the pass before may still
+        wait. Raises NotWritten."""
+        units = list(self.units)
+        if self.last is not None:
+            units = _still_waiting(units, self.last)
         prepared = record(
             run,
-            list(self.units),
+            units,
             integration,
             scan_path=self.record_path.name,
             prepared_at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -226,11 +252,19 @@ class Records:
             if not write(prepared, self.record_path, name, run.progress):
                 raise NotWritten(f"pass {follow['pass']}'s prepare record couldn't be written")
         self.last = prepared
+        self.attempts |= {
+            u["name"]: u
+            for u in prepared["units"]
+            if "marker" in u and u["marker"]["state"] != "found"
+        }
 
-    def finish(self, keep: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
-        """Keep the issues with `keep` (none with None, which skips them), print each unit's
-        outcome, `<unit>: <outcome>`, and what came of the issues, and write the last pass's
-        record as the run's. Whether it was written.
+    def finish(
+        self,
+        keep: Callable[[dict[str, Any], dict[str, dict[str, Any]]], dict[str, Any]] | None,
+    ) -> bool:
+        """Keep the issues with `keep`, given the record and the run's `attempts` (none with
+        None, which skips them), print each unit's outcome, `<unit>: <outcome>`, and what came
+        of the issues, and write the last pass's record as the run's. Whether it was written.
 
         The issues are kept only for a record that passes validation, and are rendered from
         it; what came of them goes into the record, which is validated again as it is written
@@ -239,7 +273,7 @@ class Records:
             return False
         prepared = self.last | (status_issue.SKIPPED if keep is None else status_issue.NOT_YET)
         if keep is not None and not validate_prepare_record(prepared):
-            prepared |= keep(prepared)
+            prepared |= keep(prepared, self.attempts)
         for unit in prepared["units"]:
             print(f"{unit['name']}: {unit['outcome']}")
         for line in status_issue.said(prepared):

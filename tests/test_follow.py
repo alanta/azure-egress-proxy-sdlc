@@ -19,16 +19,41 @@ from test_fork_ci import (
     release,
 )
 from test_integration_repair import BUILD, failing_ci
-from test_prepare import agent_bump, on_fork, repair_fix, run_whole, scan_of
+from test_prepare import (
+    NGINX,
+    NGINX_DEP,
+    UNIT,
+    agent_bump,
+    breaking_images,
+    bump_next,
+    on_fork,
+    python_fails,
+    repair_fix,
+    run_whole,
+    scan_of,
+    waiting_for_budget,
+)
 from test_prepare import checked as checked  # fixtures, used by name
 from test_prepare import digest_pinned as digest_pinned
 from test_prepare import repos as repos
 from test_prepare import verifier as verifier
 from test_prepare import wide_footprint as wide_footprint
 from test_progress import at_noon, steps
+from test_status_issue import TOKEN as ISSUES_TOKEN
+from test_status_issue import FakeIssues
 
-from sdlc import closed, deliver, integration_branch, prepare_report
-from sdlc.dependabot import Response
+from sdlc import (
+    apply,
+    closed,
+    deliver,
+    integration_branch,
+    marker,
+    prepare,
+    prepare_report,
+    status_issue,
+)
+from sdlc.dependabot import Response, Unavailable
+from sdlc.need_issue_text import Background
 from sdlc.prepare import records
 from sdlc.prepare.follow import FOLLOW_INTERVAL, START_LIMIT, Decision, decide
 from sdlc.prepare.run import Pass, Run
@@ -323,6 +348,68 @@ def test_each_pass_keeps_its_own_record_and_spending(repos, checked, verifier):
     assert "- Pass 1: prepare.pass-1.json" in shown
 
 
+@pytest.mark.parametrize("state", ["pushed", "failed"])
+@pytest.mark.usefixtures("wide_footprint")
+def test_the_issues_get_the_attempts_the_run_made_itself(
+    repos, checked, verifier, monkeypatch, tmp_path, state
+):
+    """Pass 1 fails the python unit and its marker reaches the fork, also when the push seems to
+    have failed, so pass 2 finds it: the issues are kept with pass 1's entry. A later run only
+    finds the marker, and has no attempt to give."""
+    from test_agent import Fake
+
+    push = deliver.push_branch
+
+    def dropped(checkout, fork, branch, *args):
+        push(checkout, fork, branch, *args)
+        if branch == f"sdlc/{UNIT}":
+            raise deliver.DeliveryError("The connection was lost after the push.")
+
+    if state == "failed":
+        monkeypatch.setattr(deliver, "push_branch", dropped)
+    repo, fork_path = repos
+    github = FakeGitHub()
+    verifier.judge = python_fails
+    scan = scan_of(repo, nginx=True)
+    fake = Fake(repair_fix)
+    given = []
+
+    def keep(prepared, attempts):
+        given.append((prepared["units"][0], attempts))
+        return status_issue.SKIPPED
+
+    def written(name):
+        (tmp_path / name).mkdir()
+        return records.Records(tmp_path / name / "record.json", [], "scan")
+
+    passes = []
+    first = written("followed")
+    clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        clock,
+        timeout=3 * 60,
+        scan=scan,
+        runner=fake,
+        passes=passes,
+        written=first,
+    )
+    assert first.finish(keep)
+    later = written("later")
+    run_whole(repo, fork_path, github, scan, verifier=verifier, runner=fake, written=later)
+    assert later.finish(keep)
+
+    failed = passes[0]["units"][0]
+    assert len(passes) == 2 and failed["marker"]["state"] == state
+    [(last, attempts), (found, none)] = given
+    assert last["marker"]["state"] == found["marker"]["state"] == "found"
+    assert attempts == {failed["name"]: failed}
+    assert none == {}
+
+
 @pytest.mark.usefixtures("wide_footprint", "digest_pinned")
 def test_a_later_pass_repairs_with_what_is_left_of_the_cap(repos, checked, verifier):
     from test_agent import Fake
@@ -362,6 +449,173 @@ def test_a_later_pass_repairs_with_what_is_left_of_the_cap(repos, checked, verif
         "spent_usd": COST,
     }
     assert second["follow"]["spent_usd"] == round(2 * COST, 6)
+
+
+@pytest.mark.usefixtures("digest_pinned")
+@pytest.mark.parametrize("read", [True, False], ids=["cap reached", "cost unread"])
+def test_a_later_pass_still_says_what_waits_for_the_budget(repos, checked, verifier, read):
+    """An earlier pass's step used up the budget: the pass's own record has no step, yet says
+    so, with the cap the earlier one left."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github = FakeGitHub()
+    scan = breaking_images(repo, "redis", nginx=True)
+    stdout = (lambda s: answer(s, total_cost_usd=0.7)) if read else "not JSON"
+    fake = Fake(bump_next, stdout=stdout)
+    passes = []
+    clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+    followed(
+        repo,
+        fork_path,
+        github,
+        verifier,
+        clock,
+        timeout=3 * 60,
+        scan=scan,
+        runner=fake,
+        cap=1.0,
+        passes=passes,
+    )
+    first, second = passes[:2]
+    assert len(fake.calls) == 1 and waiting_for_budget(first) == ["redis"]
+    # Without its cost read, the first unit wasn't made, and isn't remembered either.
+    assert waiting_for_budget(second) == (["redis"] if read else [UNIT, "redis"])
+    assert second["spending"]["cap_usd"] == pytest.approx(0.3 if read else 0)
+    assert second["spending"]["spent_usd"] == 0
+
+
+@pytest.mark.usefixtures("digest_pinned")
+def test_a_followed_run_opens_one_issue_about_what_waits_for_the_budget(
+    repos, checked, verifier, tmp_path
+):
+    """Pass 1's one agent step reaches the cap, which leaves redis waiting, and pass 2 builds
+    nothing: the issues, kept once after it, get one about redis, with what the whole run spent.
+    The next run, with too little for redis again, leaves it as it is; and one that gives redis
+    its turn closes it once the integration's CI passed."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    scan = breaking_images(repo, "redis", nginx=True)
+    fake = Fake(bump_next, stdout=lambda s: answer(s, total_cost_usd=0.7))
+
+    def keep(prepared, attempts):
+        background = Background(scan, attempts, None)
+        return status_issue.keep(prepared, background, ISSUES_TOKEN, send=issues)
+
+    def run(name, cap):
+        (tmp_path / name).mkdir()
+        written = records.Records(tmp_path / name / "record.json", [], "scan")
+        clock = Clock({1: lambda: ci_passes(github, tip_of(fork_path))})
+        options = {"runner": fake, "cap": cap, "passes": [], "written": written}
+        followed(repo, fork_path, github, verifier, clock, timeout=3 * 60, scan=scan, **options)
+        assert written.finish(keep)
+        kept = json.loads((tmp_path / name / "prepare.json").read_text())["needs"]
+        assert kept["state"] == "done"
+        needs = [(n["action"], n["issue"]) for n in kept["needs"] if n["category"] == "spending"]
+        return options["passes"], needs
+
+    passes, needs = run("first", cap=1.0)
+    assert len(passes) > 1 and len(fake.calls) == 1 and needs == [("opened", 1)]
+    assert passes[-1]["spending"]["spent_usd"] == 0
+    [(method, _, issue)] = issues.writes(FORK)
+    assert method == "POST" and issue is not None
+    assert issue["title"] == "1 update for demo waits for the agent's budget"
+    assert "\n| redis | redis |\n" in issue["body"]
+    assert "the agent spent $0.70 of the $1.00 it may spend in a run." in issue["body"]
+
+    _, needs = run("second", cap=0.4)
+    assert needs == [("open", 1)] and len(issues.writes(FORK)) == 1
+
+    _, needs = run("third", cap=1.0)
+    assert len(fake.calls) == 2 and needs == [("closed", 1)]
+
+
+def marker_unread(monkeypatch, verifier):
+    read = marker.read
+
+    def unread(checkout, url, unit):
+        if unit == NGINX:
+            raise marker.MarkerError(f"can't read sdlc/{NGINX} from the fork")
+        return read(checkout, url, unit)
+
+    monkeypatch.setattr(marker, "read", unread)
+
+
+def prs_unread(monkeypatch, verifier):
+    prs = closed._prs
+
+    def unread(reader, name):
+        if name == f"sdlc/{NGINX}":
+            raise Unavailable("GitHub answered 502")
+        return prs(reader, name)
+
+    monkeypatch.setattr(closed, "_prs", unread)
+
+
+def applier_stops(outcome):
+    def then(monkeypatch, verifier):
+        stopped = apply.Stopped(outcome, {"detail": "no", "dependency": NGINX_DEP})
+        monkeypatch.setattr(prepare, "apply_unit", lambda *args, **kwargs: stopped)
+
+    return then
+
+
+def verification_gives(result):
+    return lambda monkeypatch, verifier: setattr(verifier, "judge", lambda path: result)
+
+
+@pytest.mark.usefixtures("digest_pinned")
+@pytest.mark.parametrize(
+    ("then", "outcome", "waits"),
+    [
+        (marker_unread, "deferred", True),
+        (prs_unread, "closed_by_maintainer", True),  # whether they closed one isn't known
+        (verification_gives("unknown"), "verify_unknown", True),
+        (verification_gives("passed"), "integrated", False),
+        (applier_stops(apply.NO_APPLIER_YET), "no_applier_yet", False),
+        (applier_stops(apply.APPLY_FAILED), "apply_failed", False),  # without a marker
+    ],
+)
+def test_a_unit_that_waited_still_waits_when_a_later_pass_has_no_result(
+    repos, checked, verifier, monkeypatch, tmp_path, then, outcome, waits
+):
+    """Pass 1 uses up the budget, which leaves the repair of nginx waiting. Pass 2 alone doesn't
+    know that it waited. Without a result, the run still tells the maintainer, and its record,
+    report, status issue and need issue say the same; any other outcome is the run's answer."""
+    from test_agent import Fake, answer
+
+    repo, fork_path = repos
+    github, issues = FakeGitHub(), FakeIssues()
+    scan = scan_of(repo, breaking=True, nginx=True)
+    fake = Fake(agent_bump, stdout=lambda s: answer(s, total_cost_usd=0.7))
+    verifier.judge = lambda path: (
+        "failed" if "1.28" in (path / "web" / "Dockerfile").read_text() else "passed"
+    )
+
+    def after_first():
+        ci_passes(github, tip_of(fork_path))
+        then(monkeypatch, verifier)
+
+    passes = []
+    written = records.Records(tmp_path / "record.json", [], "scan")
+    options = {"runner": fake, "cap": 1.0, "passes": passes, "written": written}
+    followed(repo, fork_path, github, verifier, Clock({1: after_first}), 3 * 60, scan, **options)
+    assert waiting_for_budget(passes[0]) == [NGINX] and waiting_for_budget(passes[-1]) == []
+    assert written.finish(
+        lambda prepared, attempts: status_issue.keep(
+            prepared, Background(scan, attempts, None), ISSUES_TOKEN, send=issues
+        )
+    )
+    kept = json.loads((tmp_path / "prepare.json").read_text())
+    assert kept["units"][1]["outcome"] == outcome
+    assert waiting_for_budget(kept) == ([NGINX] if waits else [])
+    opened = [issue["body"] for _, _, issue in issues.writes(FORK) if issue is not None]
+    assert [f"\n| {NGINX} | nginx |\n" in body for body in opened] == ([True] if waits else [])
+    line = f"- Spending: waiting for the agent's budget: {NGINX}"
+    assert (line in (tmp_path / "prepare.md").read_text()) is waits
+    assert (line in issues.issues[SUBJECT][1]["body"]) is waits
 
 
 def integration(*stages, value=False, search=None, testing="pending"):

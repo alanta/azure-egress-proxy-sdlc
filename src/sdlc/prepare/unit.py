@@ -37,7 +37,7 @@ from sdlc.prepare.reasons import (
     VERIFY_UNKNOWN_DETAIL,
 )
 from sdlc.prepare.relocate import _diff
-from sdlc.prepare.run import Run, _detail, _entry, _start, _State, _targets
+from sdlc.prepare.run import Run, Withheld, _detail, _entry, _start, _State, _targets
 from sdlc.prepare_record import (
     FAILED_ATTEMPTS,
     added_modules,
@@ -150,9 +150,9 @@ def _apply_by_agent(
     it is built on: deferred when the run can't give the agent the unit, else checked and
     verified as the applier's change is."""
     name = entry["name"]
-    deferred = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
-    if deferred is not None:
-        return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}}
+    withheld = run.withheld(name, AGENT_NOT_GIVEN, AGENT_UNITS_SPENT)
+    if withheld is not None:
+        return entry | _deferred(withheld)
     budget = run.budget()
     log = run.start_agent(name, "apply", f"agent applying {progress.goal(unit['targets'])}")
     made = agent.apply_unit(
@@ -187,6 +187,12 @@ def _apply_by_agent(
     if made.step["refused_hosts"]:
         return _hold(checkout, run, entry, unit, lease, "agent step")
     return _check_and_verify(checkout, run, entry, unit, inventory, unit_footprint, lease, state)
+
+
+def _deferred(withheld: Withheld) -> dict[str, Any]:
+    """What the entry of a unit the run doesn't give the agent says."""
+    stopped = {"detail": withheld.why}
+    return {"outcome": DEFERRED, "stopped": stopped} | withheld.recorded()
 
 
 def _check_and_verify(
@@ -229,10 +235,10 @@ def _repair(
     if trigger == "verification":
         before["verification"] = entry["verification"]
     repair: dict[str, Any] = {"trigger": trigger, "before": before}
-    deferred = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
-    if deferred is not None:
-        repair |= {"state": "deferred", "detail": deferred}
-        return entry | {"outcome": DEFERRED, "stopped": {"detail": deferred}, "repair": repair}
+    withheld = run.withheld(name, REPAIR_NOT_GIVEN, REPAIR_UNITS_SPENT)
+    if withheld is not None:
+        entry["repair"] = repair | {"state": "deferred", "detail": withheld.why}
+        return entry | _deferred(withheld)
     built_on = entry["built_on"]
     failure = {
         "failed_checks": _failed_checks(entry, trigger),

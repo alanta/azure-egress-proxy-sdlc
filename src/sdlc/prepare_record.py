@@ -90,6 +90,8 @@ FAILED_ATTEMPTS = {
     REFUSED: ("apply_failed", "what the agent left was refused, or it changed nothing"),
     CHECK_FAILED: ("check_failed", "the agent's change failed its check"),
 }
+# The `stopped.detail` of a refused attempt that left nothing to refuse.
+CHANGED_NOTHING = "the agent changed nothing"
 
 
 def canonical_targets(targets: list[dict[str, Any]]) -> str:
@@ -220,10 +222,11 @@ def _raise_problems(
         problems.append(f"{where}: the {directive} directive of {file!r} is listed twice")
     seen.add((file, directive))
     old, new = raised["from"], raised["to"]
-    keys = {v: gover.directive_key(directive, v) for v in (old, new) if v is not None}
-    if any(k is None for k in keys.values()):
+    keys = [gover.directive_key(directive, v) for v in (old, new) if v is not None]
+    known = [k for k in keys if k is not None]
+    if len(known) < len(keys):
         problems.append(f"{where}: not a {directive} directive's version in Go's order")
-    elif old is not None and new is not None and not keys[old] < keys[new]:
+    elif old is not None and new is not None and not known[0] < known[1]:
         problems.append(f"{where}: {old!r} to {new!r} isn't a raise")
     return problems
 
@@ -296,12 +299,23 @@ CENTS = 0.005
 
 # The outcomes a marker pushed this run remembers, and the outcome the unit then has.
 MARKED = ("apply_failed", "check_failed", "verify_failed", "ci_failed", "held")
+# The outcomes that always leave a unit without a result (`without_result`).
+UNSETTLED = ("deferred", "verify_unknown", "refusals_unknown")
 # Outcomes of a unit that took no step this run.
 # What the tools name for an image this run used.
 AGENT_TOOLS = ("claude-code",)
 VERIFICATION_TOOLS = ("go", "python3", "python3.12")
 NO_STEP = ("no_applier_yet", "already_attempted", "closed_by_maintainer")
 INTEGRATION = "integration"
+
+
+def without_result(unit: dict[str, Any]) -> bool:
+    """Whether a run left the unit out without knowing whether its needs are gone: its outcome is
+    unsettled, or who closed its PR, or that PR's targets, couldn't be read."""
+    closed = unit.get("closed_pr")
+    if closed is not None:
+        return closed["closed_by"] == "unknown" or closed["targets"] is None
+    return unit["outcome"] in UNSETTLED
 
 
 def consistency_problems(record: dict[str, Any]) -> list[str]:
@@ -718,7 +732,6 @@ def _repair_problems(unit: dict[str, Any], path: str) -> list[str]:
             "refusals_unknown",
         ),
         "deferred": ("deferred",),
-        "held": ("held",),
         "not_run": ("apply_failed", "check_failed", "verify_failed"),
     }[state]
     if outcome not in expected:
@@ -757,8 +770,8 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
     outcome = unit["outcome"]
     marker = unit.get("marker")
     if marker is None:
-        if outcome == "held" and _holding(record, unit["name"]) == "supply_chain":
-            problems.append(f"{path}.marker: a unit held for supply chain keeps a marker")
+        if outcome == "held":
+            problems.append(f"{path}.marker: a held unit keeps a marker")
         return problems
     path = f"{path}.marker"
     if marker["state"] == "found":
@@ -766,8 +779,6 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
             problems.append(f"{path}.state: an earlier marker, yet the unit is {outcome}")
         if outcome == "held" and marker["outcome"] != "held":
             problems.append(f"{path}.outcome: a held unit's marker says it is held")
-        if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
-            problems.append(f"{path}: only a unit held for supply chain keeps a marker")
         if outcome == "already_attempted" and marker["outcome"] == "held":
             problems.append(f"{path}.outcome: a held marker keeps the unit held")
         return problems
@@ -778,8 +789,6 @@ def _marker_problems(unit: dict[str, Any], path: str, record: dict[str, Any]) ->
     if outcome == "verify_failed" and unit.get("verification", {}).get("refused_hosts", []) is None:
         # A host the proxy refused may have failed it: it would hold the unit, not mark it.
         problems.append(f"{path}: what the sandbox's proxy refused is unknown, yet it is marked")
-    if outcome == "held" and _holding(record, unit["name"]) != "supply_chain":
-        problems.append(f"{path}: only a unit held for supply chain keeps a marker")
     if (
         marker["state"] == "pushed"
         and not _may_push(record)
@@ -1149,22 +1158,15 @@ def _releasable_problems(record: dict[str, Any]) -> list[str]:
     return problems
 
 
-def _holding(record: dict[str, Any], name: str) -> str | None:
-    """The category of the escalation that holds the unit, if any."""
-    for escalation in record["escalations"]:
-        if escalation["holds"] == "unit" and escalation["concerns"].get("unit") == name:
-            return escalation["category"]
-    return None
-
-
 def _escalation_problems(record: dict[str, Any]) -> list[str]:
     """A held unit has the escalation that holds it, and an escalation that holds a unit is
     of a held unit; a review escalation is of an integrated unit that needs review; a
     permissions escalation stops every push."""
     problems = []
     units = {u["name"]: u for u in record["units"]}
+    held = {e["concerns"]["unit"] for e in record["escalations"] if e["holds"] == "unit"}
     for i, unit in enumerate(record["units"]):
-        if unit["outcome"] == "held" and _holding(record, unit["name"]) is None:
+        if unit["outcome"] == "held" and unit["name"] not in held:
             problems.append(f"$.units[{i}]: it is held, yet no escalation holds it")
         if unit.get("review") and not any(
             e["category"] == "review" and e["concerns"].get("unit") == unit["name"]
@@ -1179,10 +1181,6 @@ def _escalation_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{path}: listed twice")
         seen.add(key)
         name = escalation["concerns"].get("unit")
-        if name == INTEGRATION:
-            if record["integration"].get("repair", {}).get("state") != "held":
-                problems.append(f"{path}: it holds the integration's repair, which isn't held")
-            continue
         if name is not None and name not in units:
             problems.append(f"{path}.concerns.unit: {name!r} isn't a selected unit")
             continue
@@ -1190,10 +1188,6 @@ def _escalation_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{path}: it holds {name!r}, which is {units[name]['outcome']}")
         if escalation["category"] == "review" and not units[name].get("review"):
             problems.append(f"{path}: {name!r} isn't integrated with a reason for review")
-    if record["integration"].get("repair", {}).get("state") == "held" and (
-        _holding(record, INTEGRATION) != "spending"
-    ):
-        problems.append("$.integration.repair: it is held, yet no spending escalation holds it")
     return problems
 
 
@@ -1219,7 +1213,8 @@ def _release_problems(record: dict[str, Any]) -> list[str]:
 
 def _spending_problems(record: dict[str, Any]) -> list[str]:
     """What was spent is the sum of this run's agent steps' costs, or unknown when one
-    couldn't be read; each step's budget is within the step budget and the cap."""
+    couldn't be read; each step's budget is within the step budget and the cap; and work waits
+    for the budget only without a result, and once too little is left for a step."""
     spending = record["spending"]
     problems = []
     steps = agent_steps(record)
@@ -1246,10 +1241,21 @@ def _spending_problems(record: dict[str, Any]) -> list[str]:
             problems.append(f"{where} had a budget of {step['budget_usd']}, not {budget:.2f}")
         cost = step["result"].get("cost_usd")
         left = None if cost is None else left - cost
-    escalated = any(e["category"] == "spending" for e in record["escalations"])
-    exhausted = left is None or left < spending["minimum_usd"] - CENTS
-    if escalated and not exhausted:
-        problems.append("$.escalations: spending is held, yet enough was left for a step")
+    problems += [
+        f"$.units[{i}].waits_for_budget: yet the unit has a result"
+        for i, unit in enumerate(record["units"])
+        if "waits_for_budget" in unit and not without_result(unit)
+    ]
+    # Work waits for a later run once less than the minimum less CENTS is left (`Run.budget`).
+    # Without CENTS here, sums that differ in their last digits never refuse such a record.
+    if left is not None and left >= spending["minimum_usd"]:
+        holders = [(f"$.units[{i}]", unit) for i, unit in enumerate(record["units"])]
+        holders.append(("$.integration.repair", record["integration"].get("repair", {})))
+        problems += [
+            f"{path}.waits_for_budget: yet enough was left for a step"
+            for path, holder in holders
+            if "waits_for_budget" in holder
+        ]
     return problems
 
 

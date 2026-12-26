@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc.prepare_record import STAGES, validate_prepare_record
+from sdlc.prepare_record import STAGES, TARGET_FIELDS, UNSETTLED, validate_prepare_record
 from sdlc.prepare_report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "records" / "prepare.valid.json"
@@ -614,7 +614,7 @@ def a_permissions_escalation(r):
             "an escalation that holds an integrated unit",
             lambda r: r["escalations"].append(
                 {
-                    "category": "spending",
+                    "category": "supply_chain",
                     "concerns": {"unit": "go-proxy"},
                     "reason": "x",
                     "evidence": [],
@@ -657,9 +657,9 @@ def a_permissions_escalation(r):
             "not the paths its check flags",
         ),
         (
-            "a held unit for supply chain without a marker",
+            "a held unit without a marker",
             lambda r: unit(r, "security-docker-alpine").pop("marker"),
-            "a unit held for supply chain keeps a marker",
+            "a held unit keeps a marker",
         ),
         (
             "a guard that failed while the branch was pushed",
@@ -895,29 +895,71 @@ def test_a_held_unit_keeps_the_verification_it_was_held_on(record):
     assert validate(record) == []
 
 
-def test_the_integration_repair_held_for_spending_passes(record):
+def test_work_waits_for_the_budget_once_too_little_is_left(record):
+    """The fixture's agent steps cost $3.20: what is left decides, for a deferred unit and for
+    a deferred repair of the integration."""
     record["integration"]["repair"] = {
-        "state": "held",
+        "state": "deferred",
         "failed_checks": ["Build and test .NET solution"],
-        "detail": "Too little was left of the spending cap.",
+        "detail": "Too little is left of the run's agent cap.",
+        "waits_for_budget": True,
     }
-    record["spending"].update(cap_usd=3.4)
+    dotnet = unit(record, "dotnet-major")
+    dotnet["waits_for_budget"] = True
+    enough = "waits_for_budget: yet enough was left for a step"
+    assert validate(record) == [
+        f"$.units[{dotnet['position'] - 1}].{enough}",
+        f"$.integration.repair.{enough}",
+    ]
+    record["spending"]["cap_usd"] = 3.4
     # The last agent step of the run started with $1.10 left of the lower cap.
     unit(record, "lifecycle-golang-1.24")["steps"][0]["budget_usd"] = 1.1
-    record["escalations"].append(
-        {
-            "category": "spending",
-            "concerns": {"unit": "integration"},
-            "reason": "$0.20 was left of the $3.40 cap, under the $0.50 a step needs.",
-            "evidence": ["spent: 3.20"],
-            "holds": "unit",
-        }
-    )
-    lifecycle = unit(record, "lifecycle-alpine-3.20")["steps"][0]
-    assert lifecycle["budget_usd"] == 1.5
     assert validate(record) == []
-    record["escalations"].pop()
-    assert any("no spending escalation holds it" in p for p in validate(record))
+
+
+def test_only_a_deferred_repair_waits_for_the_budget(record):
+    record["integration"]["repair"] = {
+        "state": "not_run",
+        "failed_checks": ["Build and test .NET solution"],
+        "detail": "The agent couldn't be started.",
+        "waits_for_budget": True,
+    }
+    assert [p.split(":")[0] for p in validate(record)] == ["$.integration.repair.state"]
+
+
+def test_only_a_unit_without_a_result_waits_for_the_budget(record):
+    waiting = unit(record, "dotnet-major") | {"waits_for_budget": True}
+    accepted = []
+    for outcome in OUTCOMES:
+        record["units"][waiting["position"] - 1] = waiting | {"outcome": outcome}
+        if not any("is not one of ['deferred'" in p for p in validate(record)):
+            accepted.append(outcome)
+    assert sorted(accepted) == sorted([*UNSETTLED, "closed_by_maintainer"])
+
+
+@pytest.mark.parametrize(
+    ("closed_by", "targets_read", "refused"),
+    [("maintainer", True, True), ("maintainer", False, False), ("unknown", True, False)],
+)
+def test_a_unit_the_maintainer_is_known_to_have_closed_doesnt_wait_for_the_budget(
+    record, closed_by, targets_read, refused
+):
+    waiting = unit(record, "dotnet-major")
+    targets = [{k: t[k] for k in TARGET_FIELDS} for t in waiting["targets"]]
+    waiting |= {
+        "outcome": "closed_by_maintainer",
+        "closed_pr": {"closed_by": closed_by, "targets": targets if targets_read else None},
+        "waits_for_budget": True,
+    }
+    problem = f"$.units[{waiting['position'] - 1}].waits_for_budget: yet the unit has a result"
+    problems = validate(record)
+    assert any("yet enough was left" in p for p in problems)  # past the schema
+    assert (problem in problems) is refused
+
+
+def test_waiting_for_the_budget_is_absent_rather_than_false(record):
+    unit(record, "dotnet-major")["waits_for_budget"] = False
+    assert any("True was expected" in p for p in validate(record))
 
 
 def nothing_may_be_pushed(r):
@@ -1020,22 +1062,6 @@ def first_built_then_kept(r):
             "agent step 2 started with 0.30 left, under the minimum",
         ),
         (
-            "a spending hold while enough was left",
-            lambda r: (
-                r["escalations"].append(
-                    {
-                        "category": "spending",
-                        "concerns": {"unit": "dotnet-major"},
-                        "reason": "x",
-                        "evidence": [],
-                        "holds": "unit",
-                    }
-                )
-                or unit(r, "dotnet-major").update(outcome="held")
-            ),
-            "spending is held, yet enough was left for a step",
-        ),
-        (
             "a kept group above a built one",
             first_built_then_kept,
             "$.units[4].joined: kept, yet it isn't in the bottom of the branch as found",
@@ -1103,11 +1129,6 @@ def first_built_then_kept(r):
             "a passed dry run that names nothing it built",
             lambda r: releasable(r)["integration"]["dry_run"].update(outputs=[]),
             "the dry run passed, yet it names nothing it built",
-        ),
-        (
-            "a held marker found for a unit held for spending",
-            lambda r: r["escalations"][0].update(category="spending"),
-            "only a unit held for supply chain keeps a marker",
         ),
         (
             "a unit left out built on another state than the one below it",

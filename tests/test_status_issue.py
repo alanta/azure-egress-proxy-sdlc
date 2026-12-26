@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc import need_issues, status_issue
+from sdlc import need_issue_text, need_issues, prepare_report, status_issue
 from sdlc.dependabot import API, Response
 from sdlc.prepare_record import validate_prepare_record
 
@@ -16,6 +16,10 @@ SUBJECT = "alanta/azure-egress-proxy"
 FORK = "alanta-factory/azure-egress-proxy"
 ACCOUNT = "alanta-factory"
 TOKEN = "machine-token-value"  # noqa: S105 - a fake
+# A run outside GitHub Actions that attempted no unit, for a scan that knows no advisory.
+BACKGROUND = need_issue_text.Background(
+    scan={"inventory": [], "selection": {"units": []}}, attempts={}, run_url=None
+)
 
 
 @pytest.fixture
@@ -108,7 +112,8 @@ class FakeIssues:
 
 
 def keep(record, github):
-    return status_issue.keep(record, TOKEN, tokens=(TOKEN,), send=github)["status_issue"]
+    kept = status_issue.keep(record, BACKGROUND, TOKEN, tokens=(TOKEN,), send=github)
+    return kept["status_issue"]
 
 
 def test_none_found_opens_it(calm):
@@ -142,7 +147,7 @@ def test_the_highest_closed_one_is_left_closed(calm):
     number = github.add(SUBJECT, body=status_issue.MARKER + "\nclosed", state="closed")
     assert keep(calm, github) == {"state": "left_closed", "issue": number}
     assert github.writes() == []
-    [said, _] = status_issue.said(calm | status_issue.keep(calm, TOKEN, send=github))
+    [said, _] = status_issue.said(calm | status_issue.keep(calm, BACKGROUND, TOKEN, send=github))
     assert "reopen it to resume the updates" in said
 
 
@@ -204,7 +209,7 @@ def test_an_unexpected_error_fails_without_raising(calm):
 def test_the_result_is_a_valid_part_of_the_record(record):
     github = FakeIssues()
     for _ in range(2):
-        kept = status_issue.keep(record, TOKEN, send=github)
+        kept = status_issue.keep(record, BACKGROUND, TOKEN, send=github)
         assert validate_prepare_record(record | kept) == []
 
 
@@ -232,7 +237,7 @@ def test_an_already_attempted_unit_is_listed_with_its_issue(record):
     attempted = [u for u in record["units"] if u["outcome"] == "already_attempted"]
     record |= {"escalations": [], "units": attempted}
     github = FakeIssues()
-    status_issue.keep(record, TOKEN, send=github)
+    status_issue.keep(record, BACKGROUND, TOKEN, send=github)
     body = github.issues[SUBJECT][1]["body"]
     assert (
         "- Stuck: the attempt at pypi-minor-patch failed, and isn't repeated until `main` or the "
@@ -265,16 +270,14 @@ def test_a_guard_setting_is_named_under_permissions(record):
     record["escalations"] = [
         {
             "category": "permissions",
-            "concerns": {"setting": "default workflow permissions"},
+            "concerns": {"setting": "workflow token"},
             "reason": "A setting isn't met.",
             "evidence": ["it is write"],
             "holds": "pushes",
         }
     ]
     body = status_issue.render(record)
-    assert (
-        "- Permissions: a setting of the fork's guard isn't met: default workflow permissions"
-    ) in body
+    assert "- Permissions: a setting of the fork's guard isn't met: workflow token" in body
 
 
 def test_a_name_mentions_and_references_nothing_and_doesnt_close_the_marker(record):
@@ -303,6 +306,29 @@ def test_free_text_costs_hosts_and_paths_never_appear(record):
     for tool in record["tools"]:
         assert tool["version"] not in body
     assert "4.321" not in body
+
+
+def test_what_waits_for_the_budget_is_one_line_linked_to_its_one_issue(calm):
+    deferred = next(u for u in calm["units"] if u["outcome"] == "deferred")
+    waiting = deferred | {"waits_for_budget": True}
+    calm["units"] = [waiting | {"name": n} for n in ("nuget-root", "go-proxy")]
+    calm["spending"]["spent_usd"] = calm["follow"]["spent_usd"] = 4.62
+    [need] = need_issues.needs_of(calm)
+    body = status_issue.render(calm, {need.key: 7})
+    line = "- Spending: waiting for the agent's budget: go-proxy, nuget-root"
+    link = f"[{FORK}&#8203;#7](https://github.com/{FORK}/issues/7)"
+    assert f"\n## Needs the maintainer\n\n{line}, {link}\n\n## Units\n" in body
+    assert "$" not in body and "4.62" not in body
+    # The run's report lists it too.
+    assert f"\n## Needs the maintainer\n\n{line}\n" in prepare_report.render(calm)
+
+
+def test_a_line_names_five_that_wait_for_the_budget_and_counts_the_rest(calm):
+    waiting = {"outcome": "deferred", "targets": [], "waits_for_budget": True}
+    calm["units"] = [waiting | {"name": f"unit-{n}"} for n in range(6)]
+    calm["integration"]["repair"] = {"state": "deferred", "waits_for_budget": True}
+    line = "budget: repair of the next release, unit-0, unit-1, unit-2, unit-3 and 2 more\n"
+    assert line in status_issue.render(calm)
 
 
 def test_many_units_keep_every_need_and_say_how_many_were_cut(record):
@@ -417,9 +443,9 @@ def test_every_enumerated_value_has_its_text():
     assert set(status_issue.STAGES) == set(stage["stage"]["enum"])
     assert set(status_issue.STAGE_STATES) == set(stage["state"]["enum"]) - {"passed", "not_needed"}
     categories = set(defs["escalation"]["properties"]["category"]["enum"])
-    assert set(need_issues.CATEGORIES) == categories | {"approval", "stuck"}
+    assert set(need_issue_text.CATEGORIES) == categories | {"approval", "spending", "stuck"}
     need = defs["need"]["properties"]
-    assert set(need_issues.CATEGORIES) == set(need["category"]["enum"])
+    assert set(need_issue_text.CATEGORIES) == set(need["category"]["enum"])
     assert set(need_issues.ACTIONS) == set(need["action"]["enum"])
 
 
@@ -475,11 +501,12 @@ def test_what_the_integration_waits_for(record, states, shown):
     ("setting", "shown"),
     [
         ("workflow .github/workflows/deploy.yml", "a workflow on the fork"),
-        ("x @azure #12 --> y", "a setting the prepare record names"),
+        ("x @azure #12 --> y", "a setting the run's report names"),
+        ("Call this number", "a setting the run's report names"),
         ("PR approval by Actions", "PR approval by Actions"),
     ],
 )
-def test_a_guard_setting_is_named_only_by_words(record, setting, shown):
+def test_a_guard_setting_is_named_only_when_the_guard_uses_it(record, setting, shown):
     record["escalations"] = [
         {
             "category": "permissions",
