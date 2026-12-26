@@ -1119,13 +1119,16 @@ def compare(
                 for f in _target(dep_id, by_derived[dep_id]["version"], before, after)
             ]
         elif before is not None and (sdk := nuget.sdk_target(before.file, before.name)):
-            # Also when it didn't move: a lock file left behind its SDK fails.
-            problems = (
-                _follow(dep_id, {sdk.version: sdk.dependency}, before, after) if after else []
+            # Also when it didn't move: a lock file left behind its SDK fails. It is gone only
+            # when the lock file has it in no other case, as an id keeps the name as written.
+            place = (before.file, before.name.casefold())
+            now = after or next(
+                (e for e in branch.entries.values() if (e.file, e.name.casefold()) == place), None
             )
+            problems = _follow(dep_id, {sdk.version: sdk.dependency}, before, now) if now else []
             failures += problems
             if not problems:
-                moved.append(_moved(dep_id, before, after))
+                moved.append(_moved(dep_id, before, now))
         elif before is not None and after is not None and before.facts == after.facts:
             continue
         elif before is None and dep_id in nuget.added:

@@ -2824,6 +2824,21 @@ def test_a_package_an_sdk_target_sets_at_another_version_fails(nuget_repo, versi
     assert APPHOST_ENTRY not in {m["dependency"] for m in result["transitive_changes"]}
 
 
+@pytest.mark.parametrize("kind", ["Transitive", "Direct"])
+def test_a_package_written_in_another_case_isnt_gone_with_an_sdk_target(nuget_repo, kind):
+    path, base = nuget_repo
+    files = aspire_17(hosting="16.0.0")
+    lock = json.loads(files[APPHOST_LOCK])
+    packages = lock["dependencies"]["net10.0"]
+    packages["aspire.hosting.apphost"] = packages.pop("Aspire.Hosting.AppHost") | {"type": kind}
+    step_commit(path, base, AGENT, **(files | {APPHOST_LOCK: json.dumps(lock)}))
+    result = check(path, base, SDK_TARGET, None)
+    assert result["result"] == "failed"
+    assert "aspire.hosting.apphost" in result["failures"][0]["detail"]
+    assert "16.0.0" in result["failures"][0]["detail"]
+    assert APPHOST_ENTRY not in {m["dependency"] for m in result["transitive_changes"]}
+
+
 def test_a_package_the_project_references_doesnt_go_with_an_sdk_target(nuget_repo):
     """YamlDotNet is locked at the SDK's own version, so only the reference tells it apart."""
     path, _ = nuget_repo
