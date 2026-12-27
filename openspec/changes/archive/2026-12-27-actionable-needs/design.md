@@ -241,9 +241,9 @@ Today `Run.withheld` puts the work off, and only the text of `stopped.detail` sa
 
 **The amounts** come from the record's `follow` in a followed run, since `spending` is then the last pass's own, and else from `spending`. They are shown in the issue only; the status issue lists the waiting updates without amounts.
 
-### 8. Only the `permissions` issue is judged end to end
+### 8. The maintainer judges the first real issue
 
-A setting of the scratch fork can be put wrong and right again for free. A real `stuck` issue would need a failing update on scratch: two PRs there, and an agent's repair. So the maintainer judges the `stuck` issue when a real one occurs, and #110 stays open until then. The `spending` issue would cost a budget; a test of a whole run with a fake agent shows that it is raised.
+An issue staged on scratch would say little about whether a real one can be acted on. So the maintainer judges the first issue the factory opens for a real need, and #110 stays open until then. Tests cover how each kind of issue is raised and what it says; for `spending`, a whole run with a fake agent.
 
 ### 9. What closing silences stays as it is
 

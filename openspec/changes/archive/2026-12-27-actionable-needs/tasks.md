@@ -47,13 +47,3 @@ Every task that changes logic gets a read-only review round, and the fixes that 
   - `docs/code-map.md`: `need_issues`, `report` and the new script.
 
   Verify: a fresh agent that reads only "Escalations" and "The need issues" says correctly how to release a unit held for a refused host, and what closing a `permissions` issue does. **sonnet medium**.
-
-## 3. End to end
-
-- [ ] 3.1 Let the maintainer judge a real `permissions` issue on the scratch repository, never the subject (design decision 8). Do this after the merge, since the `factory` environment admits only `main`. No agent runs, and nothing is spent:
-  - as the machine account, add an Actions variable `NEED_TEST` to `alanta-factory/azure-egress-proxy-scratch`, empty, or `x` if GitHub refuses that. The factory then pushes nothing there;
-  - run `gh workflow run factory.yml -f repository=alanta/azure-egress-proxy-scratch -f max-agent-units=0`;
-  - give the maintainer the issue without explanation, and ask: can you decide and act from this and its links alone? They judge the run's page it links to as well;
-  - delete the variable, also when something fails, and run the workflow again.
-
-  Verify: the maintainer says yes, every link works, the second run closes the issue, and the variable is gone. A no becomes a task here. Then say on #110 that the `stuck` issue, with the agent's log on the page, is judged when a real one occurs. **sonnet medium**.
