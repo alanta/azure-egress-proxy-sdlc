@@ -22,7 +22,7 @@ from typing import Any
 from sdlc import branch
 from sdlc.branch import _json, _line, _message, _ok
 from sdlc.integration_branch import UNIT, _valid
-from sdlc.prepare_record import TARGET_FIELDS, canonical_targets
+from sdlc.prepare_record import canonical_targets, target_identity
 from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
 MARKER = "Sdlc-Marker"
@@ -101,7 +101,7 @@ def message(
         raise ValueError(f"not a unit name: {unit!r}")
     if not isinstance(base, str) or not COMMIT.match(base) or "\n" in base:
         raise ValueError("the base isn't a commit")
-    kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
+    kept = [target_identity(t) for t in targets]
     if not kept or not _valid(kept, "targets"):
         raise ValueError("not a unit's targets")
     remembered = _remembered(outcome, checks, category)

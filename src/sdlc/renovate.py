@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sdlc.native import go_require_line
-from sdlc.subject import SAFE, child_env, git_env
+from sdlc.subject import COMMIT, SAFE, child_env, git_env
 
 VERSION = "44.264.1"
 IMAGE = (
@@ -285,7 +285,7 @@ def normalize(report: dict, *, looked_up_at: str, checkout: Path | None = None) 
         if line:
             location["line"] = line
 
-        lookup, dep_candidates = _lookup(dep, dep_id, looked_up_at)
+        lookup, dep_candidates = _lookup(manager, dep, dep_id, looked_up_at)
         dependencies.append(
             {
                 "id": dep_id,
@@ -410,7 +410,7 @@ def _name(dep: dict) -> str:
     return dep.get("depName") or dep.get("packageName") or "?"
 
 
-def _lookup(dep: dict, dep_id: str, looked_up_at: str) -> tuple[dict, list[dict]]:
+def _lookup(manager: str, dep: dict, dep_id: str, looked_up_at: str) -> tuple[dict, list[dict]]:
     lookup: dict[str, Any] = {}
     if dep.get("datasource"):
         lookup["datasource"] = dep["datasource"]
@@ -444,6 +444,11 @@ def _lookup(dep: dict, dep_id: str, looked_up_at: str) -> tuple[dict, list[dict]
         }
         if released_at := _released_at(update.get("releaseTimestamp")):
             candidate["released_at"] = released_at
+        if manager == "github-actions" and dep.get("currentDigest"):
+            # The action is pinned by commit SHA: the commit this version's tag names.
+            digest = update.get("newDigest")
+            if isinstance(digest, str) and COMMIT.fullmatch(digest):
+                candidate["digest"] = digest
         candidates.append(candidate)
     return {"state": "outdated", **lookup}, candidates
 

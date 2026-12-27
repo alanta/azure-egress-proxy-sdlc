@@ -181,6 +181,23 @@ def test_trailers_round_trip():
     assert parsed["reasons"] == ["batch"]
 
 
+PINNED = {"dependency": "ci.yml:actions/upload-artifact", "current": "v7", "version": "v7"}
+
+
+def test_a_targets_commit_sha_round_trips():
+    targets = [PINNED | {"digest": "a" * 40}, TARGETS[0]]
+    text = message("Apply", APPLY, "a" * 40, targets, False, reasons=["batch"])
+    # Sorted by dependency; only the pinned action has the field.
+    assert parse(text)["targets"] == [targets[0], targets[1]]
+
+
+@pytest.mark.parametrize("digest", ["A" * 40, "a" * 39, None])
+def test_a_trailer_with_a_digest_that_isnt_a_commit_sha_is_refused(digest):
+    text = message("s", APPLY, "a" * 40, [PINNED | {"digest": digest}], False, reasons=["batch"])
+    with pytest.raises(ValueError, match="doesn't hold targets"):
+        parse(text)
+
+
 def test_reasons_are_kept_in_the_selections_order():
     text = message("s", APPLY, "a" * 40, TARGETS, False, reasons=["lifecycle", "security"])
     assert 'Sdlc-Reasons: ["security","lifecycle"]' in text

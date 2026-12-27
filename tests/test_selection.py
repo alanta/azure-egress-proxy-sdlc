@@ -766,6 +766,13 @@ def test_a_scan_inside_the_window_batches_an_old_enough_candidate():
     }
 
 
+def test_a_candidates_commit_sha_goes_into_the_target():
+    dep_id = "github-actions:.github/workflows/ci.yml:actions/upload-artifact"
+    record = outdated(dep_id, "v7", ("digest", "v7", {"digest": "a" * 40}))
+    [unit] = record.select(THIRD)["units"]
+    assert (unit["targets"][0]["version"], unit["targets"][0]["digest"]) == ("v7", "a" * 40)
+
+
 def test_a_scan_outside_the_window_batches_nothing():
     record = outdated(AZURE_CORE, "1.62.0", ("minor", "1.63.0", {}))
     selection = record.select(date(2026, 11, 15))

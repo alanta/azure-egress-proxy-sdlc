@@ -35,7 +35,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from sdlc.prepare_record import TARGET_FIELDS, canonical_targets, schema, step_problems
+from sdlc.prepare_record import canonical_targets, schema, step_problems, target_identity
 from sdlc.selection import REASONS as REASON_VALUES
 from sdlc.subject import COMMIT, SubjectError, _git, commit_as
 
@@ -169,7 +169,7 @@ def parse(text: str) -> dict[str, Any]:
     if values[REPAIR] not in ("true", "false"):
         raise ValueError(f"{REPAIR} is neither true nor false")
     targets = _json(values[TARGETS], TARGETS)
-    if not _valid(targets, "targets") or any(set(t) != set(TARGET_FIELDS) for t in targets):
+    if not _valid(targets, "targets") or any(t != target_identity(t) for t in targets):
         raise ValueError(f"{TARGETS} doesn't hold targets")
     if canonical_targets(targets) != values[TARGETS]:
         raise ValueError(f"{TARGETS} isn't in canonical form")
@@ -335,7 +335,7 @@ def commit_step(
     """Commit every change in the checkout as one step, and return the step as the record
     lists it: with the files it changed, taken this run. Raises BranchError when nothing
     changed or the step isn't one the record accepts."""
-    kept = [{f: t.get(f) for f in TARGET_FIELDS} for t in targets]
+    kept = [target_identity(t) for t in targets]
     try:
         canonical_reasons(reasons)
     except ValueError as error:

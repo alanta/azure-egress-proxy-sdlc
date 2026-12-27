@@ -13,6 +13,8 @@ It never guesses. Lines are numbered as the scan numbers them (`lines()`). A lin
 name the dependency, or a current value that isn't on it exactly once, fails the unit. A target
 it can't change by a line edit, a digest pin or a dependency with no declaration line, makes
 the whole unit "no applier yet" before anything is touched, so a unit is never applied in part.
+The one digest pin it changes is a GitHub action's commit SHA with its version in a comment: the
+SHA on the line becomes the target's `digest`, which the scan recorded, along with the version.
 
 A target of a NuGet lock file (`nuget_locked`) is reached as `nuget_transitive.plan` decides
 (`nuget_apply.plan`): restore reaches the lock drift of a declaration, and an MSBuild SDK that
@@ -66,6 +68,8 @@ VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$")
 VERSION_CHAR = "A-Za-z0-9._+~-"
 # A reference pinned by digest: an image digest, or a commit SHA such as an action's.
 DIGEST = re.compile(r"@sha256:|(?<![0-9A-Fa-f])[0-9a-f]{40}(?![0-9A-Fa-f])")
+# An action pinned by commit SHA, with a comment after it, which holds its version.
+ACTION_PIN = re.compile(r"@([0-9a-f]{40})\s+#")
 # Characters a name is written with in one place and replaced by in another.
 SEPARATORS = re.compile(r"[._/-]")
 # MSBuild files whose change can change what NuGet restores.
@@ -127,6 +131,8 @@ class _Edit:
     target: dict[str, Any]
     file: str
     line: int
+    # Each value to replace on the line, found on it exactly once, with its new one.
+    replacements: list[tuple[str, str]]
 
 
 def apply_unit(
@@ -347,7 +353,7 @@ def _plan(
 
 
 def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None) -> _Edit:
-    dep = target["dependency"]
+    dep, digest = target["dependency"], target.get("digest")
     if entry is None:
         raise _Stop(APPLY_FAILED, f"{dep} isn't in the scan's inventory", target)
     current, version = target.get("current"), target["version"]
@@ -357,7 +363,7 @@ def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None
     if isinstance(line, int) and line >= 1:
         where["line"] = line
 
-    if target.get("update_type") == "digest" or any(
+    if (target.get("update_type") == "digest" and not digest) or any(
         DIGEST.search(v) for v in (current, version) if v
     ):
         raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest", target, **where)
@@ -372,7 +378,11 @@ def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None
     numbered = lines(_read(path, file, target))
     if line > len(numbered):
         raise _Stop(APPLY_FAILED, f"{file} has no line {line}", target, **where)
-    if DIGEST.search(numbered[line - 1]):
+    pin = ACTION_PIN.search(numbered[line - 1]) if digest else None
+    if digest and not pin:
+        detail = f"{dep} has no commit SHA with a version comment on its line"
+        raise _Stop(NO_APPLIER_YET, detail, target, **where)
+    if not digest and DIGEST.search(numbered[line - 1]):
         raise _Stop(NO_APPLIER_YET, f"{dep} is pinned by digest on its line", target, **where)
     for value in (current, version):
         if not VERSION.match(value):
@@ -382,7 +392,10 @@ def _locate(checkout: Path, target: dict[str, Any], entry: dict[str, Any] | None
     name = entry.get("name") or ""
     if not _names(numbered[line - 1], name):
         raise _Stop(APPLY_FAILED, f"line {line} of {file} doesn't name {name}", target, **where)
-    return _Edit(target, file, line)
+    replacements = [(current, version)]
+    if pin:
+        replacements.append((pin[1], digest))
+    return _Edit(target, file, line, replacements)
 
 
 def _inside(checkout: Path, file: str, target: dict[str, Any]) -> Path:
@@ -409,28 +422,28 @@ def _read(path: Path, file: str, target: dict[str, Any]) -> str:
 
 
 def _edit(checkout: Path, edits: list[_Edit]) -> None:
-    """Replace each target's current value on its line, in memory first: only when every
-    target was found exactly once is any file written."""
+    """Make each target's replacements on its line, in memory first: only when every value
+    was found exactly once is any file written."""
     contents: dict[str, list[str]] = {}
     for edit in edits:
         if edit.file not in contents:
             contents[edit.file] = lines((checkout / edit.file).read_bytes().decode("utf-8"))
         numbered = contents[edit.file]
-        current, version = edit.target["current"], edit.target["version"]
-        pattern = re.compile(rf"(?<![{VERSION_CHAR}]){re.escape(current)}(?![{VERSION_CHAR}])")
-        text = numbered[edit.line - 1]
-        found = list(pattern.finditer(text))
-        if len(found) != 1:
-            how = "isn't" if not found else f"appears {len(found)} times"
-            raise _Stop(
-                APPLY_FAILED,
-                f"{current} {how} on line {edit.line} of {edit.file}",
-                edit.target,
-                file=edit.file,
-                line=edit.line,
-            )
-        start, end = found[0].span()
-        numbered[edit.line - 1] = text[:start] + version + text[end:]
+        for old, new in edit.replacements:
+            pattern = re.compile(rf"(?<![{VERSION_CHAR}]){re.escape(old)}(?![{VERSION_CHAR}])")
+            text = numbered[edit.line - 1]
+            found = list(pattern.finditer(text))
+            if len(found) != 1:
+                how = "isn't" if not found else f"appears {len(found)} times"
+                raise _Stop(
+                    APPLY_FAILED,
+                    f"{old} {how} on line {edit.line} of {edit.file}",
+                    edit.target,
+                    file=edit.file,
+                    line=edit.line,
+                )
+            start, end = found[0].span()
+            numbered[edit.line - 1] = text[:start] + new + text[end:]
     for file, numbered in contents.items():
         (checkout / file).write_bytes("".join(numbered).encode("utf-8"))
 

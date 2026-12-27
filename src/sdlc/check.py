@@ -15,7 +15,9 @@ registry, and a read of every NuGet lock file, go.mod and go.sum. It passes only
   declaration of the same name in a file; one that appears fails as added (below). A lock
   file's entry for a NuGet target or derived target may follow it to its version, and so may
   one an MSBuild SDK references implicitly follow the SDK's raise in its project's lock file,
-  but not change how it is locked;
+  but not change how it is locked. Where the unit targets that SDK itself, such an entry must
+  follow it to its version or be gone from the lock file, and is listed with the transitive
+  changes;
 - every directive of every go.mod other than its requirements (`module`, `replace`, `exclude`,
   `retract`, `godebug`, `tool`, ...) is as it was, since they change what a build resolves.
   The `go` directive may only be raised, and `toolchain` only added or raised, in Go's own
@@ -1053,9 +1055,10 @@ def compare(
     it accepted, and the raises of go.mod's version directives, which only Go's tooling may
     make (raised_by_tooling). Each `derived` target must be at its derived version, and a lock
     file's entries follow a NuGet one as they follow a target. `nuget` lets the packages an
-    MSBuild SDK references implicitly follow its raise, and says why a moved central version
-    isn't a raise the SDK forces. For the integration's repair, which has no targets, a go.mod
-    requirement `// indirect` is a declared dependency like any other: none may change."""
+    MSBuild SDK references implicitly follow its raise, or be gone where the SDK is a target,
+    and says why a moved central version isn't a raise the SDK forces. For the integration's
+    repair, which has no targets, a go.mod requirement `// indirect` is a declared dependency
+    like any other: none may change."""
     nuget = nuget or nuget_check.Moves()
     failures: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
@@ -1109,12 +1112,24 @@ def compare(
             if dep_id in nuget.refused:
                 failures.append(_refused(nuget.refused[dep_id], TARGET_NOT_REACHED))
             elif before is not None:
-                failures += _target(dep_id, version, before, after, dep_id in nuget.direct)
+                digest = by_target[dep_id].get("digest")
+                failures += _target(dep_id, version, before, after, dep_id in nuget.direct, digest)
         elif dep_id in by_derived and before is not None:
             failures += [
                 f | {"kind": DERIVED_NOT_REACHED}
                 for f in _target(dep_id, by_derived[dep_id]["version"], before, after)
             ]
+        elif before is not None and (sdk := nuget.sdk_target(before.file, before.name)):
+            # Also when it didn't move: a lock file left behind its SDK fails. It is gone only
+            # when the lock file has it in no other case, as an id keeps the name as written.
+            place = (before.file, before.name.casefold())
+            now = after or next(
+                (e for e in branch.entries.values() if (e.file, e.name.casefold()) == place), None
+            )
+            problems = _follow(dep_id, {sdk.version: sdk.dependency}, before, now) if now else []
+            failures += problems
+            if not problems:
+                moved.append(_moved(dep_id, before, now))
         elif before is not None and after is not None and before.facts == after.facts:
             continue
         elif before is None and dep_id in nuget.added:
@@ -1563,11 +1578,17 @@ def _pins(entry: Entry) -> str:
 
 
 def _target(
-    dep_id: str, version: str, before: Entry, after: Entry | None, direct: bool = False
+    dep_id: str,
+    version: str,
+    before: Entry,
+    after: Entry | None,
+    direct: bool = False,
+    digest: str | None = None,
 ) -> list[dict]:
     """Why the target isn't reached at the version. A lock file's entry is reached when every
     framework resolves it at the version, locked the same way, or, where a pin's reference
-    makes it `direct`, as Direct instead of Transitive or CentralTransitive."""
+    makes it `direct`, as Direct instead of Transitive or CentralTransitive. A target with a
+    `digest`, an action pinned by commit SHA, is reached only at both."""
     where = f"{before.name} in {before.file}"
     if after is None:
         return [_missed(dep_id, f"{where} is gone")]
@@ -1590,14 +1611,18 @@ def _target(
     )
     if changed:
         return [_missed(dep_id, f"{where} changed its {', '.join(changed)}, not only its version")]
-    value, digest = after.facts.get("currentValue"), after.facts.get("currentDigest")
+    value, pinned = after.facts.get("currentValue"), after.facts.get("currentDigest")
+    if digest:
+        if (value, pinned) == (version, digest):
+            return []
+        return [_missed(dep_id, f"{where} is at {after.shown}, not at {version}@{digest}")]
     old_value, old_digest = before.facts.get("currentValue"), before.facts.get("currentDigest")
-    if version not in (value, digest):
+    if version not in (value, pinned):
         return [_missed(dep_id, f"{where} is at {after.shown}, not at {version}")]
-    if version == value and old_digest and digest == old_digest:
+    if version == value and old_digest and pinned == old_digest:
         # A version written next to a digest pin, with the pin left as it was.
         return [_missed(dep_id, f"{where} names {version} but is still pinned to {old_digest}")]
-    if version == digest and version != value and value != old_value:
+    if version == pinned and version != value and value != old_value:
         return [_missed(dep_id, f"{where} moved from {old_value} to {value} with its digest")]
     return []
 

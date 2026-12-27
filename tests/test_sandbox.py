@@ -739,13 +739,16 @@ def test_the_agent_image_uses_the_pinned_versions():
     assert re.search(r"[0-9a-f]{128}  /tmp/claude-code\.tgz", dockerfile)
     # python3 and the interpreter's own packages, each at an exact version.
     # Every package the apt layer adds, each at an exact version, from a fixed snapshot.
-    packages = dict(re.findall(r"^ +([a-z0-9][\w.+-]*)=(\S+) \\$", dockerfile, re.M))
+    packages = dict(re.findall(r"^ +([a-z0-9][a-z0-9.+-]*)=(\S+) \\$", dockerfile, re.M))
     assert packages == sandbox.PYTHON3_PACKAGES
     assert packages["python3"] == sandbox.PYTHON3_VERSION
     assert re.search(r"^ARG UBUNTU_SNAPSHOT=[0-9]{8}T[0-9]{6}Z$", dockerfile, re.M)
     assert dockerfile.count('--snapshot "$UBUNTU_SNAPSHOT"') == 2
     for variable in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER"):
         assert f"{variable}=1" in dockerfile
+    # Building on Aspire 17 runs its CLI, whose calls the proxy refuses.
+    assert "ASPIRE_CLI_TELEMETRY_OPTOUT=true" in dockerfile
+    assert "features__updateNotificationsEnabled=false" in dockerfile
     assert "ANTHROPIC" not in dockerfile
 
 

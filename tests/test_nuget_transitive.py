@@ -19,6 +19,7 @@ from sdlc.nuget_transitive import (
     nuget_locked,
     plan,
     required_minimum,
+    sdk_target,
 )
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/azure-egress-proxy/nuget-transitive/33eb4ad"
@@ -461,6 +462,40 @@ def test_what_cant_be_decided_is_undecidable(edit, dependency, reason):
         plan(targets, inventory, locks, files)
     assert reason in str(raised.value)
     assert raised.value.dependency == dependency
+
+
+def declared_in_versions_props(files, locks, inventory, targets):
+    name = "Aspire.Hosting.AppHost"
+    file = "eng/Versions.props"
+    inventory.append(Declared(f"nuget:{file}:{name}", file, name, "13.5.4", 3))
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (sdk_attribute("Aspire.AppHost.Sdk/13.5.4;Other.Sdk/1.0.0"), "so which SDK sets it"),
+        (a_runtime_section, "a section for a runtime"),
+        (declared_in_versions_props, "named by a declaration in eng/Versions.props"),
+    ],
+)
+def test_what_follows_a_target_sdk_is_undecidable_when_what_it_sets_cant_be_told(edit, reason):
+    files, locks, inventory = base_files(), base_locks(), base_inventory()
+    edit(files, locks, inventory, [])
+    with pytest.raises(Undecidable, match=reason):
+        sdk_target(SDK, "17.0.2", APPHOST_LOCK, inventory, locks, files)
+
+
+def test_nothing_follows_a_target_sdk_that_references_no_package():
+    """Not even with another SDK in the project: there is nothing that either could set."""
+    files, locks, inventory = base_files(), base_locks(), base_inventory()
+    sdk_attribute("Aspire.AppHost.Sdk/13.5.4;Other.Sdk/1.0.0")(files, locks, inventory, [])
+    direct = {n for n, p in apphost_lock(locks).items() if p["type"] == "Direct"}
+    for name in direct:
+        inventory.append(Declared(f"nuget:{APPHOST}:{name}", APPHOST, name, "", 2))
+    assert sdk_target(SDK, "17.0.2", APPHOST_LOCK, inventory, locks, files) is None
+    for name in direct:
+        del apphost_lock(locks)[name]
+    assert sdk_target(SDK, "17.0.2", APPHOST_LOCK, inventory, locks, files) is None
 
 
 RAISED_LOCK = json.loads((FIXTURE / "raised" / APPHOST_LOCK).read_text())
