@@ -223,3 +223,17 @@ For a GitHub action pinned by commit SHA, the scan SHALL record with each candid
 
 - **WHEN** a workflow pins an action with the comment `# v7`, and the tag v7 now names another commit
 - **THEN** the candidate has version v7 and the new commit SHA
+
+### Requirement: Name a dependency's source repository
+
+The inventory SHALL name the GitHub repository a dependency is built from when the lookup gives one, and SHALL leave it out otherwise.
+
+#### Scenario: The registry names a repository
+
+- **WHEN** the lookup of `Aspire.AppHost.Sdk` gives the source `https://github.com/microsoft/aspire`
+- **THEN** its inventory entry names the repository `microsoft/aspire`
+
+#### Scenario: No repository is known
+
+- **WHEN** the lookup of a Bicep resource type gives no source, or one that isn't on github.com
+- **THEN** its inventory entry names no repository
