@@ -34,6 +34,7 @@ from sdlc.dependabot import Response
 from sdlc.prepare import follow as following
 from sdlc.prepare.run import Withheld
 from sdlc.prepare_record import validate_prepare_record
+from sdlc.release_notes import Collected
 from sdlc.subject import Revision, checkout
 
 READ_TOKEN = "github_pat_read-only-token-for-tests"  # noqa: S105 - a fake
@@ -317,12 +318,14 @@ def run_whole(
     progress=None,
     directory=None,
     written=None,
+    collect=lambda *args: Collected((), False, (), None),
 ):
     """A whole run, as `sdlc prepare` makes it, and its record, which must validate; with
     `follow`, the arguments of `prepare.follow.follow`, a followed one, whose record is its last
     pass's, each pass's record, which must validate, added to `passes`. `progress` is the run's
     reporter, and `directory` its run directory; `written` is the `Records` that also gets each
-    pass, as `sdlc prepare` gives them."""
+    pass, as `sdlc prepare` gives them. `collect` gives a target's release notes, none by default:
+    a test never reads them from the network."""
     scan = scan or scan_of(repo)
     github.head_of = lambda branch: on_fork(fork_path, branch)
     sandboxed = []  # a test that gives no runner never reaches the real sandbox
@@ -348,6 +351,7 @@ def run_whole(
         agent_units=agents,
         verifier=verifier or Verifier(),
         agent_runner=runner,
+        collect_notes=collect,
         **({"max_agent_units": max_agents} if max_agents is not None else {}),
         **({"cap_usd": cap} if cap is not None else {}),
         **({"progress": progress} if progress is not None else {}),

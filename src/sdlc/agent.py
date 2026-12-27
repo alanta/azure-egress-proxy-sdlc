@@ -111,6 +111,8 @@ APPLY = "apply"
 REPAIR = "repair"
 # The name of the integration's repair on the integration branch (`integration_branch.NAME`).
 INTEGRATION = "integration"
+# The permissions of an apply and a repair: every tool, within the sandbox.
+ANYTHING = ("--dangerously-skip-permissions",)
 # How long one run may take, and what it may spend, before Claude Code or the host stops it.
 TIMEOUT = 45 * 60
 # A step's budget when the caller gives none: the step budget the maintainer set (decision 11).
@@ -264,19 +266,7 @@ def prompt(
     for target in unit["targets"]:
         location = by_id.get(target["dependency"], {}).get("location") or {}
         declared = {k: location[k] for k in ("file", "line") if k in location}
-        for field in ("dependency", "current", "version", "update_type"):
-            value = target.get(field)
-            if isinstance(value, str) and len(value) > PROMPT_TEXT:
-                raise PromptError(f"a target's {field} is longer than {PROMPT_TEXT} characters")
-        targets.append(
-            {
-                "dependency": target["dependency"],
-                "current": target["current"],
-                "version": target["version"],
-                "update_type": target.get("update_type"),
-                "declared_at": _bounded(declared) or None,
-            }
-        )
+        targets.append(target_data(target) | {"declared_at": _bounded(declared) or None})
     data = {
         "name": unit["name"],
         "reasons": unit["reasons"],
@@ -285,21 +275,29 @@ def prompt(
     }
     if guidance is not None:
         data |= _bounded(guidance)
-    values = {"unit": _data(data)}
+    values = {"unit": as_data(data)}
     if failure is not None:
-        values["failure"] = _data(failure)
+        values["failure"] = as_data(failure)
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), template(name))
 
 
 PLACEHOLDER = re.compile(r"\{(unit|failure)\}")
 
 
-def _data(value: Any) -> str:
-    """The value as JSON that no string in it can end: ASCII, with `<`, `>` and `&` escaped."""
+def target_data(target: dict[str, Any]) -> dict[str, Any]:
+    """A unit's target as a prompt gives it. Raises PromptError for a value that is too long."""
+    given = {k: target.get(k) for k in ("dependency", "current", "version", "update_type")}
+    for field, value in given.items():
+        if isinstance(value, str) and len(value) > PROMPT_TEXT:
+            raise PromptError(f"a target's {field} is longer than {PROMPT_TEXT} characters")
+    return given
+
+
+def as_data(value: Any) -> str:
+    """The value as JSON that no string in it can end: ASCII, with `<`, `>` and `&` escaped, and
+    `@`, with which Claude Code would put a file's content in the prompt."""
     text = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True)
-    for raw, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
-        text = text.replace(raw, escaped)
-    return text
+    return re.sub("[&<>@]", lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 def _bounded(value: Any) -> Any:
@@ -316,10 +314,16 @@ def _bounded(value: Any) -> Any:
     return value
 
 
-def command(text: str, session: str, budget_usd: float = STEP_BUDGET_USD) -> list[str]:
+def command(
+    text: str,
+    session: str,
+    budget_usd: float = STEP_BUDGET_USD,
+    permissions: tuple[str, ...] = ANYTHING,
+) -> list[str]:
     """Claude Code's command line: headless, with the pinned model, a budget, no project
-    customizations (hooks, MCP servers, CLAUDE.md, skills), and the session id the host
-    chose. It holds no secret; the token goes by name in the environment."""
+    customizations (hooks, MCP servers, CLAUDE.md, skills), the flags that say what it may do,
+    and the session id the host chose. It holds no secret; the token goes by name in the
+    environment."""
     return [
         "claude",
         "-p",
@@ -329,7 +333,7 @@ def command(text: str, session: str, budget_usd: float = STEP_BUDGET_USD) -> lis
         "--output-format",
         "stream-json",
         "--verbose",
-        "--dangerously-skip-permissions",
+        *permissions,
         "--safe-mode",
         "--strict-mcp-config",
         "--no-session-persistence",
@@ -591,21 +595,9 @@ def _attempt(
         with sandbox.workspace(checkout) as work:
             with log:  # opened before the agent starts, closed once it is done
                 ran = runner(work, command(text, session, budget_usd), token, settings, log)
-            if ran.result is not None:
-                result, own_stop = parse_result(ran.result, session)
-            else:
-                result, own_stop = {"error": ran.error or "the agent didn't run"}, ran.timed_out
-            step = {
-                "kind": "agent",
-                "role": role,
-                "model": MODEL,
-                "image": ran.image,
-                "claude_code_version": ran.claude_code_version,
-                "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                "result": result,
-                "budget_usd": budget_usd,
-            } | log.recorded()
-            refused = _listed(ran.refused)
+            step, own_stop = step_of(ran, role, text, session, budget_usd, log)
+            result = step["result"]
+            refused = listed(ran.refused)
             seen = {"refused_hosts": refused, "changed_files": []}
             if "error" in result:
                 detail = f"the agent's run failed: {result['error']}"
@@ -667,6 +659,28 @@ def _attempt(
     )
 
 
+def step_of(
+    ran: Ran, role: str, text: str, session: str, budget_usd: float, log: AgentLog
+) -> tuple[dict[str, Any], bool]:
+    """The agent's step as the record holds it, from a run with the prompt `text`, whether it
+    succeeded or not, and whether its error is the agent's own stop (`parse_result`)."""
+    if ran.result is not None:
+        result, own_stop = parse_result(ran.result, session)
+    else:
+        result, own_stop = {"error": ran.error or "the agent didn't run"}, ran.timed_out
+    step = {
+        "kind": "agent",
+        "role": role,
+        "model": MODEL,
+        "image": ran.image,
+        "claude_code_version": ran.claude_code_version,
+        "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "result": result,
+        "budget_usd": budget_usd,
+    }
+    return step | log.recorded(), own_stop
+
+
 def _failed(step: dict[str, Any], why: str) -> dict[str, Any]:
     """The step of an attempt that failed, as this run records it and its marker holds it."""
     return step | {"this_run": True, "failed": why}
@@ -706,7 +720,7 @@ def _plain(version: Any) -> TypeGuard[str]:
     return isinstance(version, str) and VERSION.fullmatch(version) is not None
 
 
-def _listed(refused: list[str] | None) -> list[str] | None:
+def listed(refused: list[str] | None) -> list[str] | None:
     """The refusals as the record holds them: at most REFUSALS_LISTED, each at most
     HOST_LENGTH long, with a last entry saying how many more there were."""
     if refused is None:
