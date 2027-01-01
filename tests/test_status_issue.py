@@ -223,7 +223,10 @@ def test_the_body_shows_the_run_the_release_pr_the_needs_and_the_units(record):
     # The time in UTC, and the scanned commit.
     assert "**Last run:** 2026-12-14 08:30 UTC, scan of e93d706." in body
     assert f"[#151](https://github.com/{SUBJECT}/pull/151) open, kept as it is." in body
-    assert "- Review: go-proxy needs review before it is released" in body
+    # The fixture's release PR holds an older tip, so it doesn't list these units.
+    line = "- Review: 2 updates to review before release; no release PR holds them yet\n"
+    # Reviews hold nothing, so their line comes after the needs that do.
+    assert f"{line}\n## Units\n" in body
     assert (
         "- Supply chain: the sandbox's proxy refused a host the work on "
         "security-docker-alpine asked for"
@@ -231,6 +234,32 @@ def test_the_body_shows_the_run_the_release_pr_the_needs_and_the_units(record):
     assert "| npm-minor-patch | left out: it breaks CI |" in body
     for unit in record["units"]:
         assert f"| {unit['name']} |" in body
+
+
+def test_reviews_are_one_line_that_links_the_release_pr_with_this_integration(record):
+    tip = record["integration"]["tip"]
+    pr = record["release_pr"]["pr"]
+    link = f"[#151](https://github.com/{SUBJECT}/pull/151)"
+    line = f'- Review: 2 updates to review before release, listed under "Needs review" in {link}\n'
+    for release in (
+        {"action": "opened", "pr": pr},
+        {"action": "updated", "pr": pr},
+        {"action": "kept", "pr": pr, "ci": {"state": "passed", "head": tip}},
+    ):
+        body = status_issue.render(record | {"release_pr": release})
+        assert line in body and body.count("- Review:") == 1
+        # The other needs keep their own lines.
+        assert "- Supply chain: " in body
+    # A PR kept with an older tip lists other units, and a failed one may not exist.
+    older = {"action": "kept", "pr": pr, "ci": {"state": "passed", "head": "4" * 40}}
+    for release in (older, {"action": "failed", "reason": "GitHub refused it."}):
+        body = status_issue.render(record | {"release_pr": release})
+        assert "2 updates to review before release; no release PR holds them yet\n" in body
+
+
+def test_one_update_to_review_is_counted_as_one(record):
+    record["escalations"] = [e for e in record["escalations"] if e["category"] == "review"][:1]
+    assert "- Review: 1 update to review before release" in status_issue.render(record)
 
 
 def test_an_already_attempted_unit_is_listed_with_its_issue(record):
@@ -282,7 +311,7 @@ def test_a_guard_setting_is_named_under_permissions(record):
 
 def test_a_name_mentions_and_references_nothing_and_doesnt_close_the_marker(record):
     record["units"][0]["name"] = "x @azure #12 --> y"
-    record["escalations"][1]["concerns"] = {"unit": "x @azure #12 --> y"}
+    record["escalations"][0]["concerns"] = {"unit": "x @azure #12 --> y"}
     body = status_issue.render(record)
     assert "@azure" not in body and "#12" not in body and "-->" not in body.split("\n", 1)[1]
     assert "@&#8203;azure" in body and "#&#8203;12" in body and "--&gt;" in body
@@ -336,8 +365,8 @@ def test_many_units_keep_every_need_and_say_how_many_were_cut(record):
     record["units"] = [unit | {"name": f"unit-{n:04}-{'x' * 80}"} for n in range(2000)]
     body = status_issue.render(record)
     assert len(body) <= status_issue.BODY_LIMIT
-    for escalation in record["escalations"]:
-        assert escalation["concerns"]["unit"] in body
+    assert "work on security-docker-alpine asked for" in body
+    assert "- Review: 2 updates to review" in body
     shown = body.count("| unit-")
     assert 0 < shown < 2000
     assert f"{2000 - shown} more units left out to stay under GitHub's size limit" in body
@@ -397,7 +426,7 @@ def test_a_long_answer_is_cut_to_the_records_length(record):
 
 def test_needs_over_the_limit_fail_before_the_subject_is_called(calm):
     github = FakeIssues()
-    escalation = {"category": "review", "reason": "r", "evidence": [], "holds": "nothing"}
+    escalation = {"category": "supply_chain", "reason": "r", "evidence": [], "holds": "unit"}
     calm["escalations"] = [
         escalation | {"concerns": {"unit": f"unit-{n:04}-{'x' * 80}"}} for n in range(1000)
     ]

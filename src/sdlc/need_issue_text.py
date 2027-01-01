@@ -29,7 +29,7 @@ MAINTAINER = "@alanta"
 CATEGORIES = {
     "supply_chain": "Supply chain: the sandbox's proxy refused a host the work on {name} asked for",
     "permissions": "Permissions: a setting of the fork's guard isn't met: {name}",
-    "review": "Review: {name} needs review before it is released",
+    "review": "Review: {name} to review before release",
     "spending": "Spending: waiting for the agent's budget: {name}",
     "approval": "Approval: the release PR's CI awaits the maintainer's approval: {name}",
     "stuck": "Stuck: the attempt at {name} failed, and isn't repeated until `main` or the unit's "

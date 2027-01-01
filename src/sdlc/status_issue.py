@@ -27,8 +27,9 @@ from typing import Any
 
 from sdlc import deliver, issues, need_issue_text, need_issues
 from sdlc.dependabot import Unavailable
-from sdlc.need_issue_text import need_text
+from sdlc.need_issue_text import CATEGORIES, need_text
 from sdlc.need_issues import awaits_approval, needs_of
+from sdlc.prepare_record import holds_tip
 from sdlc.report import count, text
 
 MARKER = "<!-- sdlc-status-issue -->"
@@ -256,15 +257,33 @@ def _waits(stages: list[dict[str, Any]]) -> str:
 
 
 def _need_lines(record: dict[str, Any], links: dict[str, int]) -> list[str]:
+    """A line for each need, then one for all units to review, as those hold nothing."""
     subject, fork = record["subject"]["repository"], record["fork"]["repository"]
-    lines = []
+    lines, reviews = [], 0
     for need in needs_of(record):
+        if need.category == "review":
+            reviews += 1
+            continue
         line = f"- {need_text(need, subject)}"
         if need.key in links:
             number = links[need.key]
             line += f", [{fork}&#8203;#{number}](https://github.com/{fork}/issues/{number})"
         lines.append(line)
+    if reviews:
+        lines.append(_review_line(record, subject, reviews))
     return lines
+
+
+def _review_line(record: dict[str, Any], subject: str, units: int) -> str:
+    """All units to review as one line. It points at the release PR only when that holds this
+    integration, as an older one lists other units."""
+    review = f"- {CATEGORIES['review'].format(name=count(units, 'update'))}"
+    release = record["release_pr"]
+    if not holds_tip(release, record["integration"]["tip"]):
+        return f"{review}; no release PR holds them yet"
+    number = release["pr"]["number"]
+    link = f"[#{number}](https://github.com/{subject}/pull/{number})"
+    return f'{review}, listed under "Needs review" in {link}'
 
 
 def said(record: dict[str, Any]) -> list[str]:
