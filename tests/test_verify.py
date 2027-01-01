@@ -562,12 +562,12 @@ def test_a_removed_go_file_needs_no_module(subject):
 
 def test_an_accepted_raise_sets_its_release(subject):
     base = head(subject)
-    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.27.5 // was 1.25."))
-    raises = [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.0", "to": "1.27.5"}]
-    box = FakeBox({"go version": Result(0, "go version go1.27.5 linux/amd64\n", "")})
+    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.28.0 // was 1.25."))
+    raises = [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.0", "to": "1.28.0"}]
+    box = FakeBox({"go version": Result(0, "go version go1.28.0 linux/amd64\n", "")})
     record = run(subject, base, box, raises=raises)
-    assert {call[2]["GOTOOLCHAIN"] for call in box.calls if call[0][0] == "go"} == {"go1.27.5"}
-    assert record["go"] == [{"module": "proxy", "version": "go1.27.5"}]
+    assert {call[2]["GOTOOLCHAIN"] for call in box.calls if call[0][0] == "go"} == {"go1.28.0"}
+    assert record["go"] == [{"module": "proxy", "version": "go1.28.0"}]
 
 
 def test_a_release_the_check_didnt_accept_runs_nothing_and_is_named(subject):
@@ -594,11 +594,11 @@ def test_a_go_version_that_cant_be_read_is_unknown(subject):
 
 def test_a_go_other_than_the_release_set_is_unknown(subject):
     base = head(subject)
-    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.27.5 // was 1.25."))
-    raises = [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.27.5"}]
+    change(subject, edit(subject, "proxy/go.mod", "go 1.25.", "go 1.28.0 // was 1.25."))
+    raises = [{"file": "proxy/go.mod", "directive": "go", "from": "1.25.14", "to": "1.28.0"}]
     box = FakeBox({"go version": Result(0, "go version go1.27.4 linux/amd64\n", "")})
     record = run(subject, base, box, raises=raises)
-    assert "ran go1.27.4, not go1.27.5" in record["commands"][0]["reason"]
+    assert "ran go1.27.4, not go1.28.0" in record["commands"][0]["reason"]
     assert record["result"] == "unknown"
 
 

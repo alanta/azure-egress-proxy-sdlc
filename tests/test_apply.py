@@ -855,10 +855,10 @@ def test_a_go_raise_whose_toolchain_declarations_are_unknown_stops_the_unit(tool
 
 @pytest.mark.parametrize(
     "go, setting",
-    [("1.25.14", "local"), ("1.27.4", "local"), ("1.27.5", "go1.27.5"), ("1.28", "go1.28.0")],
+    [("1.25.14", "local"), ("1.27.5", "local"), ("1.28.1", "go1.28.1"), ("1.28", "go1.28.0")],
 )
 def test_go_mod_tidy_runs_with_the_go_the_go_mod_asks_for(toolchain, monkeypatch, go, setting):
-    # A base an earlier unit raised past the image's Go, as go-proxy raised it to 1.27.5.
+    # A base an earlier unit raised past the image's Go.
     path, _, found, toolchains = toolchain
     go_mod = path / "proxy/go.mod"
     go_mod.write_text(go_mod.read_text().replace("go 1.25.14", f"go {go}", 1))

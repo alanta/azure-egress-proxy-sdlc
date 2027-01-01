@@ -6,7 +6,7 @@
 # The system tags the image with a hash of this directory (src/sdlc/sandbox.py).
 
 # The Go toolchain: the release of native.py's golang:1.27-alpine, built for glibc.
-FROM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go
+FROM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
 
 # Claude Code's native binary for linux-x64, from its npm package. The hash is the package's
 # npm integrity value (sha512-FRGBI9JU...), written as hex.

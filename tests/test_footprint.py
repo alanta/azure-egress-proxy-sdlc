@@ -1191,9 +1191,9 @@ def test_a_go_units_prompt_lists_its_commands_footprint_and_protected_paths(subj
     }
     assert "Where a comment next to\n   a version you change names the old version" in text
     assert "`verification_commands`" in text and "`may_change`" in text
-    # go-proxy moves go to 1.27.5, above the image's Go: its sandbox gets that release.
-    assert data["go_toolchain"] == "go1.27.5"
-    assert fake.settings == {"GOTOOLCHAIN": "go1.27.5"}
+    # go-proxy moves go to 1.27.5, which the image's Go covers.
+    assert data["go_toolchain"] == "local"
+    assert fake.settings == {"GOTOOLCHAIN": "local"}
 
 
 def test_a_release_no_target_or_base_holds_isnt_set_for_the_agent(subject):
@@ -1228,12 +1228,12 @@ def test_a_toolchain_directive_target_sets_the_agents_go(subject):
     replace(subject / "proxy/go.mod", "go 1.25.14\n", "go 1.25.14\ntoolchain go1.25.14\n")
     git(subject, "commit", "--quiet", "-am", "a toolchain line")
     scanned = git(subject, "rev-parse", "HEAD")
-    line = {"dependency": "gomod:proxy/go.mod:go#2", "current": "1.25.14", "version": "1.27.5"}
+    line = {"dependency": "gomod:proxy/go.mod:go#2", "current": "1.25.14", "version": "1.28.0"}
     entry = {"id": line["dependency"], "location": {"file": "proxy/go.mod", "line": 4}}
     unit = {**WITHOUT_GO, "targets": [*WITHOUT_GO["targets"], line]}
-    fake = Fake(lambda work: replace(work / "proxy/go.mod", "go1.25.14", "go1.27.5"))
+    fake = Fake(lambda work: replace(work / "proxy/go.mod", "go1.25.14", "go1.28.0"))
     give(subject, None, runner=fake, unit=unit, entries=[entry])
-    assert fake.settings == {"GOTOOLCHAIN": "go1.27.5"}
+    assert fake.settings == {"GOTOOLCHAIN": "go1.28.0"}
     # Without the target, the module asks for its own go1.25.14, which the image's Go covers.
     git(subject, "reset", "--quiet", "--hard", scanned)
     fake = Fake(lambda work: (work / "proxy/server.go").write_text("package main\n// x\n"))
