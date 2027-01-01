@@ -59,7 +59,7 @@ from sdlc.subject import SubjectError, _git, child_env
 
 # The versions the build directories pin; tests check that they agree.
 CLAUDE_CODE_VERSION = "2.1.336"
-GO_VERSION = "1.27.4"
+GO_VERSION = "1.27.5"
 DOTNET_SDK_VERSION = "10.0.404"
 # What the agent image's apt layer adds or upgrades, each at the exact version its Dockerfile
 # pins from the Ubuntu snapshot. The record names python3 and the interpreter's package, which

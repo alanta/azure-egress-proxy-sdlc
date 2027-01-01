@@ -174,9 +174,10 @@ def test_an_accepted_release_is_fetched_through_the_proxy(tmp_path, monkeypatch)
     monkeypatch.setenv(TOKEN_ENV, "sk-ant-oat01-" + "x" * 40)
     monkeypatch.setenv("SDLC_GITHUB_TOKEN", "github_pat_" + "y" * 40)
     monkeypatch.setenv("GH_TOKEN", "ghp_" + "z" * 36)
-    path = module(tmp_path, "1.27.5")
-    chosen = toolchain("1.27.5", None, {("go", "1.27.5")})
-    assert chosen == Toolchain("go1.27.5")
+    # A published release that is newer than the image's.
+    path = module(tmp_path, "1.28rc1")
+    chosen = toolchain("1.28rc1", None, {("go", "1.28rc1")})
+    assert chosen == Toolchain("go1.28rc1")
     with Sandbox() as box:
         result = verify(
             box,
@@ -187,7 +188,7 @@ def test_an_accepted_release_is_fetched_through_the_proxy(tmp_path, monkeypatch)
         log = box.proxy_log()
         refused = box.refused()
     assert result.returncode == 0, result.stderr[-2000:]
-    assert re.search(r"^go version go1\.27\.5 linux/", result.stdout, re.MULTILINE)
+    assert re.search(r"^go version go1\.28rc1 linux/", result.stdout, re.MULTILINE)
     assert "built" in result.stdout.split()
     # No credential of any kind reached the container.
     names = set(result.stdout.split())
