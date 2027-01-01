@@ -8,7 +8,7 @@ unit is stuck when it was left out by a failure and its marker stops later runs 
 again (applier-first, design decision 6). All that waits for the agent's budget has one issue
 together: it holds nothing, as the next run tries again, but the maintainer wants to know
 (actionable-needs, design decision 7). A review escalation holds nothing: the release PR lists it
-under "Needs review" and the status issue lists it, and it gets no need issue. A need is known by
+under "Needs review" and the status issue counts it, and it gets no need issue. A need is known by
 a key hashed from its category and what it concerns, in the hidden marker its issue's body starts
 with. One is opened when no issue has the need's key, or when the last one was closed by the
 machine account; nothing is written while one is open; and none is opened again once someone else
